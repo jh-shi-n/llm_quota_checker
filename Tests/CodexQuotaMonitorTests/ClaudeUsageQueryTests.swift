@@ -48,6 +48,30 @@ final class ClaudeUsageQueryTests: XCTestCase {
         XCTAssertThrowsError(try ClaudeUsageQuery.decode(text: "Current session: 1% used · resets invalid (Asia/Seoul)", now: now))
     }
 
+    /// 다음 해 시각의 연도 표기와 쉼표 구분 표기에서 5시간·주간 구간 유지 검증
+    func testYearQualifiedAndCommaSeparatedResetFormats() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-31T14:00:00Z"))
+        let expectedSession = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-31T16:20:00Z")).timeIntervalSince1970
+        let expectedWeek = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-01-05T10:00:00Z")).timeIntervalSince1970
+        for (session, week) in [("Jan 1, 2027 at 1:20am", "Jan 5, 2027 at 7pm"),
+                                ("Jan 1, 2027, 1:20am", "Jan 5, 2027, 7pm"),
+                                ("Jan 1, 1:20am", "Jan 5, 7pm")] {
+            let text = "Current session: 4% used · resets \(session) (Asia/Seoul)\nCurrent week (all models): 9% used · resets \(week) (Asia/Seoul)"
+            let rates = try ClaudeUsageQuery.decode(text: text, now: now)
+            XCTAssertEqual(rates["five_hour"]?["resets_at"], expectedSession, session)
+            XCTAssertEqual(rates["seven_day"]?["resets_at"], expectedWeek, week)
+        }
+    }
+
+    /// 시작 전 5시간 구간의 초기화 미표기 행과 주간 구간의 독립 처리 검증
+    func testSessionLineWithoutResetKeepsWeeklyUsage() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-30T10:21:00Z"))
+        let text = "Current session: 0% used\nCurrent week (all models): 0% used · resets Dec 5 at 7pm (Asia/Seoul)"
+        let rates = try ClaudeUsageQuery.decode(text: text, now: now)
+        XCTAssertNil(rates["five_hour"])
+        XCTAssertNotNil(rates["seven_day"])
+    }
+
     /// 명시한 실제 폴더에서 새 조회 시각과 서버 비율 수신 검증
     func testRealOfficialUsageWhenConfigured() async throws {
         guard let path = ProcessInfo.processInfo.environment["CLAUDE_QUERY_LIVE_HOME"] else { throw XCTSkip("실계정 조회 폴더 미지정") }
