@@ -85,6 +85,7 @@ public actor ClaudeUsageQuery {
     }
 
     /// 연말 경계·표시 시간대와 분 생략을 고려한 서버 초기화 시각 변환
+    /// CLI는 현재와 다른 연도의 시각에 연도를 붙이고(`Jan 1, 2027 at 1am`), 런타임에 따라 `at` 대신 쉼표를 사용
     private static func resetDate(_ text: String, zone: TimeZone, now: Date) -> Date? {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
@@ -92,10 +93,15 @@ public actor ClaudeUsageQuery {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = zone
+        for format in ["MMM d, yyyy 'at' h:mma", "MMM d, yyyy 'at' ha", "MMM d, yyyy, h:mma", "MMM d, yyyy, ha"] {
+            formatter.dateFormat = format
+            if let value = formatter.date(from: text) { return value }
+        }
+        let undated = text.replacingOccurrences(of: #"^([A-Za-z]{3} \d{1,2}), "#, with: "$1 at ", options: .regularExpression)
         for format in ["MMM d 'at' h:mma yyyy", "MMM d 'at' ha yyyy"] {
             formatter.dateFormat = format
-            if let value = formatter.date(from: text + " \(year)") {
-                if value < now, let next = formatter.date(from: text + " \(year + 1)"),
+            if let value = formatter.date(from: undated + " \(year)") {
+                if value < now, let next = formatter.date(from: undated + " \(year + 1)"),
                    next > now, next.timeIntervalSince(now) <= 8 * 86400 { return next }
                 return value
             }
