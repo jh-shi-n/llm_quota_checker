@@ -90,8 +90,6 @@ public struct UsageWindowProbeCommandBuilder: Sendable {
         "--disable",
         "multi_agent",
         "--disable",
-        "skill_search",
-        "--disable",
         "shell_tool",
         "--disable",
         "unified_exec",
