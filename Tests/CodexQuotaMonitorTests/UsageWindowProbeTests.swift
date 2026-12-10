@@ -23,7 +23,6 @@ final class UsageWindowProbeTests: XCTestCase {
             "--disable", "apps",
             "--disable", "plugins",
             "--disable", "multi_agent",
-            "--disable", "skill_search",
             "--disable", "shell_tool",
             "--disable", "unified_exec",
             "--disable", "sleep_tool",
