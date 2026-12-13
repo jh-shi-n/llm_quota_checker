@@ -33,8 +33,8 @@ public struct OpenAIServiceStatusBadge: View {
     public var body: some View {
         Button { isExpanded.toggle() } label: {
             Group {
-                if let snapshot = store.snapshot,
-                   let icon = OpenAIServiceStatusIcon.image(hasIssues: !snapshot.affectedComponents.isEmpty) {
+                if let hasIssues = iconHasIssues,
+                   let icon = OpenAIServiceStatusIcon.image(hasIssues: hasIssues) {
                     Image(nsImage: icon)
                         .resizable()
                         .frame(width: 20, height: 20)
@@ -48,7 +48,7 @@ public struct OpenAIServiceStatusBadge: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.appGraphic)
-        .help("\(serviceName) 서비스 현황")
+        .help(accessibilityLabel)
         .accessibilityLabel(accessibilityLabel)
         .popover(isPresented: $isExpanded, arrowEdge: .bottom) {
             OpenAIServiceStatusDetails(snapshot: store.snapshot, refreshFailed: store.refreshFailed, provider: provider)
@@ -57,12 +57,25 @@ public struct OpenAIServiceStatusBadge: View {
 
     private var serviceName: String { provider.capabilities.serviceName }
 
-    /// 색상·표정을 보지 않고도 상태를 구분할 수 있는 접근성 문구
-    private var accessibilityLabel: String {
-        guard let snapshot = store.snapshot else { return "\(serviceName) 서비스 현황 미확인" }
+    /// 최근 조회 실패 시 이전 결과와 현재 상태를 구분하는 물음표 표시
+    var iconHasIssues: Bool? {
+        guard !store.refreshFailed, let snapshot = store.snapshot, !snapshot.components.isEmpty else { return nil }
+        return snapshot.hasIssues
+    }
+
+    /// 조회 실패와 마지막 확인 결과를 함께 전달하는 접근성 문구
+    var accessibilityLabel: String {
+        let prefix = "\(serviceName) 서비스 현황"
+        guard let snapshot = store.snapshot, !snapshot.components.isEmpty else {
+            return prefix + (store.refreshFailed ? " 조회 실패" : " 미확인")
+        }
+        let context = prefix + (store.refreshFailed ? " 최근 갱신 실패 · 마지막 확인 결과" : "")
+        if let issue = snapshot.unattributedIssue {
+            return "\(context) · \(issue.statusText) · 영향 범위 미확인"
+        }
         return snapshot.affectedComponents.isEmpty
-            ? "\(serviceName) 서비스 현황 정상"
-            : "\(serviceName) 서비스 현황 \(snapshot.affectedComponents.count)개 기능 알림"
+            ? "\(context) 정상"
+            : "\(context) \(snapshot.affectedComponents.count)개 기능 알림"
     }
 
 }
@@ -108,8 +121,10 @@ struct OpenAIServiceSection: Identifiable {
 struct OpenAIServiceStatusRow: Identifiable {
     let section: String
     let component: OpenAIServiceComponent
+    var unconfirmed = false
     var id: String { component.id }
     var title: String { "\(section) - \(component.name)" }
+    var statusText: String { unconfirmed ? "미확인" : component.statusText }
 }
 
 /// 이슈와 정상 상태를 구분하는 표시 그룹
@@ -149,15 +164,13 @@ public struct OpenAIServiceStatusDetails: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("\(provider.capabilities.serviceName) 서비스 현황")
                 .font(.headline)
-            if let snapshot {
+            if let snapshot, !snapshot.components.isEmpty {
                 Text("\(AccountDashboardFormatting.dateText(snapshot.checkedAt, timeStyle: .medium)) 기준")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(snapshot.affectedComponents.isEmpty
-                     ? "모든 서비스 정상 · \(snapshot.components.count)개 기능"
-                     : "\(snapshot.affectedComponents.count)개 기능에 알림이 있습니다.")
+                Text(statusHeadline)
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(snapshot.affectedComponents.isEmpty ? Color.green : .red)
+                    .foregroundStyle(refreshFailed ? Color.secondary : snapshot.hasIssues ? .red : .green)
             } else {
                 Text("아직 서비스 상태를 확인하지 못했습니다.")
                     .font(.caption)
@@ -171,15 +184,12 @@ public struct OpenAIServiceStatusDetails: View {
                     .foregroundStyle(.secondary)
             }
             if !statusGroups.isEmpty {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(statusGroups) { group in
-                            statusSection(group)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if (snapshot?.components.count ?? 0) <= 4 {
+                    sections.fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ScrollView { sections }
+                        .frame(height: min(CGFloat(snapshot?.components.count ?? 0) * 27 + CGFloat(statusGroups.count) * 42, 320))
                 }
-                .frame(height: min(CGFloat(snapshot?.components.count ?? 0) * 27 + CGFloat(statusGroups.count) * 42, 320))
             }
             if let url = provider.capabilities.serviceStatusURL {
                 Link("공식 상태 페이지 열기", destination: url).font(.caption)
@@ -190,11 +200,35 @@ public struct OpenAIServiceStatusDetails: View {
         .preferredColorScheme(.dark)
     }
 
+    var statusHeadline: String {
+        guard let snapshot, !snapshot.components.isEmpty else { return "" }
+        if let issue = snapshot.unattributedIssue { return "\(issue.statusText) · 영향 범위 미확인" }
+        return snapshot.affectedComponents.isEmpty
+            ? "모든 서비스 정상 · \(snapshot.components.count)개 기능"
+            : "\(snapshot.affectedComponents.count)개 기능에 알림이 있습니다."
+    }
+
+    private var sections: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(statusGroups) { group in statusSection(group) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     /// 이슈 항목을 상단에 모으고 정상 항목을 하단에 배치한 목록
     var statusGroups: [OpenAIServiceStatusGroup] {
         let components = snapshot?.components ?? []
+        guard !components.isEmpty else { return [] }
+        if snapshot?.unattributedIssue != nil {
+            let rows = components.map {
+                OpenAIServiceStatusRow(section: provider.capabilities.serviceName, component: $0, unconfirmed: true)
+            }
+            return [
+                .init(title: "이슈", isAffected: true, rows: []),
+                .init(title: "개별 상태 미확인", isAffected: false, rows: rows),
+            ]
+        }
         if !provider.capabilities.groupsStatusByProduct {
-            guard !components.isEmpty else { return [] }
             return [true, false].map { affected in
                 OpenAIServiceStatusGroup(title: affected ? "이슈" : "정상", isAffected: affected,
                     rows: components.filter { $0.isAffected == affected }.map { OpenAIServiceStatusRow(section: provider.capabilities.serviceName, component: $0) })
@@ -205,18 +239,24 @@ public struct OpenAIServiceStatusDetails: View {
 
     /// 상태 그룹 제목·개수·제품명을 포함한 기능 목록 구성
     private func statusSection(_ group: OpenAIServiceStatusGroup) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let unconfirmed = snapshot?.unattributedIssue != nil
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text(group.title)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(group.isAffected && !group.rows.isEmpty ? Color.orange : .primary)
+                    .foregroundStyle(group.isAffected && (unconfirmed || !group.rows.isEmpty) ? Color.orange : .primary)
                 Spacer(minLength: 8)
-                Text("\(group.rows.count)개 기능")
+                Text(group.isAffected && unconfirmed ? "기능 수 미확인" : "\(group.rows.count)개 기능")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
             Divider()
-            if group.rows.isEmpty {
+            if group.isAffected && unconfirmed {
+                Text("공식 상태 페이지에서 영향을 받는 기능을 확인해 주세요.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if group.rows.isEmpty {
                 Text(group.isAffected ? "현재 보고된 이슈가 없습니다." : "정상 상태인 기능이 없습니다.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -227,9 +267,9 @@ public struct OpenAIServiceStatusDetails: View {
                         .font(.caption.weight(.medium))
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    Text(row.component.statusText)
+                    Text(row.statusText)
                         .font(.caption)
-                        .foregroundStyle(group.isAffected ? Color.red : .green)
+                        .foregroundStyle(row.unconfirmed || refreshFailed ? Color.secondary : group.isAffected ? .red : .green)
                         .multilineTextAlignment(.trailing)
                         .fixedSize(horizontal: false, vertical: true)
                 }

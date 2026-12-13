@@ -33,6 +33,10 @@ struct AccountTokenUsageView: View {
 
     /// 집계 기준과 하단에서 분리한 조회 상태·오류 안내 구성
     private var usageHelp: String {
+        if account.provider.capabilities.usesCurrentLogin {
+            return "이 Mac의 Antigravity CLI에 저장된 \(account.provider.displayName) 모델 기록을 UTC 날짜별로 합산합니다. 입력과 출력에 포함된 캐시·추론 토큰은 중복 계산하지 않습니다.\n웹·다른 기기와 Claude·GPT 모델은 제외합니다. CLI 기록에는 계정 정보가 없어 앱 실행 전에 같은 폴더를 쓴 다른 계정의 사용량이 포함될 수 있습니다."
+                + (store.hasFailed(for: account) ? "\n로컬 집계에 실패했습니다. 로그인 상태와 기록을 확인해 주세요." : "")
+        }
         if account.provider.capabilities.tokenUsage == .localFolder {
             return "당일 / 이전 사용량 : 로컬 내 저장된 토큰사용량을 기반으로 표기합니다.\n해당 앱과 연결된 계정의 기록만 이용합니다.\n연결된 Claude 폴더의 로컬 기록 기준이며, 웹·다른 기기의 사용량과 계정 전체 서버 통계는 제외합니다. 폴더에서 계정을 변경한 경우 이전 계정 기록이 포함될 수 있습니다."
                 + (store.hasFailed(for: account) ? "\n로컬 집계 실패 · 마지막 정상 결과가 있으면 유지합니다." : "")
@@ -88,6 +92,9 @@ struct AccountTokenUsageView: View {
                 }
                 if !options.weeklyChartEnabled { Text("(최근 24주)").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
+                if account.provider.capabilities.usesCurrentLogin {
+                    Text("이 Mac · UTC").font(.caption2).foregroundStyle(.secondary)
+                }
             }
             if snapshot != nil || localToday != nil {
                 if options.weeklyChartEnabled { weeklyChart } else { heatmap }
@@ -95,12 +102,21 @@ struct AccountTokenUsageView: View {
                     metric(account.provider.capabilities.tokenUsage == .localFolder ? "기록 합계 토큰" : "누적 토큰", snapshot?.lifetimeTokens)
                     metric(account.provider.capabilities.tokenUsage == .localFolder ? "기록 일 최대 토큰" : "일 최대 토큰", snapshot?.peakDailyTokens)
                 }
+                if snapshot?.isPartial == true {
+                    Text("일부 기록을 읽지 못해 확인된 토큰만 합산했습니다.")
+                        .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
                 if account.provider.capabilities.tokenUsage == .localFolder && snapshot?.days?.isEmpty != false {
                     Text("로컬 토큰 기록 없음").font(.caption2).foregroundStyle(.secondary)
                 } else if account.provider.capabilities.tokenUsage == .localFolder, let snapshot {
                     Text("로컬 집계 \(AccountDashboardFormatting.dateText(snapshot.fetchedAt, dateStyle: .short, timeStyle: .short))")
                     .font(.caption2).foregroundStyle(.secondary)
                 }
+            } else if account.provider.capabilities.usesCurrentLogin && account.email == nil {
+                Text("로그인을 확인하면 로컬 토큰 기록을 표시합니다.").font(.caption).foregroundStyle(.secondary)
+            } else if store.hasFailed(for: account) && account.provider.capabilities.usesCurrentLogin {
+                Text("로컬 토큰 기록을 읽지 못했습니다. 로그인 상태를 확인하고 다시 새로고침해 주세요.")
+                    .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text(store.isLoading(for: account) ? "계정 토큰 사용량을 불러오는 중…" : "우상단 새로고침을 눌러 계정 토큰 사용량을 확인하세요.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -142,8 +158,11 @@ struct AccountTokenUsageView: View {
                             ForEach(0..<24, id: \.self) { column in
                                 let month = AccountUsageCalendar.calendar.component(.month, from: days[column * 7].date)
                                 let previous = AccountUsageCalendar.calendar.component(.month, from: days[max(0, column - 1) * 7].date)
+                                let showMonth = column == 0
+                                    ? month == AccountUsageCalendar.calendar.component(.month, from: days[7].date)
+                                    : month != previous
                                 VStack(spacing: 3) {
-                                    Text(column == 0 || month != previous ? "\(month)월" : "")
+                                    Text(showMonth ? "\(month)월" : "")
                                         .font(.caption2).foregroundStyle(.secondary)
                                         .fixedSize().frame(width: width, height: 13, alignment: .leading)
                                     ForEach(0..<7, id: \.self) { index in

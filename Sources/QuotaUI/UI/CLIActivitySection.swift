@@ -109,10 +109,12 @@ public struct CLIActivitySection: View {
         let id: String
         let connection: UUID?
         let generation: Int
+        let currentLogin: String?
     }
 
     private var scope: Scope {
-        Scope(id: account.id, connection: account.connectionID, generation: account.configurationGeneration)
+        Scope(id: account.id, connection: account.connectionID, generation: account.configurationGeneration,
+              currentLogin: account.provider.capabilities.usesCurrentLogin ? account.email : nil)
     }
 
     private struct LinkRequest: Equatable {

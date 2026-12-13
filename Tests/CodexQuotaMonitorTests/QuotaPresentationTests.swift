@@ -6,6 +6,25 @@ import SwiftUI
 
 @MainActor
 final class QuotaPresentationTests: XCTestCase {
+    func testGeminiSharedPoolDoesNotAddRowsOrHideQuotaMessages() {
+        func height(_ account: AccountSnapshot) -> CGFloat {
+            NSHostingView(rootView: AccountQuotaSection(account: account).frame(width: 608)).fittingSize.height
+        }
+        for status in [AccountStatus.normal, .error] {
+            let gemini = AccountSnapshot(id: "C1", primaryRemainingPercent: status == .normal ? 73 : nil,
+                                         secondaryRemainingPercent: status == .normal ? 86 : nil,
+                                         status: status, provider: .antigravity)
+            var withSharedPool = gemini
+            withSharedPool.detailWindows = [
+                .init(id: "3p-5h", kind: .primary, remaining: 38, resetAt: nil, minutes: 300),
+                .init(id: "3p-weekly", kind: .secondary, remaining: 62, resetAt: nil, minutes: 10080)
+            ]
+            let cards = AccountQuotaSection.standardCards(for: withSharedPool)
+            XCTAssertEqual(cards.map(\.remaining), [gemini.primaryRemainingPercent, gemini.secondaryRemainingPercent])
+            XCTAssertEqual(height(withSharedPool), height(gemini), accuracy: 0.5)
+        }
+    }
+
     func testStandardDetailSlotsAreStableWithoutChangingReportedWindows() {
         for provider in [ProviderID.claude, .codex] {
             var account = AccountSnapshot(id: "C1", status: .normal, provider: provider)

@@ -12,9 +12,10 @@ struct UsageWindowProbePreferencesView: View {
 
     var body: some View {
         var content = section
+        let provider = section.account.provider
         content.automaticResetPingEnabled = Binding(
-            get: { preferences.automaticResetPingEnabled },
-            set: { preferences.updateAutomaticResetPing($0) }
+            get: { preferences.automaticPingEnabled(for: provider) },
+            set: { preferences.updateAutomaticResetPing($0, for: provider) }
         )
         content.automaticResetPingError = preferences.persistenceError
         return content
@@ -40,6 +41,15 @@ public struct UsageWindowProbeSection: View {
     public var automaticResetPingEnabled: Binding<Bool>?
     public var automaticResetPingError: String?
     @State private var isInformationPresented = false
+
+    private var automaticModel: Bool { account.provider.capabilities.pingPolicy == .automaticModel }
+
+    private var automaticHelp: String {
+        if automaticModel {
+            return "\(account.provider.displayName) 한도가 초기화된 뒤에만 경량 모델로 요청을 한 번 보냅니다. 주간 잔량이 10% 이하이거나 잔량을 확인할 수 없으면 보내지 않습니다."
+        }
+        return "모든 Codex 계정에 공통 적용됩니다. 초기화 후 최소 Ping으로 실제 할당량을 사용하며, 주간 잔량 10% 이하·미확인 또는 5시간 잔량 소진·미확인 시 생략합니다. 서버에서 주간 전용 한도로 확인된 계정은 5시간 잔량 검사를 생략합니다."
+    }
 
     /// 계정과 최신 Reset 결과를 받는 섹션 생성
     public init(
@@ -74,7 +84,7 @@ public struct UsageWindowProbeSection: View {
                     Toggle("자동 전송", isOn: automaticResetPingEnabled)
                         .toggleStyle(.checkbox)
                         .fixedSize()
-                        .help("모든 Codex 계정에 공통 적용됩니다. 초기화 후 최소 Ping으로 실제 할당량을 사용하며, 주간 잔량 10% 이하·미확인 또는 5시간 잔량 소진·미확인 시 생략합니다. 서버에서 주간 전용 한도로 확인된 계정은 5시간 잔량 검사를 생략합니다.")
+                        .help(automaticHelp)
                         .accessibilityIdentifier("automatic-reset-ping-toggle")
                         .accessibilityLabel("할당량 초기화 시 자동 전송")
                 }
@@ -90,7 +100,7 @@ public struct UsageWindowProbeSection: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("작동 방식")
                             .font(.headline)
-                        Text(Self.informationText)
+                        Text(automaticModel ? Self.informationText + "\n" + automaticHelp : Self.informationText)
                             .font(.callout)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -99,6 +109,10 @@ public struct UsageWindowProbeSection: View {
                 }
             }
 
+            if automaticModel {
+                Text("현재 로그인한 \(account.provider.displayName) 계정의 토큰을 사용하며 CLI에 요청 기록이 남습니다.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let result = probe?.result, result.isSuccess {
                 Text("사용 모델 · " + result.commandMetadata.modelIdentifier)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -148,7 +162,9 @@ public struct UsageWindowProbeSection: View {
 
     /// 설정 계정의 유휴 상태 실행 허용 여부
     public var canRun: Bool {
-        isConfigured && AccountDashboardActionState.canRunProbe(
+        isConfigured && (!automaticModel || (account.status == .normal && account.email != nil
+            && (account.primaryRemainingPercent ?? 0) > 0 && (account.secondaryRemainingPercent ?? 0) > 0))
+        && AccountDashboardActionState.canRunProbe(
             account: account,
             isRunning: isRunning
         )
@@ -215,7 +231,12 @@ public struct UsageWindowProbeSection: View {
             }
             return "전송 완료 · 시각 확인 중"
         }
-        return result.isSuccess ? "전송 완료" : (result.failureCategory?.userMessage ?? "실패")
+        if result.isSuccess { return "전송 완료" }
+        if !automaticModel { return result.failureCategory?.userMessage ?? "실패" }
+        if result.commandMetadata == .default {
+            return result.failureCategory == .alreadyRunning ? "이미 전송 중입니다." : "전송 전 로그인과 할당량을 다시 확인해 주세요."
+        }
+        return result.userMessage
     }
 
     /// 서버가 제공한 합계 또는 입력·출력 합산만 표시하고 이전 실행 수치 혼용 방지

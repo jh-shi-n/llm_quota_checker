@@ -24,6 +24,7 @@ struct SettingsRecord: Codable, Equatable {
     let launchAtLogin: Bool
     let tokenUsageOptions: TokenUsageOptions?
     let automaticResetPingEnabled: Bool?
+    let automaticPingProviders: [String]?
     let automaticRefreshEnabled: Bool?
     let notchDisplayStyle: String?
     let pingModel: PingModelSelection?
@@ -47,6 +48,7 @@ struct SettingsRecord: Codable, Equatable {
         launchAtLogin = settings.launchAtLogin
         tokenUsageOptions = settings.tokenUsageOptions
         automaticResetPingEnabled = settings.automaticResetPingEnabled
+        automaticPingProviders = settings.automaticPingProviders
         automaticRefreshEnabled = settings.automaticRefreshEnabled
         notchDisplayStyle = settings.notchDisplayStyle
         pingModel = settings.pingModel
@@ -55,7 +57,12 @@ struct SettingsRecord: Codable, Equatable {
     // Keep decoding the flat v3 preview written by early 0.7 builds.
     private struct Grouped: Codable {
         struct Refresh: Codable { let automatic: Bool?; let intervalMinutes: Int }
-        struct Reset: Codable { let reminderMinutes: Int; let autoPing: Bool?; let pingModel: PingModelSelection? }
+        struct Reset: Codable {
+            let reminderMinutes: Int
+            let autoPing: Bool?
+            let pingModel: PingModelSelection?
+            let automaticPingProviders: [String]?
+        }
         struct Display: Codable {
             let notchStyle: String?
             let linkedSessions: Bool?
@@ -106,6 +113,7 @@ struct SettingsRecord: Codable, Equatable {
         automaticRefreshEnabled = record.refresh.automatic
         refreshIntervalMinutes = record.refresh.intervalMinutes
         automaticResetPingEnabled = record.resetTime.autoPing
+        automaticPingProviders = record.resetTime.automaticPingProviders
         resetReminderMinutes = record.resetTime.reminderMinutes
         pingModel = record.resetTime.pingModel
         notchDisplayStyle = record.display.notchStyle
@@ -125,7 +133,8 @@ struct SettingsRecord: Codable, Equatable {
         try Grouped(
             schemaVersion: schemaVersion, slots: slots,
             refresh: .init(automatic: automaticRefreshEnabled, intervalMinutes: refreshIntervalMinutes),
-            resetTime: .init(reminderMinutes: resetReminderMinutes, autoPing: automaticResetPingEnabled, pingModel: pingModel),
+            resetTime: .init(reminderMinutes: resetReminderMinutes, autoPing: automaticResetPingEnabled,
+                             pingModel: pingModel, automaticPingProviders: automaticPingProviders),
             display: .init(notchStyle: notchDisplayStyle, linkedSessions: linkedSessions, showNames: showAccountLabels,
                            tokenChart: tokenUsageOptions?.displayMode.rawValue,
                            tokenRangeMonths: tokenUsageOptions?.displayRangeMonths, weeklyStyle: tokenUsageOptions?.chartStyle),
@@ -155,6 +164,7 @@ struct SettingsRecord: Codable, Equatable {
             resetReminderMinutes: resetReminderMinutes, activityNotificationDurationSeconds: activityNotificationDurationSeconds,
             linkedSessions: linkedSessions, showAccountLabels: showAccountLabels, launchAtLogin: launchAtLogin, accountDisplayNames: names,
             tokenUsageOptions: tokenUsageOptions, automaticResetPingEnabled: automaticResetPingEnabled,
+            automaticPingProviders: automaticPingProviders,
             automaticRefreshEnabled: automaticRefreshEnabled, notchDisplayStyle: notchDisplayStyle, pingModel: pingModel)
         return AppConfigurationDocument(schemaVersion: 3,
             installation: InstallationHistory(hasRegisteredAccount: hasRegisteredAccount, firstAccountRegisteredAt: firstAccountRegisteredAt),

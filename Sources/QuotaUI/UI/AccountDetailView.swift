@@ -57,7 +57,8 @@ public struct AccountDetailView: View {
         self.accountTokenUsageStore = services.tokens
         self.manualRequestGate = services.manualGate
         self.redemption = services.redemption
-        self.serviceStatus = account.provider.capabilities.serviceStatusURL == nil ? nil : services.statuses[account.provider] ?? serviceStatus
+        self.serviceStatus = account.provider.capabilities.serviceStatusURL == nil ? nil :
+            services.statuses[account.provider] ?? (account.provider.capabilities.groupsStatusByProduct ? serviceStatus : nil)
         self.tokenUsagePreferences = tokenUsagePreferences
     }
 
@@ -137,9 +138,17 @@ public struct AccountDetailView: View {
             .foregroundStyle(Color.black)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(Capsule().fill(account.provider.capabilities.badgeTint == .orange ? Color.orange : Color.white))
+            .background(Capsule().fill(serviceTint))
             .fixedSize()
             .accessibilityLabel("사용 중인 서비스: \(account.provider.displayName)")
+    }
+
+    private var serviceTint: Color {
+        switch account.provider.capabilities.badgeTint {
+        case .white: .white
+        case .orange: .orange
+        case .blue: Color(red: 0.56, green: 0.78, blue: 1)
+        }
     }
 
     /// 계정 정보와 버튼에 인접한 조회 시각·상태의 2행 표시
@@ -166,6 +175,8 @@ public struct AccountDetailView: View {
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(Capsule().fill(SubscriptionBadgeStyle.backgroundColor(for: account.planTier.rank)))
+                        .help(account.planType ?? account.planTier.displayName)
+                        .accessibilityLabel("구독 등급 \(account.planTier.displayName)")
                         .overlay {
                             Capsule().strokeBorder(
                                 SubscriptionBadgeStyle.accentColor(for: account.planTier.rank).opacity(0.45),
@@ -248,14 +259,14 @@ public struct AccountDetailView: View {
                     .font(.headline.weight(.semibold))
             }
 
-            Text(account.provider.capabilities.sessionActivity == .liveProcess
-                 ? "선택한 Claude 폴더의 실행 중 CLI 세션을 표시합니다. 대화 내용은 읽지 않습니다."
-                 : "해당 계정의 최근 15분 CLI 활동을 표시합니다. Codex Desktop 앱 활동은 표시되지 않을 수 있습니다.")
+            Text(activityHelp)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if account.status == .notConfigured {
+            if account.provider.capabilities.usesCurrentLogin && account.email == nil {
+                Text("로그인을 확인하면 최근 활동을 표시합니다.").font(.caption).foregroundStyle(.secondary)
+            } else if account.status == .notConfigured {
                 Text("계정의 CLI 폴더를 등록하면 활성 세션을 확인할 수 있습니다.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -272,6 +283,15 @@ public struct AccountDetailView: View {
                 CLIActivitySection(account: account, loadSessionActivity: loadSessionActivity)
             }
         }
+    }
+
+    private var activityHelp: String {
+        if account.provider.capabilities.usesCurrentLogin {
+            return "이 Mac에서 최근 15분간 활동한 Antigravity CLI 세션입니다. 대화 내용은 표시하지 않습니다."
+        }
+        return account.provider.capabilities.sessionActivity == .liveProcess
+            ? "선택한 Claude 폴더의 실행 중 CLI 세션을 표시합니다. 대화 내용은 읽지 않습니다."
+            : "해당 계정의 최근 15분 CLI 활동을 표시합니다. Codex Desktop 앱 활동은 표시되지 않을 수 있습니다."
     }
 
     private var statusColor: Color {
@@ -320,7 +340,7 @@ public struct AccountDetailView: View {
     public static func statusText(for account: AccountSnapshot) -> String {
         if account.codexUsageAccess?.isBlocked == true { return "사용 제한" }
         if account.status == .codexNotFound && account.provider.capabilities.usesCurrentLogin {
-            return "\(account.provider.capabilities.serviceName) CLI를 찾을 수 없습니다."
+            return "Antigravity CLI를 찾을 수 없습니다."
         }
         if account.provider.capabilities.loginExpiry {
             if account.status == .codexNotFound { return "Claude Cli를 찾을 수 없습니다." }

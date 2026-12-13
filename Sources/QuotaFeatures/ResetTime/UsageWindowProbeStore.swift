@@ -12,6 +12,8 @@ public final class UsageWindowProbeStore: ObservableObject {
     /// 경로·로그인·구독 변경 전후의 동일 슬롯 작업과 결과 분리
     private struct Key: Hashable {
         let id: String
+        let provider: ProviderID
+        let connectionID: UUID?
         let generation: Int
         let email: String?
         let planType: String?
@@ -19,6 +21,8 @@ public final class UsageWindowProbeStore: ObservableObject {
         /// 계정 슬롯과 설정 세대로 식별자 생성
         init(_ account: AccountSnapshot) {
             id = account.id
+            provider = account.provider
+            connectionID = account.connectionID
             generation = account.configurationGeneration
             email = account.email
             planType = account.planType

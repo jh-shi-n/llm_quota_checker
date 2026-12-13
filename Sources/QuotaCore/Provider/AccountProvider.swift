@@ -28,7 +28,7 @@ extension AccountProvider {
     public var displayName: String { descriptor?.displayName ?? rawValue }
     public var capabilities: ProviderCapabilities {
         descriptor?.capabilities ?? .init(resetCredits: false, windowAnchorPing: false, loginExpiry: false,
-                                          sessionActivity: nil, tokenUsage: nil, serviceStatusURL: nil)
+                                          sessionActivity: nil, tokenSource: nil, serviceStatusURL: nil)
     }
 
     /// Legacy configs may refer to offline folders. New connections require a unique match or explicit choice.
