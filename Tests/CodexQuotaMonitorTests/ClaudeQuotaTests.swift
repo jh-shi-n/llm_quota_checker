@@ -145,7 +145,7 @@ final class ClaudeQuotaTests: XCTestCase {
         let text = "Current session: 0% used\nCurrent week (all models): 2% used · resets Oct 31 at 7pm (Asia/Seoul)"
         for date in [now.addingTimeInterval(500), original.resetsAt] {
             let rates = try ClaudeUsageQuery.decode(text: text, now: date)
-            XCTAssertNil(rates["five_hour"])
+            XCTAssertEqual(rates["five_hour"], ["used_percentage": 0])
             let payload = try JSONSerialization.data(withJSONObject: ["rate_limits": rates,
                 "session_id": "11111111-1111-1111-1111-111111111111"])
             try ClaudeQuotaSnapshot.capture(input: payload, home: home, cli: cli, now: date)
