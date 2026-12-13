@@ -1,0 +1,217 @@
+import QuotaCore
+// 목적: 화면 수명과 독립적인 서버 사용량 조회·마지막 정상값 보존
+// 이용처: 계정 상세의 서버 집계와 조회 상태
+// 사용방법: 앱에서 loader 연결 후 계정 세대별 refresh 호출
+import Combine
+import Foundation
+
+/// 슬롯·설정 세대·로그인 표시 계정별 단일 요청과 마지막 정상값 영속 캐시
+@MainActor
+public final class AccountTokenUsageStore: ObservableObject {
+    public typealias Loader = @MainActor (AccountSnapshot) async -> Result<AccountTokenUsage, CodexQuotaServiceError>
+    public var loader: Loader = { _ in .failure(.notConfigured) }
+    public typealias LocalTodayLoader = @MainActor (AccountSnapshot) async -> TokenUsageSnapshot?
+    public var localTodayLoader: LocalTodayLoader = { _ in nil }
+    /// 로그인·추가 소스 변경 시 이전 로컬 보완값 표시 차단
+    public var localTodayIdentity: @MainActor (AccountSnapshot) -> String? = { _ in nil }
+    private var localIdentities: [Key: String] = [:]
+
+    private struct Key: Hashable {
+        let id: String
+        let connectionID: UUID?
+        let generation: Int
+        let email: String?
+        /// 계정 전환 전후 결과의 표시 범위 분리
+        init(_ account: AccountSnapshot) {
+            connectionID = account.connectionID
+            id = account.id; generation = account.configurationGeneration; email = account.email
+        }
+    }
+    private struct Operation {
+        let id: UUID
+        let task: Task<Void, Never>
+    }
+    @Published private var snapshots: [Key: AccountTokenUsage] = [:]
+    @Published private var localSnapshots: [Key: TokenUsageSnapshot] = [:]
+    @Published private var failures: Set<Key> = []
+    @Published private var operations: [Key: Operation] = [:]
+    private var attemptedAt: [Key: Date] = [:]
+    private var persistenceTask: Task<Void, Never>?
+    private var persistenceGeneration = 0
+    private let persistence: (any TokenUsageRepository)?
+    private var homes: [String: String] = [:]
+    private var currentAccounts: [AccountSnapshot] = []
+    private var loadedHomes: Set<String> = []
+    private var loadingHomes: [String: UUID] = [:]
+    private var persistedSnapshots: [String: AccountTokenUsage] = [:]
+    private let now: @Sendable () -> Date
+    @Published public private(set) var persistenceError: String?
+
+    /// 운영용 SQLite 또는 영속 저장 없는 테스트용 저장소 초기화
+    public init(repository: (any TokenUsageRepository)? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
+        persistence = repository
+        self.now = now
+    }
+
+    /// 등록 경로의 마지막 정상값 복원; 서버 조회 없이 현재 계정 세대에 연결
+    public func restore(accounts: [AccountSnapshot], homes configuredHomes: [String: URL], connectionIDs: [String: String]? = nil, now: Date = Date()) {
+        currentAccounts = accounts
+        let nextHomes = connectionIDs ?? configuredHomes.mapValues { $0.resolvingSymlinksInPath().standardizedFileURL.path }
+        for (id, old) in homes where old != nextHomes[id] {
+            invalidate(accountID: id, removeCache: !nextHomes.values.contains(old))
+        }
+        let changed = homes != nextHomes
+        homes = nextHomes
+        if changed { persistenceGeneration += 1; loadingHomes.removeAll() }
+        let generation = persistenceGeneration
+        let missing = Set(accounts.filter { $0.status != .notConfigured }.compactMap { homes[$0.id] }).subtracting(loadedHomes).subtracting(loadingHomes.keys)
+        for account in accounts {
+            guard let home = homes[account.id], snapshots[Key(account)] == nil,
+                  let snapshot = persistedSnapshots[home],
+                  snapshot.fetchedAt.addingTimeInterval(CachePolicy.lifetime) > now,
+                  account.email == snapshot.accountEmail else { continue }
+            snapshots[Key(account)] = snapshot
+        }
+        guard let persistence, changed || !missing.isEmpty else { return }
+        let reservationID = UUID()
+        for home in missing { loadingHomes[home] = reservationID }
+        let allHomes = Set(homes.values)
+        let previous = persistenceTask
+        persistenceTask = Task { [weak self] in
+            await previous?.value
+            do {
+                let restored = try await DatabaseWorkQueue.perform {
+                    if changed { try persistence.cleanup(homes: allHomes, now: now) }
+                    var restored: [String: AccountTokenUsage] = [:]
+                    var failed = Set<String>()
+                    for home in missing {
+                        do { restored[home] = try persistence.load(home: home, now: now) }
+                        catch { failed.insert(home) }
+                    }
+                    return (restored, failed)
+                }
+                guard let self, self.persistenceGeneration == generation else { return }
+                let completed = Set(missing.filter { self.loadingHomes[$0] == reservationID })
+                for (home, value) in restored.0 where completed.contains(home) && self.persistedSnapshots[home] == nil { self.persistedSnapshots[home] = value }
+                for account in self.currentAccounts {
+                    guard let home = self.homes[account.id], self.snapshots[Key(account)] == nil,
+                          let snapshot = self.persistedSnapshots[home],
+                          account.email == snapshot.accountEmail else { continue }
+                    self.snapshots[Key(account)] = snapshot
+                }
+                for home in completed { self.loadingHomes[home] = nil }
+                self.loadedHomes.formUnion(completed.subtracting(restored.1))
+                self.persistenceError = restored.1.isEmpty ? nil : AppErrorCode.tokenCacheRead.message("마지막 토큰 사용량을 복원하지 못했습니다.")
+            } catch {
+                guard let self, self.persistenceGeneration == generation else { return }
+                for home in missing where self.loadingHomes[home] == reservationID { self.loadingHomes[home] = nil }
+                self.persistenceError = AppErrorCode.tokenCacheRead.message("마지막 토큰 사용량을 복원하지 못했습니다.")
+            }
+        }
+    }
+
+    /// 진행 중 영속 캐시 작업 완료 대기
+    public func waitForPersistence() async { await persistenceTask?.value }
+
+    /// 순서가 필요한 쓰기·삭제를 UI 밖에서 실행
+    private func enqueuePersistence(_ operation: @escaping @Sendable () throws -> Void) {
+        let previous = persistenceTask
+        persistenceTask = Task { [weak self] in
+            await previous?.value
+            do { try await DatabaseWorkQueue.perform(operation); self?.persistenceError = nil }
+            catch { self?.persistenceError = AppErrorCode.tokenCacheWrite.message("토큰 사용량 캐시를 저장·정리하지 못했습니다.") }
+        }
+    }
+
+    /// 현재 제공자 출처와 일치하는 마지막 정상 집계 조회
+    public func snapshot(for account: AccountSnapshot) -> AccountTokenUsage? {
+        guard let value = snapshots[Key(account)], let scope = account.provider.capabilities.tokenUsage,
+              (scope == .localFolder) == (value.source == .claudeLocal) else { return nil }
+        return value
+    }
+    /// 서버 캐시에 합치지 않는 현재 계정의 당일 로컬 보완값
+    public func localTodaySnapshot(for account: AccountSnapshot) -> TokenUsageSnapshot? {
+        guard localIdentities[Key(account)] == (localTodayIdentity(account) ?? ""),
+              let snapshot = localSnapshots[Key(account)],
+              AccountTokenUsage.reportingCalendar.isDate(snapshot.generatedAt, inSameDayAs: now()) else { return nil }
+        return snapshot
+    }
+    /// 현재 계정의 조회 진행 여부
+    public func isLoading(for account: AccountSnapshot) -> Bool { operations[Key(account)] != nil }
+    /// 정상 캐시와 별도로 유지되는 마지막 조회 실패 여부
+    public func hasFailed(for account: AccountSnapshot) -> Bool { failures.contains(Key(account)) }
+
+    /// 자동 재진입은 5분 간격, 명시적 갱신은 즉시 실행
+    @discardableResult
+    public func refresh(for account: AccountSnapshot, force: Bool = false) -> Task<Void, Never>? {
+        let key = Key(account)
+        guard account.status != .notConfigured, operations[key] == nil else { return nil }
+        let reference = now()
+        if !force, let attempted = attemptedAt[key], reference.timeIntervalSince(attempted) < 300,
+           AccountTokenUsage.reportingCalendar.isDate(attempted, inSameDayAs: reference) { return nil }
+        attemptedAt[key] = reference
+        let id = UUID()
+        let task = Task { @MainActor in
+            let result = await loader(account)
+            guard !Task.isCancelled, operations[key]?.id == id else { return }
+            switch result {
+            case let .success(snapshot):
+                snapshots[key] = snapshot
+                failures.remove(key)
+                if let home = homes[account.id] {
+                    persistedSnapshots[home] = snapshot
+                    if let persistence {
+                        enqueuePersistence { try persistence.save(snapshot, home: home) }
+                    }
+                }
+            case .failure: failures.insert(key)
+            }
+            let today = AccountUsageCalendar.label(now())
+            if snapshots[key]?.days?.contains(where: { $0.date == today && $0.tokens > 0 }) == true {
+                localSnapshots[key] = nil
+            } else {
+                let identity = localTodayIdentity(account) ?? ""
+                let local = await localTodayLoader(account)
+                guard !Task.isCancelled, operations[key]?.id == id else { return }
+                if identity != (localTodayIdentity(account) ?? "") { localSnapshots[key] = nil }
+                if let local, identity == (localTodayIdentity(account) ?? ""), local.availability == .available,
+                   AccountTokenUsage.reportingCalendar.isDate(local.generatedAt, inSameDayAs: now()) {
+                    localIdentities[key] = identity
+                    localSnapshots[key] = local
+                }
+            }
+            await persistenceTask?.value
+            operations[key] = nil
+        }
+        operations[key] = Operation(id: id, task: task)
+        return task
+    }
+
+    /// 변경된 슬롯의 요청·캐시만 제거하여 다른 계정의 정상 결과 유지
+    public func invalidate(accountID: String, removeCache: Bool = true) {
+        for (key, operation) in operations where key.id == accountID {
+            operation.task.cancel()
+            operations[key] = nil
+        }
+        snapshots = snapshots.filter { $0.key.id != accountID }
+        localSnapshots = localSnapshots.filter { $0.key.id != accountID }
+        localIdentities = localIdentities.filter { $0.key.id != accountID }
+        failures = failures.filter { $0.id != accountID }
+        attemptedAt = attemptedAt.filter { $0.key.id != accountID }
+        if removeCache, let home = homes[accountID] {
+            persistedSnapshots[home] = nil
+            loadedHomes.remove(home)
+            loadingHomes[home] = nil
+            if let persistence { enqueuePersistence { try persistence.remove(home: home) } }
+        }
+    }
+
+    /// 종료 시 이전 요청·메모리만 정리하고 디스크의 정상 조회 결과 보존
+    public func invalidateAll() {
+        persistenceGeneration += 1
+        for operation in operations.values { operation.task.cancel() }
+        operations.removeAll(); snapshots.removeAll(); failures.removeAll(); attemptedAt.removeAll()
+        localSnapshots.removeAll(); localIdentities.removeAll()
+        persistedSnapshots.removeAll(); loadedHomes.removeAll(); loadingHomes.removeAll(); currentAccounts.removeAll()
+    }
+}

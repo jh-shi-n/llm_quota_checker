@@ -1,9 +1,12 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 초기 연결의 검증·취소·등록 조건과 빈 계정 처리 검증
 import AppKit
 import Foundation
 import SwiftUI
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 @MainActor
 final class AccountSetupTests: XCTestCase {

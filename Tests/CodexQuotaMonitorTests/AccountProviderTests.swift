@@ -1,10 +1,11 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
 // 목적: 제공자 판별·저장 호환성·계정 격리 검증
 // 이용처: Claude 연결 기능의 Codex 회귀 검증
 // 사용방법: swift test --filter AccountProviderTests
 // 실행 예시: swift test --filter AccountProviderTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 폴더 내용과 직렬화의 제공자 경계 검증
 final class AccountProviderTests: XCTestCase {

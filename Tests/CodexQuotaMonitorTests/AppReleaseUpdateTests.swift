@@ -1,8 +1,9 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
 // 목적: 공개 릴리스 버전 비교·앱 자산 선택·조회 캐시 검증
 // 이용처: 0.1.0의 GitHub Releases 기반 업데이트 확인 회귀 테스트
 // 사용방법: swift test --filter AppReleaseUpdateTests
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 사용자 인증이나 실제 API 없이 수행하는 업데이트 확인 검증
 @MainActor

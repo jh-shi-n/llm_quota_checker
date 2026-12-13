@@ -1,9 +1,11 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
 // 목적: 오류코드 호환성·Cocoa 브리지·시스템 원인 분리 및 원문 노출 방지 검증
 // 이용처: 앱 시작과 전체 기능 오류의 공통 계약 회귀 테스트
 // 사용방법: swift test --filter AppErrorCodeTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 사용자 지원 코드와 기계 처리용 오류의 일관성 검증
 final class AppErrorCodeTests: XCTestCase {

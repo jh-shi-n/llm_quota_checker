@@ -1,10 +1,13 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 노치 디자인의 순수 계산·저장 호환·패널 배치 검증
 // 이용처: Swift 패키지 회귀 테스트
 // 사용방법: swift test --filter NotchDisplayStyleTests
 // 실행 예시: swift test --filter NotchDisplayStyleTests
 import AppKit
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 디자인별 값 매핑과 기존 설정·레이아웃 호환 검증
 @MainActor

@@ -1,4 +1,5 @@
 import QuotaCore
+import QuotaInfrastructure
 import Foundation
 
 public enum PingModelResolver {

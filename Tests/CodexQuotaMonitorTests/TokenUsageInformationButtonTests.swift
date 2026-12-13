@@ -1,3 +1,6 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 계정 토큰 사용량 안내 버튼의 실제 접근성 입력과 팝오버 수명 검증
 // 이용처: 계정 상세 토큰 사용량 영역의 UI 회귀 테스트
 // 사용방법: swift test --filter TokenUsageInformationButtonTests
@@ -5,7 +8,6 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 SwiftUI 호스트와 접근성 트리를 이용한 안내 버튼 동작 검증
 @MainActor

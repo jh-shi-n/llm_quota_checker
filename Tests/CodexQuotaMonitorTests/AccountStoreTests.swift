@@ -1,6 +1,8 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
+@testable import QuotaUI
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 @MainActor
 final class AccountStoreTests: XCTestCase {
@@ -55,6 +57,26 @@ final class AccountStoreTests: XCTestCase {
         let second = Task { await store.refresh(accountID: "C1", forceFresh: true) }
         await gate.waitForStartedCount(2)
         await store.shutdown()
+        await first.value
+        await second.value
+        let count = await cancelled.increment("C1")
+        XCTAssertEqual(count, 3)
+    }
+
+    func testReplacingConnectionCancelsBothOverlappingForcedFetches() async {
+        let gate = AccountLoaderProbe()
+        let cancelled = CallCounter()
+        let store = AccountStore(configs: makeConfigs()) { config in
+            await gate.started(UUID().uuidString)
+            do { try await Task.sleep(for: .seconds(60)) }
+            catch { _ = await cancelled.increment(config.id) }
+            return AccountState(id: config.id, status: .error)
+        }
+        let first = Task { await store.refresh(accountID: "C1", forceFresh: true) }
+        await gate.waitForStartedCount(1)
+        let second = Task { await store.refresh(accountID: "C1", forceFresh: true) }
+        await gate.waitForStartedCount(2)
+        store.reconfigure(pathStrings: ["/new/C1", "", "", ""])
         await first.value
         await second.value
         let count = await cancelled.increment("C1")

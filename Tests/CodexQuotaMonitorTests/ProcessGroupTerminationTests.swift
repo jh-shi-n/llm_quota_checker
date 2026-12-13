@@ -1,8 +1,8 @@
+@testable import QuotaInfrastructure
 // 목적: wrapper 하위 프로세스 종료와 상속 파이프의 제한시간 검증
 import Darwin
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 프로세스를 통한 종료 회귀 검증
 final class ProcessGroupTerminationTests: XCTestCase {

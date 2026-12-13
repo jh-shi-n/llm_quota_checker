@@ -1,9 +1,10 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
 // 목적: 외부 초기화·원인 미상·일정 변경·관측 구간 격리 검증
 // 이용처: 공통 초기화 판정과 계정 저장소 회귀 테스트
 // 사용방법: swift test --filter QuotaResetChangeTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 정상 서버 스냅샷의 변화와 추정 원인의 독립성 검증
 @MainActor

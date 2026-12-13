@@ -1,10 +1,13 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderClaude
+@testable import QuotaFeatures
 // 목적: Claude 캐시·로그 병합과 계정 경계·증분 수집 회귀 검증
 // 이용처: 과거 Stats 우선·오늘 로그 집계의 정확성 검증
 // 사용방법: swift test --filter ClaudeLocalTokenUsageTests
 // 실행 예시: CLAUDE_TOKEN_LIVE_HOME=~/.claude swift test --filter testLiveLocalTokenRead
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 사용자 설정과 분리한 Claude 토큰 집계 검증
 final class ClaudeLocalTokenUsageTests: XCTestCase, @unchecked Sendable {

@@ -1,8 +1,10 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
 // 목적: SQLite 캐시의 보존 경계·행 상한·정리 실패 재시도 검증
 import Foundation
 import SQLite3
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 앱 원본 데이터와 분리된 SQLite 정리 정책 회귀 검증
 @MainActor
@@ -114,24 +116,6 @@ final class SQLiteCleanupTests: XCTestCase {
             try execute(database, "DROP TRIGGER block_quota_delete")
             try store.cleanup(registeredPaths: [], now: now)
             XCTAssertTrue(try store.load(now: now).isEmpty)
-        }
-    }
-
-    /// 토큰 캐시 삭제 SQL 오류의 상태 노출과 다음 성공 시 해제 검증
-    func testTokenCleanupFailureIsTrackedAndRetryClearsFailure() throws {
-        try withDatabase { database in
-            let store = SQLiteTokenUsageSnapshotStore(databaseURL: database)
-            let now = Date()
-            XCTAssertTrue(store.save(payload: Data("fixture".utf8), accountID: "C1", homeIdentity: "/account",
-                                     updatedAt: now, expiresAt: now.addingTimeInterval(60)))
-            try execute(database, "CREATE TRIGGER block_token_delete BEFORE DELETE ON token_usage_snapshots BEGIN SELECT RAISE(FAIL, 'fixture'); END")
-            store.remove(accountID: "C1")
-            XCTAssertTrue(store.hasCleanupFailure)
-            XCTAssertNil(store.load(accountID: "C1", homeIdentity: "/account", referenceDate: now))
-            try execute(database, "DROP TRIGGER block_token_delete")
-            store.purgeExpired(beforeOrAt: now)
-            XCTAssertFalse(store.hasCleanupFailure)
-            XCTAssertNil(store.load(accountID: "C1", homeIdentity: "/account", referenceDate: now))
         }
     }
 

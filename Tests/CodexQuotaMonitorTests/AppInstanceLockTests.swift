@@ -1,9 +1,9 @@
+@testable import QuotaInfrastructure
 // 목적: 앱 사본 간 실행 잠금의 배타성·해제·파일 오류 구분 검증
 // 이용처: 중복 앱 실행 방지 회귀 테스트
 // 사용방법: swift test --filter AppInstanceLockTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 파일 잠금과 별도 프로세스 경합 검증
 final class AppInstanceLockTests: XCTestCase {

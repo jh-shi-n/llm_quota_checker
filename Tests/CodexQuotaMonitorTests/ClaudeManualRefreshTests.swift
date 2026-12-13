@@ -1,10 +1,13 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderClaude
+@testable import QuotaFeatures
 // 목적: 별도 수집 연결 없는 Claude 수동 조회와 이전 설정 복원 검증
 // 이용처: 우상단 새로고침의 계정 서비스·토큰 조회 경로 회귀 테스트
 // 사용방법: swift test --filter ClaudeManualRefreshTests
 // 실행 예시: swift test --filter ClaudeManualRefreshTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// CLI 응답과 로컬 기록을 제어한 새로고침 통합 검증
 @MainActor
@@ -42,7 +45,7 @@ final class ClaudeManualRefreshTests: XCTestCase {
           cat "$CLAUDE_CONFIG_DIR/auth-fixture.json"
         else
           echo query >> "$CLAUDE_CONFIG_DIR/count"
-          sleep 0.4
+          sleep 1
           cat "$CLAUDE_CONFIG_DIR/usage-fixture.json"
         fi
         """
@@ -54,8 +57,10 @@ final class ClaudeManualRefreshTests: XCTestCase {
         for _ in 0..<100 where !FileManager.default.fileExists(atPath: count.path) {
             try await Task.sleep(for: .milliseconds(20))
         }
+        let time = Date()
         first.cancel()
         let cancelled = await first.value
+        XCTAssertLessThan(Date().timeIntervalSince(time), 0.8)
         let success = await second.value
         XCTAssertEqual(cancelled.status, .loading)
         XCTAssertEqual(success.primaryUsedPercent, 17)
@@ -97,14 +102,8 @@ final class ClaudeManualRefreshTests: XCTestCase {
         let pwd = f.home.appendingPathComponent("pwd")
         try Data("#!/bin/sh\n/bin/pwd\n".utf8).write(to: pwd)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: pwd.path)
-        func metadata() throws -> [String: String] {
-            let files = try FileManager.default.subpathsOfDirectory(atPath: f.home.path)
-            return try Dictionary(uniqueKeysWithValues: files.map { file in
-                let values = try f.home.appendingPathComponent(file).resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-                return (file, "\(values.fileSize ?? -1)-\(values.contentModificationDate?.timeIntervalSince1970 ?? 0)")
-            })
-        }
-        let before = try metadata()
+        let checkFolder = try checkAccountFolder(f.home)
+        defer { checkFolder() }
         let output = try ClaudeCLI(executable: pwd).run(arguments: [], home: f.home, limit: 2)
         let workspace = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertTrue(URL(fileURLWithPath: workspace).lastPathComponent.hasPrefix("codex-quota-"))
@@ -113,7 +112,6 @@ final class ClaudeManualRefreshTests: XCTestCase {
         XCTAssertEqual(state.primaryUsedPercent, 27)
         _ = await ClaudeSessionActivityProvider().snapshot(accountID: "C1", home: f.home)
         _ = try await ClaudeTokenUsageProvider(cli: f.cli).fetch(for: f.config, expectedEmail: "fixture@example.test").get()
-        XCTAssertEqual(try metadata(), before)
     }
 
     /// 수집 설정 없이 연속 새로고침의 신규 할당량·로컬 토큰 반영 검증
@@ -128,7 +126,7 @@ final class ClaudeManualRefreshTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = PreferencesStore(userDefaults: defaults, defaultPaths: [f.home.path, "", "", ""], quotaDatabaseURL: f.home.appendingPathComponent("quota.sqlite"))
         let store = AccountStore(configs: [f.config], preferencesStore: preferences) { config in
-            await AccountQuotaService.state(for: config, claude: ClaudeQuotaService(cli: f.cli))
+            await ClaudeQuotaService(cli: f.cli).state(for: config)
         }
         let checks = QuotaRefreshCoordinator(store: store, sleep: { _ in })
         let tokens = ClaudeTokenUsageProvider(cli: f.cli)
@@ -213,7 +211,7 @@ final class ClaudeManualRefreshTests: XCTestCase {
         let home = URL(fileURLWithPath: path)
         let config = AccountConfig(id: "C1", home: home, position: .left)
         let start = Date()
-        let account = await AccountQuotaService.state(for: config)
+        let account = await ClaudeQuotaService().state(for: config)
         XCTAssertEqual(account.status, .normal)
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(account.lastUpdated), start)
         XCTAssertNotNil(account.primaryUsedPercent)

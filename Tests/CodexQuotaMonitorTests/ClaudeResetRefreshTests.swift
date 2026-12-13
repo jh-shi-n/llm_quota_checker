@@ -1,10 +1,11 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
 // 목적: Claude 초기화 경계의 재조회·관측·알림·실패 격리 검증
 // 이용처: 공통 초기화 예약과 Claude 조회 연결의 회귀 테스트
 // 사용방법: swift test --filter ClaudeResetRefreshTests
 // 실행 예시: swift test --filter ClaudeResetRefreshTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 서버 응답과 시계를 제어한 Claude 초기화 통합 검증
 @MainActor

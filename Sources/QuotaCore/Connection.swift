@@ -29,6 +29,15 @@ public struct Slot: Codable, Equatable, Sendable {
 public struct ProviderID: RawRepresentable, Hashable, Codable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let id = Self(rawValue: try container.decode(String.self))
+        guard id.descriptor != nil else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unregistered provider")
+        }
+        self = id
+    }
+
     public static let codex = Self(rawValue: "codex")
     public static let claude = Self(rawValue: "claude")
 }
@@ -37,6 +46,13 @@ public struct ProviderCapabilities: Sendable {
     public enum SessionMode: Sendable { case recentActivity, liveProcess }
     public enum TokenScope: Sendable { case serverAccount, localFolder }
 
+    public enum ResetClock: Sendable { case observed, fixed }
+    public enum BadgeTint: Sendable { case white, orange }
+    public let resetClock: ResetClock
+    public let badgeTint: BadgeTint
+    public let serviceName: String
+    public let groupsStatusByProduct: Bool
+    public let usageRestrictions: Bool
     public let resetCredits: Bool
     public let windowAnchorPing: Bool
     public let loginExpiry: Bool
@@ -47,7 +63,13 @@ public struct ProviderCapabilities: Sendable {
 
     public init(resetCredits: Bool, windowAnchorPing: Bool, loginExpiry: Bool,
                 sessionActivity: SessionMode?, tokenUsage: TokenScope?, serviceStatusURL: URL?,
-                legacyCleanup: Bool = false) {
+                legacyCleanup: Bool = false, resetClock: ResetClock = .observed,
+                badgeTint: BadgeTint = .white, serviceName: String = "", groupsStatusByProduct: Bool = false, usageRestrictions: Bool = false) {
+        self.usageRestrictions = usageRestrictions
+        self.resetClock = resetClock
+        self.badgeTint = badgeTint
+        self.serviceName = serviceName
+        self.groupsStatusByProduct = groupsStatusByProduct
         self.legacyCleanup = legacyCleanup
         self.resetCredits = resetCredits
         self.windowAnchorPing = windowAnchorPing
@@ -56,10 +78,4 @@ public struct ProviderCapabilities: Sendable {
         self.tokenUsage = tokenUsage
         self.serviceStatusURL = serviceStatusURL
     }
-}
-
-public protocol ProviderAdapter: Sendable {
-    associatedtype Configuration: Sendable
-    associatedtype Snapshot: Sendable
-    func state(for config: Configuration) async -> Snapshot
 }

@@ -1,6 +1,7 @@
+@testable import QuotaInfrastructure
+@testable import ProviderClaude
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 @MainActor
 final class ClaudeTelemetryTests: XCTestCase {

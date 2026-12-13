@@ -1,7 +1,9 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderClaude
 // Reproduce legacy on-disk installations in isolated fixtures only.
 import Darwin
 import Foundation
-@testable import CodexQuotaMonitorKit
 
 extension ClaudeQuotaSnapshot {
     /// 인증을 확인한 수집값만 0600·원자적 교체로 저장, 빈 초기 응답은 쓰기 생략

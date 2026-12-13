@@ -1,7 +1,12 @@
+import SQLite3
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderCodex
+@testable import ProviderClaude
+@testable import QuotaFeatures
+@testable import QuotaUI
 import Foundation
 import XCTest
-import ProviderCodex
-@testable import CodexQuotaMonitorKit
 
 @MainActor
 final class ConnectionFoundationTests: XCTestCase {
@@ -17,6 +22,134 @@ final class ConnectionFoundationTests: XCTestCase {
         try await body(root, defaults, AppConfigurationFile(fileURL: root.appendingPathComponent("config.json")))
     }
 
+    private func execute(_ url: URL, _ sql: String) throws -> Int {
+        var handle: OpaquePointer?
+        defer { sqlite3_close(handle) }
+        guard sqlite3_open(url.path, &handle) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let result = sqlite3_step(statement)
+        guard result == SQLITE_ROW || result == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
+        return Int(sqlite3_column_int64(statement, 0))
+    }
+
+    func testRegisteredCachesMigrateOnceAndCannotReturnAfterReconnection() async throws {
+        try await fixture { root, defaults, file in
+            let home = root.appendingPathComponent("account")
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            try Data().write(to: home.appendingPathComponent("auth.json"))
+            let previous = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertEqual(previous.registerAccount(path: home.path), "C1")
+            let id = try XCTUnwrap(previous.connectionIDs["C1"])
+            let old = root.appendingPathComponent("token-usage.sqlite")
+            let url = root.appendingPathComponent("app.sqlite")
+            let legacy = SQLiteQuotaSnapshotStore(databaseURL: old)
+            try legacy.save([home.path: StoredQuota(usedPercent: 18, lastUpdated: Date()),
+                             "/unregistered": StoredQuota(usedPercent: 92, lastUpdated: Date())])
+            let usage = try AccountTokenUsage(result: .object(["summary": .object(["lifetimeTokens": .number(42)])]))
+            try SQLiteAccountTokenUsageStore(databaseURL: old).save(usage, home: home.path)
+            for table in ["quota_snapshots", "token_usage"] {
+                _ = try execute(old, "ALTER TABLE \(table) RENAME COLUMN connection_id TO home_identity")
+                _ = try execute(old, "ALTER TABLE \(table) RENAME COLUMN observed_at TO updated_at")
+            }
+            _ = try execute(old, "ALTER TABLE token_usage RENAME TO account_token_usage_snapshots")
+            let database = AppDatabase(url: url)
+            let quota = SQLiteQuotaSnapshotStore(database: database)
+            let tokens = SQLiteAccountTokenUsageStore(database: database)
+            let store = PreferencesStore(userDefaults: defaults, configurationFile: file, quotaStore: quota)
+            let checkFolder = try checkAccountFolder(home)
+            defer { checkFolder() }
+            await store.waitForCacheIO()
+            XCTAssertNil(store.cacheError)
+            XCTAssertEqual(store.quotaSnapshot(for: home)?.usedPercent, 18)
+            XCTAssertEqual(try quota.load().keys.sorted(), [id])
+            XCTAssertEqual(try tokens.load(home: id)?.lifetimeTokens, 42)
+            XCTAssertEqual(try execute(old, "SELECT count(*) FROM quota_snapshots"), 2)
+            let record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file.fileURL)) as? [String: Any])
+            for group in ["refresh", "display", "resetTime", "notifications", "installation", "app"] {
+                XCTAssertNotNil(record[group] as? [String: Any])
+            }
+            XCTAssertTrue(store.updateAccountPaths(["", "", "", ""]))
+            await store.waitForCacheIO()
+            try tokens.cleanup(homes: [])
+            XCTAssertEqual(store.registerAccount(path: home.path), "C1")
+            XCTAssertNotEqual(store.connectionIDs["C1"], id)
+            await store.waitForCacheIO()
+            let reopened = AppDatabase(url: url)
+            reopened.configure(slots: store.slots)
+            XCTAssertTrue(try SQLiteQuotaSnapshotStore(database: reopened).load().isEmpty)
+            XCTAssertNil(try SQLiteAccountTokenUsageStore(database: reopened).load(home: id))
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), ["auth.json"])
+        }
+    }
+
+    func testEvidenceAndScanOffsetsExpireWithTheirConnections() async throws {
+        try await fixture { root, _, _ in
+            let database = AppDatabase(url: root.appendingPathComponent("app.sqlite"))
+            let connection = Connection(folderPath: root.path, provider: .claude)
+            database.configure(slots: [Slot(index: 1, connection: connection)])
+            let key = connection.id.uuidString
+            let quota = SQLiteQuotaSnapshotStore(database: database)
+            let tokens = SQLiteAccountTokenUsageStore(database: database)
+            let now = Date()
+            let evidence = ResetTimeEvidence(resetAt: now.addingTimeInterval(120), observedAt: now)
+            let model = QuotaWindow(id: "model:test", kind: .model, remaining: 7, resetAt: evidence.resetAt, minutes: 10080)
+            try quota.save([key: StoredQuota(usedPercent: 10, resetAt: evidence.resetAt, lastUpdated: now,
+                                            primaryResetEvidence: evidence, additionalWindows: [model], provider: .claude)])
+            XCTAssertEqual(try quota.load()[key]?.additionalWindows, [model])
+            XCTAssertEqual(try execute(database.url, "SELECT count(*) FROM reset_evidence"), 2)
+            let restored = try XCTUnwrap(quota.load()[key])
+            XCTAssertTrue(restored.primaryResetEvidence?.matches(evidence.resetAt) == true)
+            XCTAssertTrue(restored.modelResetEvidence?[model.id]?.matches(model.resetAt) == true)
+            XCTAssertEqual(try execute(database.url, "SELECT instr(CAST(snapshot AS TEXT), 'ResetEvidence') FROM quota_snapshots"), 0)
+            try quota.cleanup(registeredPaths: [key], now: evidence.resetAt)
+            XCTAssertNil(try quota.load()[key]?.primaryResetEvidence)
+            XCTAssertNil(try quota.load()[key]?.modelResetEvidence)
+            let value = StoredQuota(lastUpdated: now, modelResetEvidence: [model.id: evidence], additionalWindows: [model])
+            try quota.save([key: value])
+            XCTAssertTrue(try quota.load()[key]?.modelResetEvidence?[model.id]?.matches(model.resetAt) == true)
+            try quota.remove(path: key)
+            XCTAssertEqual(try execute(database.url, "SELECT count(*) FROM reset_evidence"), 0)
+            try quota.save([key: value])
+            try quota.cleanup(registeredPaths: [])
+            XCTAssertEqual(try execute(database.url, "SELECT count(*) FROM reset_evidence"), 0)
+            var usage = try AccountTokenUsage(result: .object(["summary": .object([:])]), source: .claudeLocal)
+            usage.scanOffsets = ["42-123": 741, "42-124": 9]
+            try tokens.save(usage, home: key)
+            XCTAssertEqual(try execute(database.url, "SELECT sum(offset) FROM scan_cursors"), 750)
+            usage.scanOffsets["42-124"] = nil
+            try tokens.save(usage, home: key)
+            XCTAssertEqual(try execute(database.url, "SELECT count(*) FROM scan_cursors"), 1)
+            try tokens.remove(home: key)
+            XCTAssertEqual(try execute(database.url, "SELECT count(*) FROM scan_cursors"), 0)
+        }
+    }
+
+    func testDifferentConnectionWithSameEmailAndSlotCannotReuseResults() {
+        var current = AccountState(id: "C2", email: "test@example.test", status: .normal)
+        current.connectionID = UUID()
+        var stale = current
+        stale.connectionID = UUID()
+        XCTAssertFalse(current.acceptsIdentity(of: stale))
+        XCTAssertTrue(current.acceptsIdentity(of: current))
+    }
+
+    func testNotchUsesMostConsumedModelAndPreservesRawNewTier() {
+        var state = AccountState(id: "C1", planType: "Example-Tier", primaryUsedPercent: 10,
+                                 secondaryUsedPercent: 45, status: .normal, provider: .claude)
+        state.additionalWindows = [.init(id: "model:Fable", kind: .model, remaining: 12, resetAt: nil, minutes: 10080)]
+        XCTAssertEqual(QuotaDonutPresentation(account: state).centerPercent, 90)
+        XCTAssertEqual(QuotaDonutPresentation(account: state).ringPercent, 12)
+        state.primaryUsedPercent = nil
+        XCTAssertEqual(QuotaDonutPresentation(account: state).centerPercent, 55)
+        XCTAssertEqual(QuotaDonutPresentation(account: state).ringPercent, 12)
+        XCTAssertEqual(state.planTier.displayName, "Example-Tier")
+        XCTAssertEqual(state.planTier.rank, .unknown)
+    }
+
     func testMigrationPinsProviderAndPreservesOrderWithoutRewritingBackup() async throws {
         try await fixture { root, defaults, file in
             let home = root.appendingPathComponent("work")
@@ -28,6 +161,7 @@ final class ConnectionFoundationTests: XCTestCase {
                 accountDisplayNames: ["C2": "업무"])
             let old = try JSONEncoder().encode(AppConfigurationDocument(schemaVersion: 2, settings: legacy))
             try old.write(to: file.fileURL)
+            let checkMigration = try checkAccountFolder(home)
             let first = PreferencesStore(userDefaults: defaults, configurationFile: file)
             let connection = try XCTUnwrap(first.slots[1].connection)
             XCTAssertEqual(connection.provider, .claude)
@@ -35,7 +169,10 @@ final class ConnectionFoundationTests: XCTestCase {
             XCTAssertTrue(connection.isVisible)
             XCTAssertEqual(first.accountDisplayOrder, legacy.accountDisplayOrder)
             XCTAssertEqual(try file.read()?.schemaVersion, 3)
+            checkMigration()
             try Data().write(to: home.appendingPathComponent("auth.json"))
+            let checkFolder = try checkAccountFolder(home)
+            defer { checkFolder() }
             first.updatePingModel("gpt-6-luna")
             let next = PreferencesStore(userDefaults: defaults, configurationFile: file)
             XCTAssertEqual(next.slots[1].connection, connection)
@@ -54,6 +191,8 @@ final class ConnectionFoundationTests: XCTestCase {
             XCTAssertFalse(store.updateAccountPaths(paths))
             try Data().write(to: folder.appendingPathComponent("auth.json"))
             try Data().write(to: folder.appendingPathComponent(".credentials.json"))
+            let checkFolder = try checkAccountFolder(folder)
+            defer { checkFolder() }
             XCTAssertFalse(store.updateAccountPaths(paths))
             XCTAssertTrue(store.registerAccountPaths(paths, choices: [folder.path: .claude]))
             let saved = try Data(contentsOf: file.fileURL)
@@ -75,6 +214,8 @@ final class ConnectionFoundationTests: XCTestCase {
         try await fixture { root, defaults, file in
             let homes = [".codex", ".claude", ".codex-work"].map { root.appendingPathComponent($0) }
             for home in homes { try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true) }
+            let checks = try homes.map { try checkAccountFolder($0) }
+            defer { checks.forEach { $0() } }
             let store = PreferencesStore(userDefaults: defaults, configurationFile: file,
                                          quotaDatabaseURL: root.appendingPathComponent("quota.sqlite"))
             XCTAssertTrue(store.updateAccountPaths(["", homes[0].path, homes[1].path, ""]))
@@ -103,6 +244,8 @@ final class ConnectionFoundationTests: XCTestCase {
             let home = root.appendingPathComponent(".claude")
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
             let model = AccountSetupModel { AccountState(id: $0.id, status: .codexNotFound, provider: .claude) }
+            let checkFolder = try checkAccountFolder(home)
+            defer { checkFolder() }
             model.path = home.path
             await model.checkConnection()
             XCTAssertTrue(model.canFinish)
@@ -199,7 +342,9 @@ final class ConnectionFoundationTests: XCTestCase {
                                                           outcome: outcome, cancelled: false)
         }
         XCTAssertNil(check(.succeeded(applied: true)))
-        XCTAssertTrue(check(.superseded)?.result.isCancelled == true)
+        XCTAssertEqual(check(.superseded)?.result.failureCategory, .processFailure)
+        XCTAssertEqual(AccountDashboardDefaults.probePreflightFailure(
+            expected: account, current: account, outcome: .superseded, cancelled: true)?.result.isCancelled, true)
         current.email = "b@example.com"
         XCTAssertEqual(check(.succeeded(applied: true))?.result.failureCategory, .authenticationFailure)
         current.email = nil

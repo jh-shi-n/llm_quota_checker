@@ -1,10 +1,13 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 설정 묶음의 정규화·복원과 SQLite 할당량 캐시의 독립성 검증
 // 이용처: 설정 변경·이관·손상 복구의 회귀 테스트
 // 사용방법: 최종 통합 검증 시 PreferencesStoreTests 실행
 // 실행 예시: swift test --filter PreferencesStoreTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 격리된 설정 도메인과 임시 DB를 이용한 저장 계약 검증
 @MainActor

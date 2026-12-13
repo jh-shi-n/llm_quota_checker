@@ -1,12 +1,84 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 시작 캐시 분기·3초 간격 재조회·큰 일정 변경·주기 조회 설정 검증
 // 이용처: 사용자 계정 요청 없는 시작·수동·주기 조회 회귀 테스트
 // 사용방법: swift test --filter QuotaStartupVerificationTests
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 가상 시계와 임시 SQLite에서 수행하는 조회 횟수·엄격 비교 검증
 @MainActor
 final class QuotaStartupVerificationTests: XCTestCase {
+    func testBoundaryWaitsForOngoingPeriodicVerificationWithoutAnotherRead() async throws {
+        let fixture = StartupFixture()
+        defer { fixture.cleanup() }
+        let reset = fixture.start.addingTimeInterval(18_000)
+        let source = StartupSource(states: [0.0, 3.0].map { offset in
+            AccountState(id: "C1", email: "test@example.test", primaryResetAt: reset,
+                         lastUpdated: fixture.start.addingTimeInterval(offset), status: .normal)
+        })
+        let store = AccountStore(configs: fixture.configs, preferencesStore: fixture.preferences) { _ in await source.read() }
+        store.observationNow = { fixture.start.addingTimeInterval(fixture.elapsed) }
+        store.observationUptime = { fixture.elapsed }
+        let (started, signal) = AsyncStream.makeStream(of: Void.self)
+        let (resume, release) = AsyncStream.makeStream(of: Void.self)
+        let checks = QuotaRefreshCoordinator(store: store, now: store.observationNow, sleep: { seconds in
+            signal.finish()
+            for await _ in resume {}
+            fixture.elapsed += seconds
+        })
+        let periodic = Task {
+            defer { signal.finish() }
+            await checks.refresh(accountID: "C1")
+        }
+        for await _ in started {}
+        XCTAssertTrue(store.state(for: "C1")?.isResetVerificationPending == true)
+        Task { @MainActor in release.finish() }
+        let result = await checks.refreshForBoundary(accountID: "C1")
+        await periodic.value
+        let calls = await source.calls
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(result?.lastUpdated, fixture.start.addingTimeInterval(3))
+        XCTAssertEqual(result?.primaryResetObservation, .stableObserved)
+        XCTAssertFalse(result?.isResetVerificationPending ?? true)
+    }
+
+    func testObservedModelRechecksDistinguishStableAndMovingWindows() async throws {
+        let fixture = StartupFixture()
+        defer { fixture.cleanup() }
+        let reset = fixture.start.addingTimeInterval(18_000)
+        let states = [0.0, 3.0].map { offset in
+            var state = AccountState(id: "C1", email: "fixture@example.invalid", planType: "plus",
+                                     lastUpdated: fixture.start.addingTimeInterval(offset), status: .normal)
+            state.additionalWindows = [
+                QuotaWindow(id: "model:fixed", kind: .model, remaining: 12, resetAt: reset, minutes: 10080),
+                QuotaWindow(id: "model:moving", kind: .model, remaining: 72,
+                            resetAt: reset.addingTimeInterval(offset), minutes: 10080)
+            ]
+            return state
+        }
+        let source = StartupSource(states: states)
+        let store = AccountStore(configs: fixture.configs, preferencesStore: fixture.preferences) { _ in await source.read() }
+        store.observationNow = { fixture.start.addingTimeInterval(fixture.elapsed) }
+        store.observationUptime = { fixture.elapsed }
+        let coordinator = QuotaRefreshCoordinator(store: store, now: store.observationNow, sleep: { seconds in
+            XCTAssertEqual(seconds, 3)
+            let pending = store.state(for: "C1")
+            XCTAssertTrue(pending?.isResetVerificationPending == true)
+            XCTAssertTrue(pending?.observations["model:fixed"]?.resetVerificationPending == true)
+            XCTAssertFalse(pending?.isPrimaryResetVerificationPending == true)
+            fixture.elapsed += seconds
+        })
+        await coordinator.refresh(accountID: "C1", startup: true)
+        let result = try XCTUnwrap(store.state(for: "C1"))
+        XCTAssertFalse(result.isResetVerificationPending)
+        XCTAssertEqual(result.observations["model:fixed"]?.resetObservation, .stableObserved)
+        XCTAssertEqual(result.observations["model:fixed"]?.resetEvidence?.resetAt, reset)
+        XCTAssertEqual(result.observations["model:moving"]?.resetObservation, .movingObserved)
+        XCTAssertNil(result.observations["model:moving"]?.resetEvidence)
+        XCTAssertEqual(fixture.preferences.quotaSnapshot(for: fixture.configs[0].home)?.modelResetEvidence?.count, 1)
+    }
+
     /// 주기 조회 OFF 이후 만료 캐시로 재개할 때도 새 구간 두 번 확인 검증
     func testExpiredCacheIsRecheckedDuringPeriodicRefresh() async {
         let fixture = StartupFixture()

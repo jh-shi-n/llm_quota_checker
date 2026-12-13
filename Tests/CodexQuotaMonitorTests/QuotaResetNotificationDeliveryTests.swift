@@ -1,8 +1,9 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
 // 목적: 조기 리셋 시스템 알림 권한·전달·대체 표시 검증
 // 이용처: CodexQuotaMonitorKit 알림 전달 회귀 테스트
 // 사용방법: swift test --filter QuotaResetNotificationDeliveryTests
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 @MainActor
 final class QuotaResetNotificationDeliveryTests: XCTestCase {

@@ -1,10 +1,12 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
 // 목적: 이전 JSON 설정·등록 이력의 이관과 원본 보존 검증
 // 이용처: UserDefaults 설정 묶음 도입과 이전 파일 호환성 회귀 테스트
 // 사용방법: 최종 통합 검증 시 AppConfigurationFileTests 실행
 // 실행 예시: swift test --filter AppConfigurationFileTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 인증정보를 제외한 이관 경계와 손상 원본 보존 검증
 @MainActor
@@ -402,14 +404,14 @@ final class AppConfigurationFileTests: XCTestCase {
             var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file.fileURL)) as? [String: Any])
             XCTAssertEqual(object["schemaVersion"] as? Int, 3)
             XCTAssertEqual((object["slots"] as? [Any])?.count, 4)
-            XCTAssertNil(object["firstAccountRegisteredAt"])
+            XCTAssertNil((object["installation"] as? [String: Any])?["firstConnectedAt"])
             let date = Date(timeIntervalSinceReferenceDate: 814_000_000.1234567)
             XCTAssertTrue(store.registerAccountPaths([root.path, "", "", ""], now: date))
             object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file.fileURL)) as? [String: Any])
             XCTAssertEqual(object["schemaVersion"] as? Int, 3)
             XCTAssertEqual((object["slots"] as? [Any])?.count, 4)
-            XCTAssertEqual(object["hasRegisteredAccount"] as? Bool, true)
-            XCTAssertTrue((object["firstAccountRegisteredAt"] as? String)?.hasSuffix("Z") == true)
+            XCTAssertEqual((object["installation"] as? [String: Any])?["hasRegisteredAccount"] as? Bool, true)
+            XCTAssertTrue(((object["installation"] as? [String: Any])?["firstConnectedAt"] as? String)?.hasSuffix("Z") == true)
             XCTAssertEqual(try file.read()?.installation?.firstAccountRegisteredAt, date)
         }
     }
@@ -424,7 +426,7 @@ final class AppConfigurationFileTests: XCTestCase {
             let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file.fileURL)) as? [String: Any])
             XCTAssertEqual(object["schemaVersion"] as? Int, 3)
             XCTAssertEqual((object["slots"] as? [Any])?.count, 4)
-            XCTAssertEqual(object["firstAccountRegisteredAt"] as? String, "2026-01-01T01:00:00.000000000Z")
+            XCTAssertEqual((object["installation"] as? [String: Any])?["firstConnectedAt"] as? String, "2026-01-01T01:00:00.000000000Z")
             XCTAssertTrue(store.requiresAccountSetup)
             XCTAssertTrue(store.needsAccountRecovery)
         }

@@ -1,10 +1,10 @@
+@testable import QuotaUI
 // 목적: 팝오버 해제 중 SwiftUI 바인딩 재접근 방지 검증
 // 이용처: macOS 버전별 뷰 수명주기 회귀 검사
 // 사용방법: swift test --filter TransientPopoverLifecycleTests
 import AppKit
 import SwiftUI
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 파괴 중인 뷰의 상태와 팝오버 정리 동작 분리 검증
 @MainActor

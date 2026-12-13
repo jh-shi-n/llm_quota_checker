@@ -1,9 +1,10 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
 // 목적: 리셋권 중복 사용·응답 유실 재시도·만료 차단 검증
 // 이용처: 리셋권 사용 상태 회귀 테스트
 // 사용방법: swift test --filter ResetCreditRedemptionTests
 // 실행 예시: swift test --filter ResetCreditRedemptionTests
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 리셋권 소모 없이 사용 요청 수명 검증
 @MainActor

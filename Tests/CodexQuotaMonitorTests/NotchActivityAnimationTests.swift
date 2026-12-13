@@ -1,10 +1,11 @@
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 좌우 활동 알림의 배경 확장·축소 및 노치 쪽 고정 위치 검증
 // 이용처: 실제 NSHostingView 렌더링을 사용하는 애니메이션 회귀 테스트
 // 사용방법: swift test --filter NotchActivityAnimationTests
 import AppKit
 import SwiftUI
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 배경과 글자가 함께 펼쳐지는 좌우 패널의 실제 렌더링 검증
 @MainActor

@@ -7,10 +7,6 @@ let package = Package(
         .macOS(.v14),
     ],
     products: [
-        .library(
-            name: "CodexQuotaMonitorKit",
-            targets: ["CodexQuotaMonitorKit"]
-        ),
         .executable(
             name: "CodexQuotaMonitor",
             targets: ["CodexQuotaMonitor"]
@@ -18,28 +14,28 @@ let package = Package(
     ],
     targets: [
         .target(name: "QuotaCore"),
-        .target(name: "QuotaInfrastructure", dependencies: ["QuotaCore"]),
-        .target(name: "ProviderCodex", dependencies: ["QuotaCore", "QuotaInfrastructure"]),
+        .target(
+            name: "QuotaInfrastructure",
+            dependencies: ["QuotaCore"],
+            resources: [.process("Resources")],
+            linkerSettings: [.linkedLibrary("sqlite3")]
+        ),
+        .target(
+            name: "ProviderCodex",
+            dependencies: ["QuotaCore", "QuotaInfrastructure"],
+            linkerSettings: [.linkedLibrary("sqlite3")]
+        ),
         .target(name: "ProviderClaude", dependencies: ["QuotaCore", "QuotaInfrastructure"]),
         .target(name: "QuotaFeatures", dependencies: ["QuotaCore"]),
-        .target(name: "QuotaUI", dependencies: ["QuotaCore", "QuotaFeatures"]),
-        .target(
-            name: "CodexQuotaMonitorKit",
-            dependencies: ["QuotaCore", "QuotaInfrastructure", "ProviderCodex", "ProviderClaude", "QuotaFeatures", "QuotaUI"],
-            path: "Sources/CodexQuotaMonitorKit",
-            resources: [.process("Resources")],
-            linkerSettings: [
-                .linkedLibrary("sqlite3"),
-            ]
-        ),
+        .target(name: "QuotaUI", dependencies: ["QuotaCore", "QuotaFeatures"], resources: [.process("Resources")]),
         .executableTarget(
             name: "CodexQuotaMonitor",
-            dependencies: ["CodexQuotaMonitorKit", "QuotaFeatures", "ProviderCodex"],
+            dependencies: ["QuotaCore", "QuotaInfrastructure", "ProviderCodex", "ProviderClaude", "QuotaFeatures", "QuotaUI"],
             path: "Sources/CodexQuotaMonitorApp"
         ),
         .testTarget(
             name: "CodexQuotaMonitorTests",
-            dependencies: ["CodexQuotaMonitorKit", "QuotaFeatures", "ProviderCodex"],
+            dependencies: ["QuotaCore", "QuotaInfrastructure", "ProviderCodex", "ProviderClaude", "QuotaFeatures", "QuotaUI"],
             path: "Tests/CodexQuotaMonitorTests",
             linkerSettings: [
                 .linkedLibrary("sqlite3"),

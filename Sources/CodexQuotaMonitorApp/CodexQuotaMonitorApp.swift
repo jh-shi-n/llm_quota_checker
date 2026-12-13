@@ -1,15 +1,17 @@
+import QuotaCore
+import QuotaInfrastructure
+import ProviderCodex
+import QuotaFeatures
+import QuotaUI
 // 목적: 계정 표시 설정과 한도·토큰 집계·활동 서비스의 앱 통합
 // 이용처: macOS 메뉴 막대 및 노치 모니터
 // 사용방법: 앱 실행 후 설정에서 표시 계정과 순서 선택
 // 실행 예시: swift run CodexQuotaMonitor
 @preconcurrency import AppKit
 import Combine
-import QuotaFeatures
-import ProviderCodex
 import Darwin
 import SwiftUI
 
-import CodexQuotaMonitorKit
 
 @main
 enum CodexQuotaMonitorEntryPoint {
@@ -21,6 +23,7 @@ enum CodexQuotaMonitorEntryPoint {
         if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--claude-quota-capture" {
             return
         }
+        DiagnosticLogContext.destination.sink = DiagnosticLogger.shared
         do { try AppStartupValidator.validate() }
         catch {
             let failure = (error as? AppOperationFailure) ?? AppOperationFailure(.unexpected, "앱 초기화에 실패했습니다.", underlying: error)
@@ -60,61 +63,42 @@ struct CodexQuotaMonitorApp: App {
 @MainActor
 final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
     private let instanceLock: AppInstanceLock
+    let container: AppContainer
     let preferences: PreferencesStore
-    let accountStore: AccountStore
+    let accountStore: AccountSnapshotStore
     /// 할당량 조회에 동반하여 갱신하는 네 계정 공용 서비스 상태
     let serviceStatus: OpenAIServiceStatusStore
     let appUpdates: AppUpdateStore
     let quotaResetNotifications: QuotaResetNotificationService
-    /// 안정 관측된 한도의 시각 도달 조회와 사전·도달 시스템 알림 연결
-    lazy var quotaResetScheduler = QuotaResetScheduler(
-        refresh: { [weak self] id in
-            guard let self else { return nil }
-            await self.quotaMonitoring.checks.refresh(accountID: id)
-            return self.accountStore.state(for: id)
+    let quotaMonitoring: QuotaMonitoringController
+    var terminating = false
+    lazy var resetTime = ResetTimeService(
+        checks: quotaMonitoring.checks,
+        probe: { [weak self] account in
+            guard let self else { return AccountDashboardDefaults.unavailableProbe(accountID: account.id, category: .notConfigured) }
+            return await self.runUsageWindowProbe(account, automatic: true)
         },
-        notify: { [weak self] alert in
+        scheduled: { [weak self] alert in
             guard let self else { return }
             await self.quotaResetNotifications.delivery.notifyScheduled(
                 alert, displayName: self.preferences.displayName(for: alert.accountID)
             )
-        }
-    )
-    /// 초기화 확인 이후 선택적 Ping과 재시도·실패 알림 연결
-    lazy var automaticResetPing = AutomaticResetPingCoordinator(
-        refresh: { [weak self] id in
-            guard let self else { return nil }
-            await self.accountStore.refresh(accountID: id, forceFresh: true)
-            return self.accountStore.state(for: id)
         },
-        probe: { [weak self] account in
-            guard let self else { return AccountDashboardDefaults.unavailableProbe(accountID: account.id, category: .notConfigured) }
-            return await self.runUsageWindowProbe(account)
-        },
-        notify: { [weak self] alert in
+        failed: { [weak self] alert in
             guard let self else { return }
             await self.quotaResetNotifications.delivery.notifyAutomaticPingFailure(
                 alert, displayName: self.preferences.displayName(for: alert.accountID)
             )
         }
     )
-    let quotaMonitoring: QuotaMonitoringController
-    /// 전송과 후속 관측을 합친 계정별 중복 실행 차단
-    var runningProbeAccountIDs: Set<String> = []
-    /// 수동·자동 Ping이 공통으로 사용하는 시각 고정 확인
-    lazy var resetTimeConfirmation = ResetTimeConfirmationService(
-        refresh: { [weak self] id in
-            guard let self else { return nil }
-            await self.accountStore.refresh(accountID: id, forceFresh: true)
-            return self.accountStore.state(for: id)
-        },
-        current: { [weak self] id in self?.accountStore.state(for: id) }
-    )
+
+    func reconcileResets(_ states: [AccountSnapshot]) {
+        resetTime.reconcile(states: states, reminderMinutes: preferences.resetReminderMinutes,
+                            autoPing: preferences.automaticResetPingEnabled && !quotaMonitoring.isStarting)
+    }
+
     let launchAtLoginService: LaunchAtLoginService
-    let sessionActivityProvider: ProviderSessionActivityProvider
-    /// The probe service owns process lifetime and the per-account running gate.
-    let probeRunner = UsageWindowProbeLiveProcessRunner(catalogCache: ModelCatalogCache())
-    let usageWindowProbeService: UsageWindowProbeService
+    let sessionActivityProvider: SessionSources
     let sessionActivityToastQueue: SessionActivityToastQueue
     let sessionActivityMonitor: SessionActivityMonitor
     let notchLayoutManager: NotchLayoutManager
@@ -135,16 +119,14 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
     override init() {
         self.instanceLock = CodexQuotaMonitorEntryPoint.instanceLock
         self.appUpdates = AppUpdateStore()
-        let preferences = PreferencesStore(configurationFile: AppConfigurationFile(fileURL: AppConfigurationFile.defaultFileURL))
-        let serviceStatus = OpenAIServiceStatusStore()
-        let accountStore = AccountStore(
-            configs: preferences.accountConfigs,
-            preferencesStore: preferences
-        )
+        let container = AppContainer()
+        self.container = container
+        let preferences = container.preferences
+        let serviceStatus = container.serviceStatus
+        let accountStore = container.accounts
         let quotaMonitoring = QuotaMonitoringController(store: accountStore, preferences: preferences)
         let launchAtLoginService = LaunchAtLoginService()
-        let sessionActivityProvider = ProviderSessionActivityProvider()
-        let usageWindowProbeService = UsageWindowProbeService(processRunner: probeRunner)
+        let sessionActivityProvider = container.sources
         let sessionActivityToastQueue = SessionActivityToastQueue(
             durationSeconds: preferences.activityNotificationDurationSeconds
         )
@@ -192,7 +174,6 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         self.quotaMonitoring = quotaMonitoring
         self.launchAtLoginService = launchAtLoginService
         self.sessionActivityProvider = sessionActivityProvider
-        self.usageWindowProbeService = usageWindowProbeService
         self.sessionActivityToastQueue = sessionActivityToastQueue
         self.sessionActivityMonitor = sessionActivityMonitor
         self.notchLayoutManager = notchLayoutManager
@@ -246,7 +227,9 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
                     let nextHomes = Self.configuredHomes(for: preferences.accountConfigs)
                     for accountID in Set(previousHomes.keys).union(nextHomes.keys) {
                         if previousHomes[accountID] != nextHomes[accountID] {
-                            AccountTokenUsageStore.shared.invalidate(accountID: accountID)
+                            preferences.services.probes.invalidate(accountID: accountID)
+                            container.activeProbes.removeValue(forKey: accountID)?.cancel()
+                            container.runningProbes[accountID] = nil
                         }
                     }
                     accountStore.reconfigure(preferences.accountConfigs)
@@ -266,9 +249,8 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
 
         quotaMonitoring.onStartupFinished = { [weak self] in
             guard let self else { return }
-            self.quotaResetScheduler.start()
-            self.automaticResetPing.reconcile(states: self.accountStore.states.filter { $0.provider.capabilities.windowAnchorPing },
-                                              enabled: self.preferences.automaticResetPingEnabled)
+            self.resetTime.start()
+            self.reconcileResets(self.accountStore.states)
         }
 
         preferences.onAutomaticRefreshChanged = { [weak self] enabled in
@@ -278,15 +260,13 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
 
         preferences.onAutomaticResetPingChanged = { [weak self] enabled in
             guard let self else { return }
-            self.automaticResetPing.reconcile(states: self.accountStore.states.filter { $0.provider.capabilities.windowAnchorPing }, enabled: enabled && !self.quotaMonitoring.isStarting)
+            self.reconcileResets(self.accountStore.states)
             if enabled, self.quotaResetNotifications.delivery.status.authorization == .notRequested {
                 self.quotaResetNotifications.retryAuthorization()
             }
         }
 
-        let statusStores: [AccountProvider: OpenAIServiceStatusStore] = [
-            .codex: serviceStatus, .claude: ClaudeServiceStatus.shared
-        ]
+        let statusStores = preferences.services.statuses
         accountStore.onQuotaRefreshStarted = { [weak self] in
             let providers = Set(self?.accountStore.configs.filter(\.isConfigured).map(\.provider) ?? [])
             for provider in providers { statusStores[provider]?.refresh() }
@@ -307,41 +287,37 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
                 self?.notchLayoutManager.updateActivityToasts(left: left, right: right)
             }
 
-        AccountTokenUsageStore.shared.loader = { [weak self] account in
+        preferences.services.tokens.loader = { [weak self] account in
             guard let self,
                   let config = self.accountStore.configs.first(where: { $0.id == account.id }),
                   self.accountStore.state(for: account.id)?.configurationGeneration == account.configurationGeneration
             else { return .failure(.notConfigured) }
-            let result: Result<AccountTokenUsage, CodexQuotaServiceError>
-            if config.provider.capabilities.tokenUsage == .localFolder {
-                result = await ClaudeTokenUsageProvider().fetch(for: config, expectedEmail: account.email)
-            } else if config.provider.capabilities.tokenUsage == .serverAccount {
-                result = await CodexQuotaService().fetchTokenUsage(for: config)
-            } else { return .failure(.notConfigured) }
+            guard let adapter = container.sources.adapter(for: config), config.provider.capabilities.tokenUsage != nil else {
+                return .failure(.notConfigured)
+            }
+            let result = await adapter.tokenUsage(expectedEmail: account.email)
             guard self.accountStore.configs.first(where: { $0.id == account.id }) == config,
-                  self.accountStore.state(for: account.id)?.configurationGeneration == account.configurationGeneration,
-                  self.accountStore.state(for: account.id)?.email == account.email else { return .failure(.cancelled) }
+                  let current = self.accountStore.state(for: account.id),
+                  AccountIdentityGuard.accept(current, for: account) else { return .failure(.cancelled) }
             if case let .success(snapshot) = result, let email = account.email, snapshot.accountEmail != email {
                 return .failure(.protocolError("Account identity changed"))
             }
             return result
         }
 
-        AccountTokenUsageStore.shared.localTodayIdentity = { [weak self] account in
+        preferences.services.tokens.localTodayIdentity = { [weak self] account in
             guard let self, let config = self.accountStore.configs.first(where: { $0.id == account.id }) else { return nil }
-            return SharedCodexHomeResolver().signature(for: config, accounts: self.accountStore.configs)
+            return config.home.resolvingSymlinksInPath().path
         }
-        AccountTokenUsageStore.shared.localTodayLoader = { [weak self] account in
+        preferences.services.tokens.localTodayLoader = { [weak self] account in
             guard let self,
                   let config = self.accountStore.configs.first(where: { $0.id == account.id }), config.provider.capabilities.tokenUsage == .serverAccount,
                   config.configuredHome != nil,
                   self.accountStore.state(for: account.id)?.configurationGeneration == account.configurationGeneration,
                   self.accountStore.state(for: account.id)?.email == account.email else { return nil }
-            let configs = self.accountStore.configs
-            let resolver = SharedCodexHomeResolver()
-            let signature = resolver.signature(for: config, accounts: configs)
+            let originalHome = config.home.resolvingSymlinksInPath()
             let task = Task.detached(priority: .utility) {
-                await LocalTokenUsageProvider(calendar: AccountTokenUsage.reportingCalendar, historyDayCount: 1).snapshot(homes: resolver.homes(for: config, accounts: configs))
+                await LocalTokenUsageProvider(calendar: AccountTokenUsage.reportingCalendar, historyDayCount: 1).snapshot(home: originalHome)
             }
             let snapshot = await withTaskCancellationHandler {
                 await task.value
@@ -351,7 +327,7 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
             guard self.accountStore.configs.first(where: { $0.id == account.id }) == config,
                   self.accountStore.state(for: account.id)?.configurationGeneration == account.configurationGeneration,
                   self.accountStore.state(for: account.id)?.email == account.email else { return nil }
-            guard signature == resolver.signature(for: config, accounts: self.accountStore.configs) else { return nil }
+            guard originalHome == config.home.resolvingSymlinksInPath() else { return nil }
             return snapshot
         }
 
@@ -397,16 +373,14 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         statesCancellable = accountStore.$states.sink { [weak self] states in
-            if let self {
-                AccountTokenUsageStore.shared.restore(
+            if let self, !self.preferences.settingsLoadFailed, self.preferences.persistenceError == nil {
+                self.preferences.services.tokens.restore(
                     accounts: states,
-                    homes: Self.configuredHomes(for: self.accountStore.configs)
+                    homes: Self.configuredHomes(for: self.accountStore.configs),
+                    connectionIDs: self.preferences.connectionIDs
                 )
             }
-            self?.quotaResetScheduler.reconcile(
-                states: states, reminderMinutes: preferences.resetReminderMinutes
-            )
-            self?.automaticResetPing.reconcile(states: states.filter { $0.provider.capabilities.windowAnchorPing }, enabled: preferences.automaticResetPingEnabled && !(self?.quotaMonitoring.isStarting ?? true))
+            self?.reconcileResets(states)
             self?.render(states: states)
         }
     }
@@ -435,7 +409,7 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// 설정 순서의 표시 계정 배치 및 전체 숨김 시 설정 진입점 유지
-    func render(states: [AccountState]) {
+    func render(states: [AccountSnapshot]) {
         let visible = preferences.visibleAccounts(states)
         sessionActivityToastQueue.configureDisplayedAccounts(visible.map(\.id))
         updateHiddenAccountsSettingsAccess(isHidden: visible.isEmpty)
@@ -456,48 +430,51 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
 
     /// 공용 새로고침에서 할당량 조회 후 최신 계정 식별자로 토큰 사용량 갱신
     private func refreshAccount(_ id: String) {
-        guard let account = accountStore.state(for: id), ManualRequestGate.shared.allow(account) else { return }
+        guard let account = accountStore.state(for: id), preferences.services.manualGate.allow(account) else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.quotaMonitoring.checks.refresh(accountID: id)
             guard let account = self.accountStore.state(for: id) else { return }
-            await AccountTokenUsageStore.shared.refresh(for: account, force: true)?.value
+            await preferences.services.tokens.refresh(for: account, force: true)?.value
         }
     }
 
-    private func loadSessionActivity(_ account: AccountState) async -> SessionActivitySnapshot {
+    private func loadSessionActivity(_ account: AccountSnapshot) async -> SessionActivitySnapshot {
         guard let config = accountStore.configs.first(where: { $0.id == account.id }), config.isConfigured else {
             return .unavailable(accountID: account.id)
         }
-        return await SharedCodexSessionActivity.snapshot(account: config, accounts: accountStore.configs, provider: sessionActivityProvider)
+        return await sessionActivityProvider.snapshot(accountID: config.id, home: config.home, provider: config.provider)
     }
 
     /// 확인한 계정 설정으로 리셋권 사용 후 서버 한도·잔여 개수 재조회
     private func consumeResetCredit(
-        _ account: AccountState, creditID: String, attempt: String
+        _ account: AccountSnapshot, creditID: String, attempt: String
     ) async -> Result<ResetCreditOutcome, CodexQuotaServiceError> {
         guard let config = accountStore.configs.first(where: { $0.id == account.id }),
               config.isConfigured, config.provider.capabilities.resetCredits,
               accountStore.state(for: account.id)?.configurationGeneration == account.configurationGeneration
         else { return .failure(.notConfigured) }
-        let result = await CodexQuotaService().consumeResetCredit(
-            for: config, creditID: creditID, idempotencyKey: attempt, expectedEmail: account.email
-        )
+        guard !terminating, let current = accountStore.state(for: account.id),
+              AccountIdentityGuard.accept(current, for: account),
+              let credits = container.sources.adapter(for: config)?.resetCredits else { return .failure(.accountChanged) }
+        let result = await credits.consume(creditID: creditID, key: attempt, expected: account)
         if accountStore.configs.first(where: { $0.id == account.id }) == config,
            accountStore.state(for: account.id)?.configurationGeneration == account.configurationGeneration {
-            _ = await accountStore.refreshOutcome(accountID: account.id, forceFresh: true)
+            _ = await quotaMonitoring.checks.observe(accountID: account.id)
         }
         return result
     }
 
     /// 선택 계정의 Ping 실행 후 새 한도 조회 및 Reset 변화 반환
     private func runUsageWindowProbe(
-        _ account: AccountState
+        _ account: AccountSnapshot, automatic: Bool = false
     ) async -> UsageWindowProbePresentationResult {
-        guard runningProbeAccountIDs.insert(account.id).inserted else {
+        guard !terminating, container.runningProbes[account.id] == nil else {
             return AccountDashboardDefaults.unavailableProbe(accountID: account.id, category: .alreadyRunning)
         }
-        defer { runningProbeAccountIDs.remove(account.id) }
+        let ticket = UUID()
+        container.runningProbes[account.id] = ticket
+        defer { if container.runningProbes[account.id] == ticket { container.runningProbes[account.id] = nil } }
         guard let config = accountStore.configs.first(where: { $0.id == account.id }),
               config.isConfigured, config.provider.capabilities.windowAnchorPing,
               accountStore.state(for: account.id)?.configurationGeneration == account.configurationGeneration
@@ -510,15 +487,27 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
 
         // Ping 이전 조회 재사용을 막고 완료 이후 한도 조회 보장
         let generation = account.configurationGeneration
-        let outcome = await accountStore.refreshOutcome(accountID: account.id, forceFresh: true)
+        let outcome = await quotaMonitoring.checks.observe(accountID: account.id)
         let refreshed = accountStore.state(for: account.id)
         if let failure = AccountDashboardDefaults.probePreflightFailure(
             expected: account, current: refreshed, outcome: outcome,
-            cancelled: Task.isCancelled || !accountStore.configs.contains(config)
+            cancelled: terminating || Task.isCancelled || container.runningProbes[account.id] != ticket || !accountStore.configs.contains(config)
         ) { return failure }
         guard let before = refreshed else { return AccountDashboardDefaults.unavailableProbe(accountID: account.id) }
-        let result = await usageWindowProbeService.probe(config, selection: preferences.pingModel)
-        let isCurrent = generation == accountStore.state(for: account.id)?.configurationGeneration
+        if automatic && !resetTime.stillNeedsPing(before) {
+            let now = Date()
+            return .init(result: .init(accountID: account.id, status: .cancelled, startedAt: now, completedAt: now))
+        }
+        guard let anchor = container.sources.adapter(for: config)?.windowAnchor else {
+            return AccountDashboardDefaults.unavailableProbe(accountID: account.id, category: .notConfigured)
+        }
+        let task = Task { [selection = preferences.pingModel] in
+            await anchor.ping(selection: selection, expected: before)
+        }
+        container.activeProbes[account.id] = task
+        let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        if container.runningProbes[account.id] == ticket { container.activeProbes[account.id] = nil }
+        let isCurrent = !terminating && container.runningProbes[account.id] == ticket && generation == accountStore.state(for: account.id)?.configurationGeneration
             && accountStore.configs.first(where: { $0.id == account.id }) == config
         guard result.isSuccess,
               isCurrent
@@ -535,10 +524,10 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
                 isCurrentAccount: isCurrent
             )
         }
-        UsageWindowProbeStore.shared.markConfirming(for: account)
-        let confirmation = await resetTimeConfirmation.confirm(before)
+        preferences.services.probes.markConfirming(for: account)
+        let confirmation = await resetTime.confirm(before)
         let didRefresh = confirmation.lastRefreshSucceeded
-        let isStillCurrent = generation == accountStore.state(for: account.id)?.configurationGeneration
+        let isStillCurrent = !terminating && container.runningProbes[account.id] == ticket && generation == accountStore.state(for: account.id)?.configurationGeneration
             && accountStore.configs.first(where: { $0.id == account.id }) == config
         let after = isStillCurrent ? confirmation.account : nil
         return UsageWindowProbePresentationResult(
