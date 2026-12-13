@@ -76,6 +76,7 @@ public final class PreferencesStore: ObservableObject {
 
     @Published public private(set) var launchAtLogin: Bool
     @Published public private(set) var notchDisplayStyle: NotchDisplayStyle
+    @Published public private(set) var linkedSessions: Bool
     @Published public private(set) var showAccountLabels: Bool
     @Published public private(set) var activityNotificationDurationSeconds: Int
     @Published public private(set) var persistenceError: String?
@@ -273,6 +274,7 @@ public final class PreferencesStore: ObservableObject {
 
         let rawLaunchAtLogin = readSetting(Keys.launchAtLogin)
         self.launchAtLogin = rawLaunchAtLogin as? Bool ?? false
+        self.linkedSessions = readSetting(Keys.linkedSessions) as? Bool ?? false
         let rawShowAccountLabels = readSetting(Keys.showAccountLabels)
         let persistedShowAccountLabels = rawShowAccountLabels as? Bool
         self.showAccountLabels = persistedShowAccountLabels ?? false
@@ -719,6 +721,12 @@ public final class PreferencesStore: ObservableObject {
         persist()
     }
 
+    public func updateLinkedSessions(_ enabled: Bool) {
+        guard !settingsLoadFailed else { return }
+        linkedSessions = enabled
+        persist()
+    }
+
     public func updateActivityNotificationDuration(seconds: Int) {
         guard !settingsLoadFailed else { return }
         activityNotificationDurationSeconds = Self.normalizedActivityNotificationDurationSeconds(seconds)
@@ -770,7 +778,7 @@ public final class PreferencesStore: ObservableObject {
             accountDisplayOrder: accountDisplayOrder, refreshIntervalMinutes: refreshIntervalMinutes,
             resetReminderMinutes: resetReminderMinutes,
             activityNotificationDurationSeconds: activityNotificationDurationSeconds,
-            showAccountLabels: showAccountLabels, launchAtLogin: launchAtLogin,
+            linkedSessions: linkedSessions ? true : nil, showAccountLabels: showAccountLabels, launchAtLogin: launchAtLogin,
             accountDisplayNames: accountDisplayNames, tokenUsageOptions: tokenUsageOptions,
             automaticResetPingEnabled: automaticResetPingEnabled, automaticRefreshEnabled: automaticRefreshEnabled, notchDisplayStyle: notchDisplayStyle.rawValue, pingModel: pingModel)
     }
@@ -789,6 +797,7 @@ public final class PreferencesStore: ObservableObject {
         automaticRefreshEnabled = value.automaticRefreshEnabled ?? true
         activityNotificationDurationSeconds = value.activityNotificationDurationSeconds
         notchDisplayStyle = NotchDisplayStyle(rawValue: value.notchDisplayStyle ?? "") ?? .ring
+        linkedSessions = value.linkedSessions ?? false
         showAccountLabels = value.showAccountLabels
         launchAtLogin = value.launchAtLogin
     }

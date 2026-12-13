@@ -4,10 +4,18 @@
 
 [KOR](README.md) | **ENG**
 
-- Connect up to four Codex and Claude accounts in total, in any combination
+- Connect up to four accounts across Codex, Claude and Gemini, including one current agy login
 - View connected accounts' quotas, session activity, and token usage in the macOS menu bar and notch
 - An unofficial, independent app built with Codex/Claude
-- App version **0.7.2** · Build **44** · [Latest stable release](https://github.com/jh-shi-n/llm_quota_checker/releases/latest) · [All releases](https://github.com/jh-shi-n/llm_quota_checker/releases)
+- App version **0.8.0** · Build **45** · [Latest stable release](https://github.com/jh-shi-n/llm_quota_checker/releases/latest) · [All releases](https://github.com/jh-shi-n/llm_quota_checker/releases)
+
+## Gemini quotas and linked CLI sessions in 0.8.0
+
+- **Gemini** — Sign in with `agy login` in Antigravity CLI. In Settings → Accounts → Account setup, select **Gemini · 현재 agy 로그인 연결**. The app reads five-hour and weekly quotas and reset times via `agy usage --json` without a model turn. The separate Claude/GPT pool appears only in details.
+- **Account changes** — The app checks the current login before and after each query and discards results if it changes. Gemini quotas are fetched again on launch. Ping, token history and a standalone session list are unavailable for Gemini.
+- **Linked CLIs** — Enable **연결된 CLI 표시** in Settings → Display → Active sessions. This option defaults to off. While details are open, the app uses local process relationships and session identifiers to show Codex → Claude, Codex → Antigravity and Claude → Codex calls, including parallel calls. This detector does not read command arguments or prompts.
+- **Coverage** — Child rows show the running CLI name. The model cannot be inferred from agy alone. Brief or detached calls, in-process API requests and ambiguous parents such as multi-threaded servers may be absent.
+- **Rollback** — Before the first Gemini connection, the app backs up existing settings to `config.pre-0.8.backup.json` in the settings directory. To downgrade, quit, save a copy of the current config and restore that backup as `config.json`.
 
 ## Quota display and Codex reset checks in 0.7.2
 
@@ -81,7 +89,7 @@ On first launch, the app migrates your settings. It stores settings in `config.j
 ## Requirements
 
 - macOS 14 or later
-- Install and sign in to the CLI for each provider you connect: Codex CLI or Claude Code CLI (both are required for a mixed setup)
+- Install and sign in to the relevant CLIs for your accounts (Codex CLI, Claude Code or Antigravity CLI).
 - Release ZIPs target Apple Silicon (arm64); Intel Macs require a source build
 
 ## Installation
@@ -89,7 +97,7 @@ On first launch, the app migrates your settings. It stores settings in `config.j
 1. Download `LLMQuotaChecker-<version>-macos-arm64.zip` from the [latest release](https://github.com/jh-shi-n/llm_quota_checker/releases/latest).
 2. Extract it, move `CodexQuotaChecker.app` to `/Applications`, and launch it.
 3. If macOS blocks the first launch, verify the source and allow it under **System Settings → Privacy & Security → Open Anyway**.
-4. In the app's connection guide, select the signed-in Codex or Claude account folder and check the connection.
+4. In the app's connection guide, choose a Codex or Claude account folder or the current agy login for Gemini. Check the connection.
 
 - Codex account folder: `CODEX_HOME`, or `~/.codex` when unset
 - Claude account folder: `CLAUDE_CONFIG_DIR`, or `~/.claude` when unset
@@ -114,8 +122,8 @@ open "$PWD/dist/CodexQuotaChecker.app"
 
 ## Usage
 
-- **Register local LLM service folders:** add Codex (`~/.codex`) and Claude (`~/.claude`) account folders in the connection guide or settings
-- **View usage:** click a slot to see the connected service's quotas, token usage, and session activity
+- **Connect accounts** — Choose a Codex (`~/.codex`) or Claude (`~/.claude`) folder or the current agy login for Gemini.
+- **View usage** — Click a slot for quotas and, where supported, token history and active sessions.
 - The notch shows up to two remaining percentages. When a short-term quota is available, it appears alongside the lowest weekly percentage. Otherwise, the notch can show both the account-wide weekly quota and a model's weekly quota.
 - The scheduled reset alert reports the refresh result, including whether the refresh failed or the provider has yet to report a new reset time.
 

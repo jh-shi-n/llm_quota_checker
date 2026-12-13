@@ -12,6 +12,7 @@ public enum PreferenceKeys {
     public static let accountDisplayNames = "CodexQuotaMonitor.accountDisplayNames"
     public static let launchAtLogin = "CodexQuotaMonitor.launchAtLogin"
     public static let notchDisplayStyle = "CodexQuotaMonitor.notchDisplayStyle"
+    public static let linkedSessions = "CodexQuotaMonitor.linkedSessions"
     public static let showAccountLabels = "CodexQuotaMonitor.showAccountLabels"
     public static let activityNotificationDurationSeconds = "CodexQuotaMonitor.activityNotificationDurationSeconds"
     public static let lastSuccessfulQuotaSnapshots = "CodexQuotaMonitor.lastSuccessfulQuotaSnapshots"
@@ -90,6 +91,7 @@ public struct AppPreferencesPayload: Codable, Equatable, Sendable {
     public var refreshIntervalMinutes: Int
     public var resetReminderMinutes: Int
     public var activityNotificationDurationSeconds: Int
+    public var linkedSessions: Bool?
     public var showAccountLabels: Bool
     public var launchAtLogin: Bool
     /// 이전 JSON의 필드 누락과 기존 멤버별 초기화 호출 호환
@@ -116,6 +118,7 @@ public struct AppPreferencesPayload: Codable, Equatable, Sendable {
             PreferenceKeys.automaticResetPingEnabled: automaticResetPingEnabled ?? false,
             PreferenceKeys.automaticRefreshEnabled: automaticRefreshEnabled ?? true,
             PreferenceKeys.activityNotificationDurationSeconds: activityNotificationDurationSeconds,
+            PreferenceKeys.linkedSessions: linkedSessions ?? false,
             PreferenceKeys.showAccountLabels: showAccountLabels,
             PreferenceKeys.notchDisplayStyle: notchDisplayStyle ?? "ring",
             PreferenceKeys.launchAtLogin: launchAtLogin,
@@ -129,6 +132,7 @@ public struct AppPreferencesPayload: Codable, Equatable, Sendable {
         refreshIntervalMinutes: Int,
         resetReminderMinutes: Int,
         activityNotificationDurationSeconds: Int,
+        linkedSessions: Bool? = nil,
         showAccountLabels: Bool,
         launchAtLogin: Bool,
         accountDisplayNames: [String: String]? = nil,
@@ -144,6 +148,7 @@ public struct AppPreferencesPayload: Codable, Equatable, Sendable {
         self.refreshIntervalMinutes = refreshIntervalMinutes
         self.resetReminderMinutes = resetReminderMinutes
         self.activityNotificationDurationSeconds = activityNotificationDurationSeconds
+        self.linkedSessions = linkedSessions
         self.showAccountLabels = showAccountLabels
         self.launchAtLogin = launchAtLogin
         self.accountDisplayNames = accountDisplayNames

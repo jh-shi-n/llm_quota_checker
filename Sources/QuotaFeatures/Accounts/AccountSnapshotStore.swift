@@ -228,6 +228,7 @@ public final class AccountSnapshotStore: ObservableObject {
 
     /// 검증 결과와 계정 식별 정보를 같은 경로 캐시에 저장
     private func saveVerifiedSnapshot(_ state: AccountSnapshot) {
+        guard !state.provider.capabilities.usesCurrentLogin else { return }
         guard let config = configs.first(where: { $0.id == state.id }), state.status == .normal else { return }
         preferencesStore.updateQuotaSnapshot(for: config.home, snapshot: .init(
             usedPercent: state.primaryUsedPercent, remainingPercent: state.primaryRemainingPercent,
@@ -653,6 +654,9 @@ public final class AccountSnapshotStore: ObservableObject {
         logQuotaResult(.quotaResultApplied, result: result)
         guard result.config.isConfigured, result.state.status == .normal else { return }
         let resetNotification = EarlyQuotaReset.notification(accountID: state.id, changes: changes, now: observationNow())
+        defer { if let resetNotification { onEarlyQuotaReset?(resetNotification) } }
+        // A global CLI login can change while the app is closed.
+        guard !state.provider.capabilities.usesCurrentLogin else { return }
         preferencesStore.updateQuotaSnapshot(
             for: result.config.home,
             snapshot: PreferencesStore.QuotaSnapshot(
@@ -672,9 +676,6 @@ public final class AccountSnapshotStore: ObservableObject {
                 provider: state.provider
             )
         )
-        if let resetNotification {
-            onEarlyQuotaReset?(resetNotification)
-        }
     }
 
     /// 조회 식별자와 세대로 화면 반영·무시 결과의 연결 기록
@@ -698,7 +699,8 @@ public final class AccountSnapshotStore: ObservableObject {
         guard config.isConfigured else {
             return AccountSnapshot.notConfigured(id: config.id)
         }
-        guard let snapshot = preferencesStore.quotaSnapshot(for: config.home),
+        guard !config.provider.capabilities.usesCurrentLogin,
+              let snapshot = preferencesStore.quotaSnapshot(for: config.home),
               (snapshot.provider ?? .codex) == config.provider else {
             var state = AccountSnapshot.loading(id: config.id)
             state.provider = config.provider

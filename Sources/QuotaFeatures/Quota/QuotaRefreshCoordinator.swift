@@ -83,6 +83,8 @@ public final class QuotaRefreshCoordinator {
         let previous = store.state(for: accountID)
         _ = await observe(accountID: accountID)
         guard !Task.isCancelled, var first = store.state(for: accountID), first.configurationGeneration == generation else { return }
+        // The current-login CLI supplies absolute deadlines in its verified usage response.
+        if first.provider.capabilities.usesCurrentLogin, first.provider.capabilities.resetClock == .fixed { return }
         if first.provider.capabilities.resetClock == .fixed, let previous, previous.acceptsIdentity(of: first),
            [.normal, .error, .timeout].contains(first.status),
            Self.hasMissingExpiredWindow(previous: previous, current: first, now: now()) {
