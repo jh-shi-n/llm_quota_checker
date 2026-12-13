@@ -222,6 +222,7 @@ package enum SessionActivityMetadataSanitizer {
 public struct SessionActivityAgent: Identifiable, Equatable, Sendable {
     public let threadID: String
     public let parentThreadID: String?
+    public let isExternal: Bool
     /// Nickname/role identity, independent from the work description.
     public let displayName: String
     /// Privacy-filtered task text. It is never a raw path or prompt.
@@ -242,8 +243,10 @@ public struct SessionActivityAgent: Identifiable, Equatable, Sendable {
         status: SessionActivityStatus,
         displayName: String? = nil,
         model: String? = nil,
-        reasoningEffort: String? = nil
+        reasoningEffort: String? = nil,
+        isExternal: Bool = false
     ) {
+        self.isExternal = isExternal
         self.threadID = threadID
         self.parentThreadID = parentThreadID
         self.displayName = SessionActivityMetadataSanitizer.text(displayName)

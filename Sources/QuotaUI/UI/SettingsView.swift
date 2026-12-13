@@ -483,6 +483,16 @@ public struct SettingsView: View {
             Text("노치에 계정 이름을 표시합니다.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+        if let preferences = connectionPreferences {
+            Section("활성 세션") {
+                SettingsPreferencesHost(preferences: preferences) { store in
+                    Toggle("연결된 CLI 표시", isOn: Binding(get: { store.linkedSessions },
+                        set: { store.updateLinkedSessions($0) }))
+                }
+                Text("계정 상세가 열려 있을 때 이 Mac의 세션 식별자와 프로세스 관계를 확인합니다. 명령 인자와 대화 내용은 수집하지 않습니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
         TokenUsageSettingsSection(options: $tokenUsageOptions)
     }
 

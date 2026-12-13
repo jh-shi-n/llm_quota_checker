@@ -625,10 +625,8 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
         guard remaining > 0 else { throw UsageWindowProbeProcessError.timeout }
         let process = Process()
         let output = Pipe()
-        let errors = Pipe()
-        let collector = BoundedDataCollector(limit: 4 * 1_024 * 1_024)
-        let errorCollector = BoundedDataCollector(limit: 16 * 1_024)
-        let ended = DispatchSemaphore(value: 0)
+        let limit = 4 * 1_024 * 1_024
+        var data = Data()
         process.executableURL = executable
         process.arguments = ["debug", "models", "--bundled"]
         var environment = inheritedEnvironment
@@ -640,42 +638,37 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
         process.currentDirectoryURL = workspace
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
-        process.standardError = errors
-        output.fileHandleForReading.readabilityHandler = { handle in collector.append(handle.availableData) }
-        errors.fileHandleForReading.readabilityHandler = { handle in errorCollector.append(handle.availableData) }
-        process.terminationHandler = { _ in ended.signal() }
-        defer {
-            output.fileHandleForReading.readabilityHandler = nil
-            errors.fileHandleForReading.readabilityHandler = nil
-            close(pipe: output)
-            close(pipe: errors)
-        }
+        process.standardError = FileHandle.nullDevice
+        defer { close(pipe: output) }
         guard !cancellation.isCancelled else { throw UsageWindowProbeProcessError.cancelled }
         do { try process.run() }
         catch { throw UsageWindowProbeProcessError.configurationFailure }
         let catalogGroup = ProcessGroupTermination.group(of: process)
         defer { terminate(process, group: catalogGroup) }
         try? output.fileHandleForWriting.close()
-        try? errors.fileHandleForWriting.close()
         let deadline = ProcessInfo.processInfo.systemUptime + min(10, remaining)
-        while ended.wait(timeout: .now() + 0.05) == .timedOut {
-            if cancellation.isCancelled || ProcessInfo.processInfo.systemUptime >= deadline || collector.exceededLimit {
-                terminate(process, group: catalogGroup)
-                if cancellation.isCancelled { throw UsageWindowProbeProcessError.cancelled }
-                if collector.exceededLimit { throw UsageWindowProbeProcessError.configurationFailure }
-                throw UsageWindowProbeProcessError.timeout
+        // A single reader owns stdout through exit. A readability callback can
+        // otherwise be holding the final JSON bytes when the exit handler fires.
+        while true {
+            guard !cancellation.isCancelled else { throw UsageWindowProbeProcessError.cancelled }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { throw UsageWindowProbeProcessError.timeout }
+            let running = process.isRunning
+            let previousCount = data.count
+            ProcessGroupTermination.drain(output.fileHandleForReading, limit: limit + 1 - data.count) {
+                data.append($0)
+            }
+            guard data.count <= limit else { throw UsageWindowProbeProcessError.configurationFailure }
+            if data.count == previousCount {
+                if !running { break }
+                Thread.sleep(forTimeInterval: 0.005)
             }
         }
-        output.fileHandleForReading.readabilityHandler = nil
-        errors.fileHandleForReading.readabilityHandler = nil
-        drain(output.fileHandleForReading, into: collector)
-        drain(errors.fileHandleForReading, into: errorCollector)
         guard !cancellation.isCancelled else { throw UsageWindowProbeProcessError.cancelled }
-        guard process.terminationStatus == 0, !collector.exceededLimit,
-              let catalog = try? JSONSerialization.jsonObject(with: collector.value) as? [String: Any],
+        guard process.terminationReason == .exit, process.terminationStatus == 0,
+              let catalog = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               catalog["models"] is [[String: Any]]
         else { throw UsageWindowProbeProcessError.configurationFailure }
-        catalogCache?.save(collector.value, executable: executable)
+        catalogCache?.save(data, executable: executable)
         return catalog
     }
 

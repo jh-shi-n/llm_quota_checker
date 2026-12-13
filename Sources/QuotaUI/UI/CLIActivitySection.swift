@@ -23,6 +23,9 @@ public struct CLIActivitySection: View {
     public let account: AccountSnapshot
     public let loadSessionActivity: SessionActivityLoader
 
+    private let linkedSessionLoader: LinkedSessionLoader?
+    @State private var linkedScope: Scope?
+    @State private var linked: [String: [SessionActivityAgent]] = [:]
     @State private var snapshot: SessionActivitySnapshot?
     @State private var isLoading = true
     @State private var collapsedSessionIDs: Set<String> = []
@@ -30,11 +33,13 @@ public struct CLIActivitySection: View {
 
     public init(
         account: AccountSnapshot,
+        linkedSessionLoader: LinkedSessionLoader? = nil,
         loadSessionActivity: @escaping SessionActivityLoader = { account in
             .unavailable(accountID: account.id)
         }
     ) {
         self.account = account
+        self.linkedSessionLoader = linkedSessionLoader
         self.loadSessionActivity = loadSessionActivity
         _presentationModel = StateObject(wrappedValue: SessionActivityPresentationModel())
     }
@@ -55,7 +60,7 @@ public struct CLIActivitySection: View {
                 snapshotContent(snapshot)
             }
         }
-        .task(id: account.id) {
+        .task(id: scope) {
             isLoading = true
             snapshot = nil
             collapsedSessionIDs.removeAll()
@@ -73,10 +78,47 @@ public struct CLIActivitySection: View {
                 }
             )
         }
+        .task(id: LinkRequest(scope: scope, enabled: linkedSessionLoader != nil, roots: visibleRoots)) {
+            guard !Task.isCancelled else { return }
+            let roots = visibleRoots
+            if linkedScope != scope || linkedSessionLoader == nil {
+                linked = [:]
+                linkedScope = scope
+            } else {
+                linked = linked.filter { roots.contains($0.key) }
+            }
+            guard let linkedSessionLoader, !roots.isEmpty else { return }
+            while !Task.isCancelled {
+                let values = await linkedSessionLoader(account, roots)
+                guard !Task.isCancelled else { return }
+                if values != linked { linked = values }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+        }
         .onReceive(presentationModel.$sessions) { sessions in
             let retainedIDs = Set(sessions.map(\.id))
             collapsedSessionIDs.formIntersection(retainedIDs)
         }
+    }
+
+    private var visibleRoots: Set<String> {
+        Set(snapshot?.sessions.filter { $0.isActive && $0.source == .cli }.map(\.id) ?? [])
+    }
+
+    private struct Scope: Equatable {
+        let id: String
+        let connection: UUID?
+        let generation: Int
+    }
+
+    private var scope: Scope {
+        Scope(id: account.id, connection: account.connectionID, generation: account.configurationGeneration)
+    }
+
+    private struct LinkRequest: Equatable {
+        let scope: Scope
+        let enabled: Bool
+        let roots: Set<String>
     }
 
     /// Keeps the full value available for copy while exposing only a short
@@ -256,6 +298,7 @@ public struct CLIActivitySection: View {
         isLast: Bool
     ) -> some View {
         let expanded = isSessionExpanded(item)
+        let agents = item.agents + linkedAgents(for: item.id)
 
         VStack(alignment: .leading, spacing: 0) {
             sessionHeader(item, isExpanded: expanded)
@@ -268,15 +311,15 @@ public struct CLIActivitySection: View {
                 metadataRow(label: "현재 작업", value: Self.operationText(activeOperation))
             }
 
-            if expanded && !item.agents.isEmpty {
+            if expanded && !agents.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(
-                        Array(item.agents.enumerated()),
+                        Array(agents.enumerated()),
                         id: \.element.id
                     ) { index, agent in
                         agentContent(
                             agent,
-                            isLast: index == item.agents.count - 1
+                            isLast: index == agents.count - 1
                         )
                     }
                 }
@@ -360,7 +403,7 @@ public struct CLIActivitySection: View {
         .help(sessionAccessibilityLabel(for: item))
         .accessibilityLabel(sessionAccessibilityLabel(for: item))
         .accessibilityValue(isExpanded ? "펼쳐짐" : "접힘")
-        .accessibilityHint(item.agents.isEmpty ? "하위 에이전트 없음" : "하위 에이전트 펼치기 또는 접기")
+        .accessibilityHint(item.agents.isEmpty && linkedAgents(for: item.id).isEmpty ? "하위 에이전트 없음" : "하위 에이전트 펼치기 또는 접기")
     }
 
     @ViewBuilder
@@ -368,6 +411,7 @@ public struct CLIActivitySection: View {
         _ agent: SessionActivityAgent,
         isLast: Bool
     ) -> some View {
+        let status = agent.isExternal ? "실행 중" : agent.status.displayText
         let displayName = Self.displayName(for: agent)
         let taskName = Self.taskName(for: agent)
         let metadata = Self.modelMetadataText(model: agent.model, reasoningEffort: agent.reasoningEffort)
@@ -403,7 +447,7 @@ public struct CLIActivitySection: View {
 
             Spacer(minLength: 4)
 
-            Text(agent.status.displayText)
+            Text(status)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -417,7 +461,12 @@ public struct CLIActivitySection: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityLabels.joined(separator: ", "))
-        .accessibilityValue(agent.status.displayText)
+        .accessibilityValue(status)
+    }
+
+    private func linkedAgents(for id: String) -> [SessionActivityAgent] {
+        guard linkedSessionLoader != nil, linkedScope == scope else { return [] }
+        return linked[id] ?? []
     }
 
     private func isSessionExpanded(_ item: SessionActivityPresentationItem) -> Bool {

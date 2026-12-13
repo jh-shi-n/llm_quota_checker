@@ -61,6 +61,8 @@ public struct AccountSnapshot: Identifiable, Codable, Equatable, Sendable {
             }
         }
     }
+    /// Detail-only service pools never enter the notch or reset scheduling.
+    public var detailWindows: [QuotaWindow] = []
     public var hasNoFixedLimit = false
     /// 사용률·초기화 시각과 독립적인 서버 제한 관측
     public var codexUsageAccess: CodexUsageAccess?
@@ -155,7 +157,7 @@ public struct AccountSnapshot: Identifiable, Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case additionalWindows, hasNoFixedLimit
+        case additionalWindows, detailWindows, hasNoFixedLimit
         case id, email, planType, resetCredits, provider, codexUsageAccess, loginExpiresAt
         case primaryUsedPercent, secondaryUsedPercent
         case primaryRemainingPercent, secondaryRemainingPercent
@@ -189,6 +191,7 @@ public struct AccountSnapshot: Identifiable, Codable, Equatable, Sendable {
         )
         codexUsageAccess = try container.decodeIfPresent(CodexUsageAccess.self, forKey: .codexUsageAccess)
         loginExpiresAt = try container.decodeIfPresent(Date.self, forKey: .loginExpiresAt)
+        detailWindows = try container.decodeIfPresent([QuotaWindow].self, forKey: .detailWindows) ?? []
         additionalWindows = try container.decodeIfPresent([QuotaWindow].self, forKey: .additionalWindows) ?? []
         hasNoFixedLimit = try container.decodeIfPresent(Bool.self, forKey: .hasNoFixedLimit) ?? false
     }
@@ -196,6 +199,7 @@ public struct AccountSnapshot: Identifiable, Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encodeIfPresent(resetCredits, forKey: .resetCredits)
+        if !detailWindows.isEmpty { try container.encode(detailWindows, forKey: .detailWindows) }
         if !additionalWindows.isEmpty { try container.encode(additionalWindows, forKey: .additionalWindows) }
         if hasNoFixedLimit { try container.encode(true, forKey: .hasNoFixedLimit) }
         try container.encode(id, forKey: .id)
