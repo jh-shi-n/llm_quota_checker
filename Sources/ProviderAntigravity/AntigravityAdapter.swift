@@ -105,10 +105,13 @@ enum AntigravityCLI {
             try Task.checkCancellation()
             guard ContinuousClock.now < deadline else { throw Failure.timeout }
             let running = process.isRunning
+            let previousCount = data.count
             ProcessGroupTermination.drain(handle, limit: limit + 1 - data.count) { data.append($0) }
             guard data.count <= limit else { throw Failure.invalid }
-            if !running { break }
-            Thread.sleep(forTimeInterval: 0.02)
+            if data.count == previousCount {
+                if !running { break }
+                Thread.sleep(forTimeInterval: 0.02)
+            }
         } while true
         guard process.terminationReason == .exit, process.terminationStatus == 0 else {
             throw arguments.first == "login" ? Failure.login : Failure.command
