@@ -39,6 +39,7 @@ public struct ProviderID: RawRepresentable, Hashable, Codable, Sendable {
     }
 
     public static let codex = Self(rawValue: "codex")
+    public static let antigravity = Self(rawValue: "antigravity")
     public static let claude = Self(rawValue: "claude")
 }
 
@@ -48,6 +49,7 @@ public struct ProviderCapabilities: Sendable {
 
     public enum ResetClock: Sendable { case observed, fixed }
     public enum BadgeTint: Sendable { case white, orange }
+    public let usesCurrentLogin: Bool
     public let resetClock: ResetClock
     public let badgeTint: BadgeTint
     public let serviceName: String
@@ -63,8 +65,9 @@ public struct ProviderCapabilities: Sendable {
 
     public init(resetCredits: Bool, windowAnchorPing: Bool, loginExpiry: Bool,
                 sessionActivity: SessionMode?, tokenUsage: TokenScope?, serviceStatusURL: URL?,
-                legacyCleanup: Bool = false, resetClock: ResetClock = .observed,
+                legacyCleanup: Bool = false, usesCurrentLogin: Bool = false, resetClock: ResetClock = .observed,
                 badgeTint: BadgeTint = .white, serviceName: String = "", groupsStatusByProduct: Bool = false, usageRestrictions: Bool = false) {
+        self.usesCurrentLogin = usesCurrentLogin
         self.usageRestrictions = usageRestrictions
         self.resetClock = resetClock
         self.badgeTint = badgeTint

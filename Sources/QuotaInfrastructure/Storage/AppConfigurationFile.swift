@@ -72,6 +72,14 @@ public final class AppConfigurationFile: SettingsRepository {
         let document = AppConfigurationDocument(schemaVersion: 3, installation: history, settings: settings,
                                                 slots: slots, accountPathsWereRemoved: removed)
         if existing == document { return }
+        if exists, slots.contains(where: { $0.connection?.provider.capabilities.usesCurrentLogin == true }),
+           existing?.slots?.contains(where: { $0.connection?.provider.capabilities.usesCurrentLogin == true }) != true {
+            let backup = fileURL.deletingLastPathComponent().appendingPathComponent("config.pre-0.8.backup.json")
+            if !FileManager.default.fileExists(atPath: backup.path) {
+                try FileManager.default.copyItem(at: fileURL, to: backup)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
+            }
+        }
         if exists, existing?.schemaVersion != 3 {
             let backup = fileURL.deletingLastPathComponent().appendingPathComponent("config.v2.backup.json")
             if !FileManager.default.fileExists(atPath: backup.path) {

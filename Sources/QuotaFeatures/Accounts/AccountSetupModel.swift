@@ -35,6 +35,16 @@ public final class AccountSetupModel: ObservableObject {
     @Published public var selectedProvider: AccountProvider? {
         didSet { if oldValue != selectedProvider { cancelCheck() } }
     }
+    public var currentLoginOptions: [ProviderDescriptor] {
+        ProviderRegistry.providers.filter { $0.capabilities.usesCurrentLogin }
+    }
+
+    public func selectCurrentLogin(_ option: ProviderDescriptor) {
+        guard option.capabilities.usesCurrentLogin else { return }
+        path = validator.homeDirectory.appendingPathComponent(option.defaultFolder).path
+        selectedProvider = option.id
+    }
+
     public var matches: [AccountProvider] {
         let normalized = validator.normalizedPath(path)
         return normalized.isEmpty ? [] : ProviderRegistry.detect(URL(fileURLWithPath: normalized))
@@ -97,7 +107,9 @@ public final class AccountSetupModel: ObservableObject {
         let validation = validator.validate(normalized)
         guard validation == .valid else {
             phase = .failed
-            message = validation.userMessage ?? "계정 폴더를 선택해 주세요."
+            message = detectedProvider?.capabilities.usesCurrentLogin == true
+                ? "Antigravity CLI를 설치한 뒤 agy login으로 로그인해 주세요."
+                : validation.userMessage ?? "계정 폴더를 선택해 주세요."
             return
         }
         guard let provider = detectedProvider, matches.contains(provider) else {

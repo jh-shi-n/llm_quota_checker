@@ -10,6 +10,11 @@ public struct AccountHomeReader {
         self.fileManager = fileManager
     }
 
+    public func isCurrentHome(_ component: String) -> Bool {
+        home.standardizedFileURL.path == fileManager.homeDirectoryForCurrentUser
+            .appendingPathComponent(component).resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
     public func matchesFolder(_ name: String) -> Bool {
         [originalName, home.lastPathComponent.lowercased()].contains { $0 == name || $0.hasPrefix(name + "-") }
     }

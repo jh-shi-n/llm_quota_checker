@@ -421,4 +421,24 @@ final class ConnectionFoundationTests: XCTestCase {
             environment: ["CODEX_HOME": "/codex", "CLAUDE_CONFIG_DIR": "/claude"], excluding: ["/codex"])
         XCTAssertEqual(suggestions, ["/fixture/.codex", "/fixture/.claude", "/claude"])
     }
+
+    func testLinkedSessionOptInAndRollbackBackup() async throws {
+        try await fixture { root, defaults, file in
+            let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertFalse(store.linkedSessions)
+            store.updateLinkedSessions(true)
+            let restored = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertTrue(restored.linkedSessions)
+            let before = try Data(contentsOf: file.fileURL)
+            let settings = try XCTUnwrap(file.read()?.settings)
+            let history = InstallationHistory(hasRegisteredAccount: true, firstAccountRegisteredAt: Date())
+            var slots = restored.slots
+            slots[0].connection = Connection(folderPath: root.path, provider: .antigravity)
+            try file.saveV3(settings: settings, history: history, removed: false, slots: slots)
+            XCTAssertEqual(try file.read()?.slots?.first?.connection?.provider, .antigravity)
+            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("config.pre-0.8.backup.json")), before)
+            try before.write(to: file.fileURL, options: .atomic)
+            XCTAssertEqual(try file.read()?.settings, settings)
+        }
+    }
 }

@@ -145,7 +145,7 @@ public final class AccountTokenUsageStore: ObservableObject {
     @discardableResult
     public func refresh(for account: AccountSnapshot, force: Bool = false) -> Task<Void, Never>? {
         let key = Key(account)
-        guard account.status != .notConfigured, operations[key] == nil else { return nil }
+        guard account.provider.capabilities.tokenUsage != nil, account.status != .notConfigured, operations[key] == nil else { return nil }
         let reference = now()
         if !force, let attempted = attemptedAt[key], reference.timeIntervalSince(attempted) < 300,
            AccountTokenUsage.reportingCalendar.isDate(attempted, inSameDayAs: reference) { return nil }

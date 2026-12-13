@@ -4,10 +4,18 @@
 
 **KOR** | [ENG](README.en.md)
 
-- Codex·Claude 계정 합산 최대 4개 연결 지원 (제공자 구분 없이 조합 가능)
+- Codex·Claude·Gemini 합산 최대 4개 연결 지원 (Gemini는 현재 agy 로그인 1개)
 - macOS 메뉴 막대·노치에서 연결 계정의 할당량, 세션 실행 기록, 토큰 사용량 확인
 - Codex/Claude로 제작한 비공식 독립 앱
-- 앱 버전 **0.7.2** · 빌드 **44** · [최신 정식 릴리스](https://github.com/jh-shi-n/llm_quota_checker/releases/latest) · [모든 버전](https://github.com/jh-shi-n/llm_quota_checker/releases)
+- 앱 버전 **0.8.0** · 빌드 **45** · [최신 정식 릴리스](https://github.com/jh-shi-n/llm_quota_checker/releases/latest) · [모든 버전](https://github.com/jh-shi-n/llm_quota_checker/releases)
+
+## 0.8.0 Gemini 한도와 연결된 CLI
+
+- **Gemini** — Antigravity CLI에서 `agy login`으로 로그인한 뒤 설정 → 계정 → 계정 연결 가이드에서 **Gemini · 현재 agy 로그인 연결**을 선택합니다. `agy usage --json`이 제공하는 5시간·주간 잔여율과 초기화 시각을 표시합니다. 조회에 모델 호출은 필요하지 않습니다. 별도 Claude·GPT 공동 한도는 상세에만 표시합니다.
+- **로그인 변경** — 현재 로그인 계정을 조회 전후로 확인합니다. 변경 중인 응답은 폐기하며 앱을 다시 열면 새로 조회합니다. Gemini에는 Ping, 토큰 내역, 독립 세션 목록이 없습니다.
+- **연결된 CLI** — 설정 → 표시 → 활성 세션에서 **연결된 CLI 표시**를 켭니다. 기본값은 꺼짐입니다. 계정 상세가 열려 있는 동안 Codex → Claude, Codex → Antigravity, Claude → Codex 호출과 병렬 실행을 부모 세션 아래에 표시합니다. 같은 Mac의 실행 파일과 부모 관계, 세션 식별 정보를 확인하며 명령 인자나 프롬프트를 읽지 않습니다.
+- **표시 범위** — 실행 중인 자식 프로세스의 CLI 이름만 표시합니다. agy 실행만으로 모델을 추정하지 않습니다. 짧은 실행, 프로세스가 분리된 호출, 내부 API 요청, 여러 스레드가 공유하는 부모 등은 표시되지 않을 수 있습니다.
+- **이전 버전으로 복원** — Gemini를 처음 연결하기 전 기존 설정이 있으면 설정 폴더에 `config.pre-0.8.backup.json`을 보관합니다. 이전 버전으로 돌아갈 때는 앱을 종료하고 현재 설정을 별도 보관한 뒤 백업을 `config.json`으로 복사하세요.
 
 ## 0.7.2 한도 표시와 Codex 초기화 시간 확인
 
@@ -81,7 +89,7 @@ Claude Code 2.1.346의 `/usage` 응답에 경과 시간과 주간 진행 일수�
 ## 요구 사항
 
 - macOS 14 이상
-- 연결할 제공자의 CLI 설치 및 계정 로그인: Codex CLI 또는 Claude Code CLI (혼합 연결 시 둘 다 필요)
+- 연결할 서비스에 맞춰 Codex CLI, Claude Code 또는 Antigravity CLI(`agy`)를 설치하고 로그인합니다.
 - 제공 릴리스: Apple Silicon(arm64)용 앱 ZIP; Intel Mac은 소스 빌드 필요
 
 ## 설치
@@ -89,7 +97,7 @@ Claude Code 2.1.346의 `/usage` 응답에 경과 시간과 주간 진행 일수�
 1. [최신 릴리스](https://github.com/jh-shi-n/llm_quota_checker/releases/latest)에서 `LLMQuotaChecker-<버전>-macos-arm64.zip` 다운로드
 2. 압축 해제 후 `CodexQuotaChecker.app`을 `/Applications`로 이동하고 실행
 3. 첫 실행이 차단되면 출처 확인 후 **시스템 설정 → 개인정보 보호 및 보안 → 확인 없이 열기**에서 허용
-4. 앱의 연결 가이드에서 로그인한 Codex 또는 Claude 계정 폴더 선택 후 연결 확인
+4. 연결 가이드에서 Codex·Claude 계정 폴더 또는 Gemini의 현재 agy 로그인을 선택하고 연결 확인
 
 - Codex 계정 폴더: `CODEX_HOME` 경로, 별도 설정이 없으면 `~/.codex`
 - Claude 계정 폴더: `CLAUDE_CONFIG_DIR` 경로, 별도 설정이 없으면 `~/.claude`
@@ -114,8 +122,8 @@ open "$PWD/dist/CodexQuotaChecker.app"
 
 ## 사용 방법
 
-- **LLM 서비스 로컬 폴더 등록:** 연결 가이드·설정에서 Codex(`~/.codex`)·Claude(`~/.claude`) 계정 폴더 등록
-- **사용 현황 확인:** 슬롯 클릭 시 연결된 서비스의 할당량·토큰 사용량·활동 세션 기록 표시
+- **계정 등록** — 연결 가이드에서 Codex(`~/.codex`)·Claude(`~/.claude`) 폴더 또는 Gemini의 현재 agy 로그인 선택
+- **사용 현황 확인** — 슬롯을 클릭해 할당량과 서비스가 지원하는 토큰 사용량·활성 세션 확인
 - 노치에는 최대 두 구간의 잔여율을 표시합니다. 단기 한도가 있으면 단기 잔여율과 주간 한도 중 가장 낮은 잔여율을 함께 보여 줍니다. 단기 한도가 없으면 계정 주간 한도와 모델별 주간 한도를 볼 수 있습니다.
 - 초기화 시각 도달 알림에서 재조회 결과를 확인하세요. 조회에 실패하거나 새 시각이 아직 반영되지 않은 경우도 구분해 안내합니다.
 
