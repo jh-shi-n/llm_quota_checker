@@ -7,11 +7,20 @@
 - Connect up to four Codex and Claude accounts in total, in any combination
 - View connected accounts' quotas, session activity, and token usage in the macOS menu bar and notch
 - An unofficial, independent app built with Codex/Claude
-- Stable release: [0.6.10](https://github.com/jh-shi-n/llm_quota_checker/releases/tag/0.6.10), build `41`
+- App version **0.7.0** · Build **42** · [Latest stable release](https://github.com/jh-shi-n/llm_quota_checker/releases/latest) · [All releases](https://github.com/jh-shi-n/llm_quota_checker/releases)
+
+## What's new in 0.7.0
+
+- **Account connections** — Each slot from C1 to C4 remembers its provider and folder. Replacing a folder clears the slot name and cached data. You can save a folder before installing the CLI or signing in. The app checks the connection on the next refresh.
+- **Quota windows** — The app shows the windows available for your account. Open account details to see each model's weekly quota.
+- **Reset alerts** — In **Settings → Quota** (`할당량`), choose a refresh interval and reminder time. Even with periodic refresh off, the app checks quotas at launch, on wake, and at confirmed reset times. Windows that reset together share one refresh per account.
+- **Codex Ping** — Choose the latest Luna model automatically or specify a model in the same tab. Automatic Ping applies to all connected Codex accounts and consumes quota.
+
+On first launch, the app migrates your settings. It stores settings in `config.json` and cached data in `app.sqlite` under `~/Library/Application Support/CodexQuotaMonitor/`. It backs up existing v2 settings to `config.v2.backup.json`. To remove files left by the earlier Claude collector, choose `이전 버전 파일 정리` in Settings and confirm the listed changes.
 
 ## Screenshots
 
-- Captured from the current UI using sample account and usage data
+- Screenshots use sample accounts and usage data. Available fields depend on the provider and plan.
 
 ### Menu bar and notch account display
 
@@ -21,7 +30,7 @@
 
 ### Account details
 
-- Five-hour and weekly account quotas, 24-week token usage grid, session activity, and reset-time controls
+- Quotas by window, a 24-week token usage grid, session activity, and reset-time controls
 
 <img src="assets/screenshots/account-detail.png" alt="Account details showing quota rings and the token usage contribution grid" width="640">
 
@@ -33,13 +42,13 @@
 
 | Feature | Description |
 |---|---|
-| Quota monitoring | Remaining five-hour and weekly account quotas, reset times, and countdowns |
-| Account management | Connect accounts; configure names, visibility, and order |
+| Quota monitoring | Remaining short-term, account-wide weekly, and per-model quotas, reset times, and countdowns |
+| Account management | Set names, visibility, and order. Hidden accounts still receive quota checks and reset alerts. |
 | Token usage | Weekly bar or line charts, or a 24-week contribution grid; lifetime and peak daily totals |
-| Usage information | Hover over `(i)` beside the token usage heading for calculation rules and query status |
+| Usage information | Click `(i)` beside the token usage heading for calculation rules and query status |
 | Session activity | Recent CLI sessions and subagent activity from the connected account |
 | Reset times and notifications | Check whether quota times are fixed; advance, scheduled reset, and schedule-change notifications |
-| Reset credits | View remaining credits and expiration dates, and approve credit use in a confirmation dialog |
+| Reset credits | On supported Codex accounts, view remaining credits and expiration dates, then confirm before spending a credit |
 | Service status and updates | View OpenAI and Claude service status; install updates and restart from the app |
 
 ### Token usage rules
@@ -67,7 +76,7 @@
 
 ## Installation
 
-1. Download the app ZIP from the [latest release](https://github.com/jh-shi-n/llm_quota_checker/releases/latest).
+1. Download `LLMQuotaChecker-<version>-macos-arm64.zip` from the [latest release](https://github.com/jh-shi-n/llm_quota_checker/releases/latest).
 2. Extract it, move `CodexQuotaChecker.app` to `/Applications`, and launch it.
 3. If macOS blocks the first launch, verify the source and allow it under **System Settings → Privacy & Security → Open Anyway**.
 4. In the app's connection guide, select the signed-in Codex or Claude account folder and check the connection.
@@ -75,7 +84,7 @@
 - Codex account folder: `CODEX_HOME`, or `~/.codex` when unset
 - Claude account folder: `CLAUDE_CONFIG_DIR`, or `~/.claude` when unset
 - Ad-hoc signed; Developer ID signing and notarization are not included. See [Apple's first-launch guide](https://support.apple.com/en-us/102445).
-- Subsequent updates: **App Settings → App Update → Check for Updates → Install Update and Restart** (buttons currently shown in Korean)
+- For in-app updates, choose **App Settings → App Update → Check for Updates → Install Update and Restart** (buttons currently shown in Korean). The updater verifies the `.zip.sig` signature published alongside the ZIP. For manual-only releases, follow the installation instructions in the release notes.
 
 - App display name: **LLM Quota Checker**. The `CodexQuotaChecker.app` filename and internal identifiers are retained for compatibility with existing in-app updates, settings, and usage data.
 - Release ZIPs use `LLMQuotaChecker-<version>-macos-arm64.zip`; a `CodexQuotaChecker-...zip` compatibility copy is also provided for earlier clients.
@@ -84,7 +93,7 @@
 ### Build from source
 
 - Requires a toolchain supporting Swift tools 6.0 and the macOS SDK
-- The packaging script includes the executable, icon, and resources, and applies ad-hoc signing
+- The packaging script checks module dependencies, bundles the executable, icon, and resources, then applies an ad-hoc signature.
 
 ```bash
 git clone https://github.com/jh-shi-n/llm_quota_checker.git
@@ -97,8 +106,8 @@ open "$PWD/dist/CodexQuotaChecker.app"
 
 - **Register local LLM service folders:** add Codex (`~/.codex`) and Claude (`~/.claude`) account folders in the connection guide or settings
 - **View usage:** click a slot to see the connected service's quotas, token usage, and session activity
-- **Slot numbers:** remaining five-hour usage / weekly account usage
-- **Notifications:** get notified when a quota resets
+- The notch shows up to two remaining percentages. When a short-term quota is available, it appears alongside the lowest weekly percentage. Otherwise, the notch can show both the account-wide weekly quota and a model's weekly quota.
+- The scheduled reset alert reports the refresh result, including whether the refresh failed or the provider has yet to report a new reset time.
 
 ## License
 
