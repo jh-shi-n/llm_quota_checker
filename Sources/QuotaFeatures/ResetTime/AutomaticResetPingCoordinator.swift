@@ -44,6 +44,12 @@ public final class AutomaticResetPingCoordinator {
         self.sleep = sleep
     }
 
+    /// Each provider gets a baseline only while opted in. Removing it must not cancel other providers.
+    func reconcile(states: [AccountSnapshot], pingProviders: Set<ProviderID>) {
+        let optedIn = states.filter { $0.provider.capabilities.windowAnchorPing && pingProviders.contains($0.provider) }
+        reconcile(states: optedIn, enabled: !optedIn.isEmpty)
+    }
+
     /// 최초 조회·기능 활성화는 기준 상태만 수집하고 이후 실제 초기화에만 반응
     public func reconcile(states: [AccountSnapshot], enabled: Bool) {
         let wasEnabled = self.enabled
@@ -221,6 +227,8 @@ public final class AutomaticResetPingCoordinator {
                     record(.automaticResetPingSkipped, id: account.id, reason: "ping_already_running")
                     return
                 }
+                // A timed-out CLI request can still consume quota. Do not submit a second model request.
+                if fresh.provider.capabilities.pingPolicy == .automaticModel { break }
                 if let category = presentation.result.failureCategory,
                    [.notConfigured, .missingAuthentication, .executableUnavailable, .configurationFailure, .modelUnavailable,
                     .unsupportedModel, .authenticationFailure].contains(category) { break }

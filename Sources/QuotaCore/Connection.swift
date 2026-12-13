@@ -48,7 +48,8 @@ public struct ProviderCapabilities: Sendable {
     public enum TokenScope: Sendable { case serverAccount, localFolder }
 
     public enum ResetClock: Sendable { case observed, fixed }
-    public enum BadgeTint: Sendable { case white, orange }
+    public enum BadgeTint: Sendable { case white, orange, blue }
+    public enum PingPolicy: Sendable { case selectableModel, automaticModel }
     public let usesCurrentLogin: Bool
     public let resetClock: ResetClock
     public let badgeTint: BadgeTint
@@ -57,16 +58,25 @@ public struct ProviderCapabilities: Sendable {
     public let usageRestrictions: Bool
     public let resetCredits: Bool
     public let windowAnchorPing: Bool
+    public let pingPolicy: PingPolicy
     public let loginExpiry: Bool
     public let sessionActivity: SessionMode?
-    public let tokenUsage: TokenScope?
+    public let tokenSource: AccountTokenUsage.Source?
+    public var tokenUsage: TokenScope? {
+        switch tokenSource {
+        case .server: .serverAccount
+        case .antigravityLocal, .claudeLocal: .localFolder
+        case .claudeTelemetry, nil: nil
+        }
+    }
     public let serviceStatusURL: URL?
     public let legacyCleanup: Bool
 
     public init(resetCredits: Bool, windowAnchorPing: Bool, loginExpiry: Bool,
-                sessionActivity: SessionMode?, tokenUsage: TokenScope?, serviceStatusURL: URL?,
+                sessionActivity: SessionMode?, tokenSource: AccountTokenUsage.Source?, serviceStatusURL: URL?,
                 legacyCleanup: Bool = false, usesCurrentLogin: Bool = false, resetClock: ResetClock = .observed,
-                badgeTint: BadgeTint = .white, serviceName: String = "", groupsStatusByProduct: Bool = false, usageRestrictions: Bool = false) {
+                badgeTint: BadgeTint = .white, serviceName: String = "", groupsStatusByProduct: Bool = false,
+                usageRestrictions: Bool = false, pingPolicy: PingPolicy = .selectableModel) {
         self.usesCurrentLogin = usesCurrentLogin
         self.usageRestrictions = usageRestrictions
         self.resetClock = resetClock
@@ -76,9 +86,10 @@ public struct ProviderCapabilities: Sendable {
         self.legacyCleanup = legacyCleanup
         self.resetCredits = resetCredits
         self.windowAnchorPing = windowAnchorPing
+        self.pingPolicy = pingPolicy
         self.loginExpiry = loginExpiry
         self.sessionActivity = sessionActivity
-        self.tokenUsage = tokenUsage
+        self.tokenSource = tokenSource
         self.serviceStatusURL = serviceStatusURL
     }
 }

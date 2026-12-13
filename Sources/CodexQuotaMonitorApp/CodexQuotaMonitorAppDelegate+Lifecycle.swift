@@ -80,8 +80,7 @@ extension CodexQuotaMonitorAppDelegate {
         container.activeProbes.removeAll()
         preferences.services.probes.cancelAll()
         preferences.services.tokens.invalidateAll()
-        serviceStatus.cancel()
-        preferences.services.statuses[.claude]?.cancel()
+        for store in preferences.services.statuses.values { store.cancel() }
         appUpdates.cancel()
         accountSetupModel?.cancelCheck()
         quotaSnapshotCleanupTask?.cancel()

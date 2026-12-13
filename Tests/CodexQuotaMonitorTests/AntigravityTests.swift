@@ -58,8 +58,12 @@ final class AntigravityTests: XCTestCase {
         XCTAssertEqual(state.primaryResetAt, try XCTUnwrap(state.secondaryResetAt))
         XCTAssertEqual(state.observations.count, 2)
         XCTAssertEqual(state.provider.capabilities.resetClock, .fixed)
-        XCTAssertFalse(state.provider.capabilities.windowAnchorPing)
-        XCTAssertNil(state.provider.capabilities.tokenUsage)
+        XCTAssertTrue(state.provider.capabilities.windowAnchorPing)
+        XCTAssertEqual(state.provider.capabilities.pingPolicy, .automaticModel)
+        XCTAssertEqual(state.provider.capabilities.tokenUsage, .localFolder)
+        XCTAssertEqual(state.provider.capabilities.sessionActivity, .recentActivity)
+        XCTAssertEqual(state.provider.capabilities.serviceName, "Gemini")
+        XCTAssertEqual(state.provider.capabilities.serviceStatusURL?.host, "aistudio.google.com")
         XCTAssertEqual(try JSONDecoder().decode(AccountSnapshot.self, from: JSONEncoder().encode(state)), state)
     }
 

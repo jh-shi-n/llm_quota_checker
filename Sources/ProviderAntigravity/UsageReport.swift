@@ -6,7 +6,8 @@ enum UsageReport {
     typealias Object = [String: Any]
 
     /// Match stable bucket IDs, never translated labels or array order.
-    static func snapshot(_ data: Data, accountID: String, email: String, now: Date) throws -> AccountSnapshot {
+    static func snapshot(_ data: Data, accountID: String, email: String, now: Date,
+                         requestedAt: Date? = nil) throws -> AccountSnapshot {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? Object,
               root["status"] as? String == "SUCCESS",
               let command = root["command"] as? Object, command["name"] as? String == "usage",
@@ -31,14 +32,23 @@ enum UsageReport {
                 parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
                 return parser.date(from: text) ?? ISO8601DateFormatter().date(from: text)
             }
+            // agy may quote a moving full-duration estimate until the first request starts the window.
+            let minutes: Double = weekly ? 10080 : 300
+            // Only suppress a projected start during this quota read, allowing one second for
+            // timestamp rounding. A ping just before the read can still leave the display at 100%.
+            let start = min(requestedAt ?? now, now).addingTimeInterval(-1)
+            let end = now.addingTimeInterval(1)
+            let unstarted = prefix == "gemini" && fraction.doubleValue == 1
+                && reset.map { (start...end).contains($0.addingTimeInterval(-minutes * 60)) } == true
             return QuotaWindow(id: id, kind: weekly ? .secondary : .primary,
-                               remaining: fraction.doubleValue * 100, resetAt: reset, minutes: weekly ? 10080 : 300)
+                               remaining: fraction.doubleValue * 100, resetAt: unstarted ? nil : reset, minutes: minutes)
         }
         let short = window("gemini", weekly: false)
         let weekly = window("gemini", weekly: true)
         let details = [window("3p", weekly: false), window("3p", weekly: true)].compactMap { $0 }
         guard short != nil || weekly != nil || !details.isEmpty else { throw AntigravityCLI.Failure.invalid }
-        var state = AccountSnapshot(id: accountID, email: email,
+        let plan = AntigravityLocalData.validTier((payload["plan_tier"] ?? root["plan_tier"]) as? String)
+        var state = AccountSnapshot(id: accountID, email: email, planType: plan,
             primaryRemainingPercent: short?.remaining, secondaryRemainingPercent: weekly?.remaining,
             primaryResetAt: short?.resetAt, secondaryResetAt: weekly?.resetAt,
             primaryWindowMinutes: 300, secondaryWindowMinutes: 10080,

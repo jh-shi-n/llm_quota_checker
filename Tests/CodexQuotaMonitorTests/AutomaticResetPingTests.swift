@@ -9,6 +9,54 @@ import XCTest
 /// 주입한 시계·네트워크·대기로 자동 전송 정책 검증
 @MainActor
 final class AutomaticResetPingTests: XCTestCase {
+    func testProviderOptOutPreservesOtherBaselineAndDoesNotReplayDisabledOrStartupResets() async {
+        for selected in [ProviderID.codex, .antigravity] {
+            let h = AutomaticPingHarness()
+            h.before.provider = selected
+            h.after.provider = selected
+            var otherBefore = h.before, otherAfter = h.after
+            let other: ProviderID = selected == .codex ? .antigravity : .codex
+            otherBefore.provider = other
+            otherAfter.provider = other
+            otherBefore.id = "C2"
+            otherAfter.id = "C2"
+            let all: Set<ProviderID> = [selected, other]
+            h.coordinator.reconcile(states: [h.before, otherBefore], pingProviders: [])
+            h.coordinator.reconcile(states: [h.after, otherAfter], pingProviders: all)
+            await h.coordinator.waitForPendingOperations()
+            XCTAssertEqual(h.probes, 0)
+            h.coordinator.reconcile(states: [h.before, otherBefore], pingProviders: all)
+            h.coordinator.reconcile(states: [h.before, otherBefore], pingProviders: [selected])
+            h.coordinator.reconcile(states: [h.after, otherAfter], pingProviders: [selected])
+            await h.coordinator.waitForPendingOperations()
+            h.coordinator.reconcile(states: [h.after, otherAfter], pingProviders: all)
+            await h.coordinator.waitForPendingOperations()
+            XCTAssertEqual(h.probes, 1)
+            XCTAssertTrue(h.alerts.isEmpty)
+        }
+    }
+
+    func testGeminiStartsOnlyAnUnanchoredRecoveredWindowAndDoesNotRepeatOnTimeout() async {
+        for outcome in ["success", "timeout", "alreadyAnchored", "low", "switched"] {
+            let h = AutomaticPingHarness()
+            h.before.provider = .antigravity
+            h.after.provider = .antigravity
+            h.after.primaryResetAt = nil
+            if outcome == "timeout" { h.failures = 1 }
+            if outcome == "alreadyAnchored" {
+                h.after.primaryResetObservation = .stableObserved
+                h.after.primaryResetAt = h.clock.addingTimeInterval(3600)
+            }
+            if outcome == "low" { h.after.secondaryRemainingPercent = 10 }
+            if outcome == "switched" { h.after.email = "other@example.invalid" }
+            h.trigger()
+            await h.coordinator.waitForPendingOperations()
+            h.coordinator.reconcile(states: [h.after], enabled: true)
+            await h.coordinator.waitForPendingOperations()
+            XCTAssertEqual(h.probes, ["success", "timeout"].contains(outcome) ? 1 : 0, outcome)
+        }
+    }
+
     /// 주간 전용 Business의 11%→100% 회복 감지와 중복 전송 방지 검증
     func testWeeklyOnlyBusinessRecoveryFromElevenPercentSendsOnce() async {
         let h = AutomaticPingHarness()

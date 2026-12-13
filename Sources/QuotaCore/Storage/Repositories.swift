@@ -100,6 +100,7 @@ public struct AppPreferencesPayload: Codable, Equatable, Sendable {
     public var tokenUsageOptions: TokenUsageOptions? = nil
     /// 이전 설정의 필드 누락은 자동 Ping 미사용으로 처리
     public var automaticResetPingEnabled: Bool? = nil
+    public var automaticPingProviders: [String]? = nil
     public var automaticRefreshEnabled: Bool? = nil
     /// 누락·알 수 없는 스타일의 링 기본값 호환을 위한 원시 문자열
     public var notchDisplayStyle: String? = nil
@@ -138,6 +139,7 @@ public struct AppPreferencesPayload: Codable, Equatable, Sendable {
         accountDisplayNames: [String: String]? = nil,
         tokenUsageOptions: TokenUsageOptions? = nil,
         automaticResetPingEnabled: Bool? = nil,
+        automaticPingProviders: [String]? = nil,
         automaticRefreshEnabled: Bool? = nil,
         notchDisplayStyle: String? = nil,
         pingModel: PingModelSelection? = nil
@@ -154,6 +156,7 @@ public struct AppPreferencesPayload: Codable, Equatable, Sendable {
         self.accountDisplayNames = accountDisplayNames
         self.tokenUsageOptions = tokenUsageOptions
         self.automaticResetPingEnabled = automaticResetPingEnabled
+        self.automaticPingProviders = automaticPingProviders
         self.automaticRefreshEnabled = automaticRefreshEnabled
         self.notchDisplayStyle = notchDisplayStyle
         self.pingModel = pingModel

@@ -25,7 +25,10 @@ let package = Package(
             dependencies: ["QuotaCore", "QuotaInfrastructure"],
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
-        .target(name: "ProviderAntigravity", dependencies: ["QuotaCore", "QuotaInfrastructure"]),
+        .target(
+            name: "ProviderAntigravity", dependencies: ["QuotaCore", "QuotaInfrastructure"],
+            linkerSettings: [.linkedLibrary("sqlite3")]
+        ),
         .target(name: "ProviderClaude", dependencies: ["QuotaCore", "QuotaInfrastructure"]),
         .target(name: "QuotaFeatures", dependencies: ["QuotaCore"]),
         .target(name: "QuotaUI", dependencies: ["QuotaCore", "QuotaFeatures"], resources: [.process("Resources")]),

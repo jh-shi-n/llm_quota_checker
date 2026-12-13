@@ -3,7 +3,7 @@ import Foundation
 extension ProviderDescriptor {
     public static let codex = ProviderDescriptor(.codex, name: "Codex", folder: ".codex", environmentKey: "CODEX_HOME",
         capabilities: .init(resetCredits: true, windowAnchorPing: true, loginExpiry: false,
-                            sessionActivity: .recentActivity, tokenUsage: .serverAccount,
+                            sessionActivity: .recentActivity, tokenSource: .server,
                             serviceStatusURL: URL(string: "https://status.openai.com/"),
                             serviceName: "OpenAI", groupsStatusByProduct: true, usageRestrictions: true), plan: CodexPlanCatalog.lookup) { home in
         home.contains("auth.json") || home.contains("state_5.sqlite")

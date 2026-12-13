@@ -28,6 +28,7 @@ public final class PreferencesStore: ObservableObject {
     @Published public private(set) var resetReminderMinutes: Int
     /// 초기화 감지 이후 최소 Ping 자동 전송 여부; 기본 미사용
     @Published public private(set) var automaticResetPingEnabled: Bool
+    @Published private var automaticPingProviders = Set<String>()
     @Published public private(set) var automaticRefreshEnabled: Bool
     public var onAutomaticRefreshChanged: (@MainActor (Bool) -> Void)?
     // Drafts are scoped to a synchronous edit. Only a successful save publishes slots.
@@ -231,6 +232,7 @@ public final class PreferencesStore: ObservableObject {
             persistenceError = loadError
         }
         pingModel = savedSettings?.pingModel ?? .automatic
+        if loadError == nil { automaticPingProviders = Set(savedSettings?.automaticPingProviders ?? []) }
         let values = savedSettings?.preferenceValues
         let readSetting: (String) -> Any? = { key in
             if loadError != nil { return nil }
@@ -500,6 +502,24 @@ public final class PreferencesStore: ObservableObject {
         if previous != automaticResetPingEnabled {
             onAutomaticResetPingChanged?(automaticResetPingEnabled)
         }
+    }
+
+    /// A pre-existing opt-in for the configurable model must not authorize another provider.
+    public func automaticPingEnabled(for provider: ProviderID) -> Bool {
+        guard provider.capabilities.windowAnchorPing else { return false }
+        return provider.capabilities.pingPolicy == .selectableModel
+            ? automaticResetPingEnabled : automaticPingProviders.contains(provider.rawValue)
+    }
+
+    public func updateAutomaticResetPing(_ enabled: Bool, for provider: ProviderID) {
+        guard !settingsLoadFailed, provider.capabilities.windowAnchorPing else { return }
+        if provider.capabilities.pingPolicy == .selectableModel { return updateAutomaticResetPing(enabled) }
+        guard automaticPingEnabled(for: provider) != enabled else { return }
+        let previous = automaticPingProviders
+        if enabled { automaticPingProviders.insert(provider.rawValue) }
+        else { automaticPingProviders.remove(provider.rawValue) }
+        guard persist() else { automaticPingProviders = previous; return }
+        onAutomaticResetPingChanged?(enabled)
     }
 
     /// 주기 조회 선택 저장 성공 후 실제 타이머 시작·중지 연결
@@ -780,7 +800,9 @@ public final class PreferencesStore: ObservableObject {
             activityNotificationDurationSeconds: activityNotificationDurationSeconds,
             linkedSessions: linkedSessions ? true : nil, showAccountLabels: showAccountLabels, launchAtLogin: launchAtLogin,
             accountDisplayNames: accountDisplayNames, tokenUsageOptions: tokenUsageOptions,
-            automaticResetPingEnabled: automaticResetPingEnabled, automaticRefreshEnabled: automaticRefreshEnabled, notchDisplayStyle: notchDisplayStyle.rawValue, pingModel: pingModel)
+            automaticResetPingEnabled: automaticResetPingEnabled,
+            automaticPingProviders: automaticPingProviders.isEmpty ? nil : automaticPingProviders.sorted(),
+            automaticRefreshEnabled: automaticRefreshEnabled, notchDisplayStyle: notchDisplayStyle.rawValue, pingModel: pingModel)
     }
 
     /// 인코딩 실패 시 직전 정상 설정 복원
@@ -794,6 +816,7 @@ public final class PreferencesStore: ObservableObject {
         refreshIntervalMinutes = value.refreshIntervalMinutes
         resetReminderMinutes = value.resetReminderMinutes
         automaticResetPingEnabled = value.automaticResetPingEnabled ?? false
+        automaticPingProviders = Set(value.automaticPingProviders ?? [])
         automaticRefreshEnabled = value.automaticRefreshEnabled ?? true
         activityNotificationDurationSeconds = value.activityNotificationDurationSeconds
         notchDisplayStyle = NotchDisplayStyle(rawValue: value.notchDisplayStyle ?? "") ?? .ring

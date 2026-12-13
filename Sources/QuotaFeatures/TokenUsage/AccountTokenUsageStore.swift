@@ -18,11 +18,13 @@ public final class AccountTokenUsageStore: ObservableObject {
 
     private struct Key: Hashable {
         let id: String
+        let provider: ProviderID
         let connectionID: UUID?
         let generation: Int
         let email: String?
         /// 계정 전환 전후 결과의 표시 범위 분리
         init(_ account: AccountSnapshot) {
+            provider = account.provider
             connectionID = account.connectionID
             id = account.id; generation = account.configurationGeneration; email = account.email
         }
@@ -56,7 +58,18 @@ public final class AccountTokenUsageStore: ObservableObject {
     /// 등록 경로의 마지막 정상값 복원; 서버 조회 없이 현재 계정 세대에 연결
     public func restore(accounts: [AccountSnapshot], homes configuredHomes: [String: URL], connectionIDs: [String: String]? = nil, now: Date = Date()) {
         currentAccounts = accounts
-        let nextHomes = connectionIDs ?? configuredHomes.mapValues { $0.resolvingSymlinksInPath().standardizedFileURL.path }
+        // A global CLI login can change without a new connection. Never persist its identity or counters.
+        let transient = Set(accounts.filter { $0.provider.capabilities.usesCurrentLogin }.map(\.id))
+        let nextHomes = (connectionIDs ?? configuredHomes.mapValues { $0.resolvingSymlinksInPath().standardizedFileURL.path })
+            .filter { !transient.contains($0.key) }
+        let active = Set(accounts.filter { $0.status != .notConfigured }.map(Key.init))
+        for key in Set(attemptedAt.keys).union(snapshots.keys).union(operations.keys)
+            where key.provider.capabilities.usesCurrentLogin && !active.contains(key) {
+            operations.removeValue(forKey: key)?.task.cancel()
+            snapshots[key] = nil
+            failures.remove(key)
+            attemptedAt[key] = nil
+        }
         for (id, old) in homes where old != nextHomes[id] {
             invalidate(accountID: id, removeCache: !nextHomes.values.contains(old))
         }
@@ -125,8 +138,7 @@ public final class AccountTokenUsageStore: ObservableObject {
 
     /// 현재 제공자 출처와 일치하는 마지막 정상 집계 조회
     public func snapshot(for account: AccountSnapshot) -> AccountTokenUsage? {
-        guard let value = snapshots[Key(account)], let scope = account.provider.capabilities.tokenUsage,
-              (scope == .localFolder) == (value.source == .claudeLocal) else { return nil }
+        guard let value = snapshots[Key(account)], value.source == account.provider.capabilities.tokenSource else { return nil }
         return value
     }
     /// 서버 캐시에 합치지 않는 현재 계정의 당일 로컬 보완값
@@ -146,6 +158,7 @@ public final class AccountTokenUsageStore: ObservableObject {
     public func refresh(for account: AccountSnapshot, force: Bool = false) -> Task<Void, Never>? {
         let key = Key(account)
         guard account.provider.capabilities.tokenUsage != nil, account.status != .notConfigured, operations[key] == nil else { return nil }
+        if account.provider.capabilities.usesCurrentLogin && account.email == nil { return nil }
         let reference = now()
         if !force, let attempted = attemptedAt[key], reference.timeIntervalSince(attempted) < 300,
            AccountTokenUsage.reportingCalendar.isDate(attempted, inSameDayAs: reference) { return nil }
@@ -155,19 +168,24 @@ public final class AccountTokenUsageStore: ObservableObject {
             let result = await loader(account)
             guard !Task.isCancelled, operations[key]?.id == id else { return }
             switch result {
-            case let .success(snapshot):
+            case let .success(snapshot) where snapshot.source == account.provider.capabilities.tokenSource
+                && (!account.provider.capabilities.usesCurrentLogin || snapshot.accountEmail == account.email):
                 snapshots[key] = snapshot
                 failures.remove(key)
-                if let home = homes[account.id] {
+                if !account.provider.capabilities.usesCurrentLogin, let home = homes[account.id] {
                     persistedSnapshots[home] = snapshot
                     if let persistence {
                         enqueuePersistence { try persistence.save(snapshot, home: home) }
                     }
                 }
+            case .success, .failure(.cancelled), .failure(.notConfigured):
+                if account.provider.capabilities.usesCurrentLogin { snapshots[key] = nil }
+                failures.insert(key)
             case .failure: failures.insert(key)
             }
             let today = AccountUsageCalendar.label(now())
-            if snapshots[key]?.days?.contains(where: { $0.date == today && $0.tokens > 0 }) == true {
+            if account.provider.capabilities.tokenUsage != .serverAccount
+                || snapshots[key]?.days?.contains(where: { $0.date == today && $0.tokens > 0 }) == true {
                 localSnapshots[key] = nil
             } else {
                 let identity = localTodayIdentity(account) ?? ""
