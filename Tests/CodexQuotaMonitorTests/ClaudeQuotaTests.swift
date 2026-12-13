@@ -1,10 +1,13 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderClaude
+@testable import QuotaUI
 // 목적: Claude 할당량 수집·인증 격리·기존 상태 표시줄 보존 검증
 // 이용처: Claude 폴더 연결의 데이터 경계 회귀 테스트
 // 사용방법: swift test --filter ClaudeQuotaTests
 // 실행 예시: swift test --filter ClaudeQuotaTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 수집기와 실제 파일·프로세스 경계의 검증
 final class ClaudeQuotaTests: XCTestCase {
@@ -55,8 +58,8 @@ final class ClaudeQuotaTests: XCTestCase {
                 XCTAssertEqual(auth.supportsQuota, method == "claude.ai")
             }
         }
-        XCTAssertEqual(AccountDashboardFormatting.subscriptionBadgeText("ultra"), "Ultra")
-        XCTAssertEqual(AccountDashboardFormatting.subscriptionBadgeText("max"), "Max")
+        XCTAssertEqual(PlanTier(provider: .claude, code: "ultra").displayName, "Ultra")
+        XCTAssertEqual(PlanTier(provider: .claude, code: "max").displayName, "Max")
     }
 
     /// 인증 응답을 제어하는 임시 Claude 폴더·CLI 구성

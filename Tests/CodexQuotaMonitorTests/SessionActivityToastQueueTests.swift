@@ -1,6 +1,7 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 @MainActor
 final class SessionActivityToastQueueTests: XCTestCase {

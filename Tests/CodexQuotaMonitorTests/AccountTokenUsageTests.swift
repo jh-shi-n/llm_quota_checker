@@ -1,10 +1,12 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
 // 목적: 서버 사용량 검증·미제공 구분·계정 격리와 실패 보존 검증
 // 이용처: 서버 통계의 로컬 집계 오염 방지 회귀 테스트
 // 사용방법: swift test --filter AccountTokenUsageTests
 import Foundation
 import SQLite3
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 @MainActor
 final class AccountTokenUsageTests: XCTestCase {
@@ -119,7 +121,7 @@ final class AccountTokenUsageTests: XCTestCase {
         initial.status = .loading
         second.restore(accounts: [initial], homes: homes)
         await second.waitForPersistence()
-        XCTAssertEqual(second.snapshot(for: initial), snapshot)
+        XCTAssertNil(second.snapshot(for: initial), "로그인 신원 확인 전에는 이전 토큰 내역을 숨깁니다.")
         second.restore(accounts: [account], homes: homes)
         await second.waitForPersistence()
         XCTAssertEqual(second.snapshot(for: account)?.fetchedAt, fetchedAt)
@@ -251,7 +253,7 @@ final class AccountTokenUsageTests: XCTestCase {
         XCTAssertEqual(sqlite3_open(database.path, &pointer), SQLITE_OK)
         let db = try XCTUnwrap(pointer)
         defer { sqlite3_close(db) }
-        XCTAssertEqual(sqlite3_exec(db, "UPDATE account_token_usage_snapshots SET snapshot = X'7B' WHERE home_identity LIKE '%/one'", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "UPDATE token_usage SET snapshot = X'7B' WHERE connection_id LIKE '%/one'", nil, nil, nil), SQLITE_OK)
         let store = AccountTokenUsageStore(databaseURL: database)
         let one = AccountState(id: "C1", status: .normal)
         let two = AccountState(id: "C2", status: .normal)

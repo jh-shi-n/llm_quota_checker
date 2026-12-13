@@ -1,10 +1,10 @@
+@testable import ProviderClaude
 // 목적: 공식 /usage 응답·제한·시간대 및 실계정 신규 조회 검증
 // 이용처: Claude 수동·주기 새로고침
 // 사용방법: swift test --filter ClaudeUsageQueryTests
 // 실행 예시: CLAUDE_QUERY_LIVE_HOME=~/.claude swift test --filter ClaudeUsageQueryTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 텍스트 응답의 방어적 파싱과 실제 조회 검증
 final class ClaudeUsageQueryTests: XCTestCase {
@@ -76,7 +76,7 @@ final class ClaudeUsageQueryTests: XCTestCase {
     func testRealOfficialUsageWhenConfigured() async throws {
         guard let path = ProcessInfo.processInfo.environment["CLAUDE_QUERY_LIVE_HOME"] else { throw XCTSkip("실계정 조회 폴더 미지정") }
         let home = URL(fileURLWithPath: path), start = Date()
-        let snapshot = try await ClaudeUsageQuery.shared.refresh(home: home, cli: ClaudeCLI())
+        let snapshot = try await ClaudeUsageQuery().refresh(home: home, cli: ClaudeCLI())
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(snapshot.windows["five_hour"]?.observedAt), start)
         XCTAssertNotNil(snapshot.windows["seven_day"])
         let report: [String: Any] = ["source":"official claude --print /usage", "fresh":true,

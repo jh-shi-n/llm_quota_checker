@@ -1,8 +1,9 @@
+import QuotaCore
+import QuotaInfrastructure
 // 목적: 앱 시작·종료·절전 복귀 및 할당량 스냅샷 만료 정리
 // 이용처: 앱 위임자의 macOS 수명주기 콜백
 // 사용방법: NSApplicationDelegate 이벤트를 통한 자동 호출
 @preconcurrency import AppKit
-import CodexQuotaMonitorKit
 
 extension CodexQuotaMonitorAppDelegate {
     /// 앱 시작과 서비스 연결 및 진단·캐시 정리 시작
@@ -47,17 +48,16 @@ extension CodexQuotaMonitorAppDelegate {
 
     /// 종료 응답을 지연해 비동기 조회 취소와 native 자식 정리에 최대 2초 제공
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        quotaMonitoring.stop()
-        UsageWindowProbeStore.shared.cancelAll()
-        AccountTokenUsageStore.shared.invalidateAll()
+        stopBackgroundWork()
         let reply = AppTerminationReplyGate(sender)
         Task {
-            await ClaudeUsageQuery.shared.cancelAll()
-            await accountStore.shutdown(timeout: 2)
-            await ProcessGroupTermination.shutdown()
-            await sessionActivityMonitor.stop()
+            async let claude: Void = container.claude.query.cancelAll()
+            async let queries: Void = accountStore.shutdown(timeout: 2)
+            async let processes: Void = ProcessGroupTermination.shutdown()
+            async let sessions: Void = sessionActivityMonitor.stop()
             await preferences.waitForCacheIO()
-            await AccountTokenUsageStore.shared.waitForPersistence()
+            await preferences.services.tokens.waitForPersistence()
+            _ = await (claude, queries, processes, sessions)
             reply.finish()
         }
         Task {
@@ -68,22 +68,35 @@ extension CodexQuotaMonitorAppDelegate {
         return .terminateLater
     }
 
-    /// 진행 서비스 종료와 마지막 진단 이벤트의 최대 1초 디스크 기록 대기
-    func applicationWillTerminate(_ notification: Notification) {
-        _ = notification
-        DiagnosticLogContext.record(.appTerminating)
+    private func stopBackgroundWork() {
+        guard !terminating else { return }
+        terminating = true
+        statesCancellable?.cancel()
+        statesCancellable = nil
+        quotaMonitoring.stop()
         sessionActivityDelivery.stop()
-        quotaResetScheduler.stop()
-        automaticResetPing.stop()
-        UsageWindowProbeStore.shared.cancelAll()
-        AccountTokenUsageStore.shared.invalidateAll()
+        resetTime.stop()
+        for task in container.activeProbes.values { task.cancel() }
+        container.activeProbes.removeAll()
+        preferences.services.probes.cancelAll()
+        preferences.services.tokens.invalidateAll()
         serviceStatus.cancel()
-        ClaudeServiceStatus.shared.cancel()
+        preferences.services.statuses[.claude]?.cancel()
         appUpdates.cancel()
-        emptyAccountsPopover?.performClose(nil)
-        emptyAccountsPopover = nil
+        accountSetupModel?.cancelCheck()
         quotaSnapshotCleanupTask?.cancel()
         quotaSnapshotCleanupTask = nil
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        DiagnosticLogContext.record(.appTerminating)
+        stopBackgroundWork()
+        emptyAccountsPopover?.performClose(nil)
+        emptyAccountsPopover = nil
         if let hiddenAccountsStatusItem {
             NSStatusBar.system.removeStatusItem(hiddenAccountsStatusItem)
             self.hiddenAccountsStatusItem = nil
@@ -92,15 +105,6 @@ extension CodexQuotaMonitorAppDelegate {
         activityToastCancellable = nil
         Task { await sessionActivityMonitor.stop() }
         lifecycleCoordinator.terminate()
-        if let wakeObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
-            self.wakeObserver = nil
-        }
-        statesCancellable?.cancel()
-        statesCancellable = nil
-        fallbackSettingsWindow?.close()
-        fallbackSettingsWindow = nil
-        accountSetupModel?.cancelCheck()
         accountSetupWindow?.close()
         DiagnosticLogger.shared.flush(timeout: 1)
     }
@@ -123,7 +127,7 @@ extension CodexQuotaMonitorAppDelegate {
                 self?.preferences.cleanupQuotaSnapshots()
                 await self?.lifecycleCoordinator.wake(startupInProgress: self?.quotaMonitoring.isStarting == true)
                 if self?.quotaMonitoring.isStarting == false {
-                    await self?.quotaResetScheduler.tick()
+                    await self?.resetTime.tick()
                 }
             }
         }

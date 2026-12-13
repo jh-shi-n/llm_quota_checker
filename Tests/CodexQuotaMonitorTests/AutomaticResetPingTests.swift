@@ -1,9 +1,10 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
 // 목적: 자동 Ping 초기화 감지·잔량 경계·재시도·취소·중복 방지 검증
 // 이용처: 실제 CLI·할당량 소비 없는 결정적 회귀 검사
 // 사용방법: swift test --filter AutomaticResetPingTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 주입한 시계·네트워크·대기로 자동 전송 정책 검증
 @MainActor

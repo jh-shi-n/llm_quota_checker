@@ -1,9 +1,10 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
 // 목적: 오류 정보 복사에서 다른 작업·원문 비밀정보·전체 일자 로그 제외 검증
 // 이용처: 동일 발생 건·작업 진단 추출의 개인정보 경계 회귀 테스트
 // 사용방법: swift test --filter AppErrorReportTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 공유용 진단의 정확한 연결과 크기 제한 검증
 final class AppErrorReportTests: XCTestCase {

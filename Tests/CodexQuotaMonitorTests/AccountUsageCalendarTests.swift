@@ -1,10 +1,12 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 서버 날짜 그래프의 미제공·0·미래·기간·선 구간 검증
 // 이용처: 계정 토큰 잔디·주간 차트 회귀 검증
 // 사용방법: swift test --filter AccountUsageCalendarTests
 import AppKit
 import SwiftUI
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 final class AccountUsageCalendarTests: XCTestCase {
     /// 실제 0과 누락 날짜 구분 및 168셀 날짜 순서 검증

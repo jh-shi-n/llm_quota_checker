@@ -1,6 +1,10 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderCodex
+@testable import QuotaFeatures
+@testable import QuotaUI
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 @MainActor
 final class DualQuotaTests: XCTestCase {

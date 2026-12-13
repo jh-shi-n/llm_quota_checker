@@ -1,9 +1,10 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
 // 목적: 조기 리셋 판별과 정상 조회·영속 스냅샷 연동 검증
 // 이용처: 할당량 알림 회귀 테스트
 // 사용방법: swift test --filter EarlyQuotaResetTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 정상 만료·조기 초기화·오류 복구·중복 조회의 알림 구분 검증
 @MainActor
@@ -83,6 +84,7 @@ final class EarlyQuotaResetTests: XCTestCase {
                          primaryResetAt: reset, secondaryResetAt: reset,
                          resetCredits: RateLimitResetCredits(availableCount: 0), status: .normal),
             AccountState(id: "C1", status: .timeout),
+            AccountState(id: "C1", email: "user@test", status: .timeout),
             AccountState(id: "C1", email: "user@test", primaryUsedPercent: 0, secondaryUsedPercent: 0,
                          primaryResetAt: reset, secondaryResetAt: reset,
                          resetCredits: RateLimitResetCredits(availableCount: 0), status: .normal),
@@ -99,6 +101,8 @@ final class EarlyQuotaResetTests: XCTestCase {
         XCTAssertTrue(events.isEmpty)
         XCTAssertNil(store.state(for: "C1")?.email)
         XCTAssertNil(store.state(for: "C1")?.primaryUsedPercent)
+        await store.refresh(accountID: "C1")
+        XCTAssertTrue(events.isEmpty)
         await store.refreshAll()
         XCTAssertEqual(events.map(\.accountID), ["C1"])
         XCTAssertEqual(events.first?.windows, [.primary, .secondary])

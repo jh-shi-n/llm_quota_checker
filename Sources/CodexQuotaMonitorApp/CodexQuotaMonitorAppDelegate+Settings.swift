@@ -1,8 +1,12 @@
+import QuotaCore
+import QuotaInfrastructure
+import ProviderClaude
+import QuotaFeatures
+import QuotaUI
 // 목적: 설정 화면 바인딩과 앱 위임자 설정 변경 처리
 @preconcurrency import AppKit
 import SwiftUI
 
-import CodexQuotaMonitorKit
 
 extension CodexQuotaMonitorAppDelegate {
     func openSettings() {
@@ -40,7 +44,7 @@ extension CodexQuotaMonitorAppDelegate {
     /// 목적: 설정 화면과 앱 위임자 저장·렌더 콜백 연결
     func makeSettingsView() -> some View {
         SettingsPreferencesHost(preferences: preferences) {
-            [weak self, probeRunner, launchAtLoginService, delivery = quotaResetNotifications.delivery, appUpdates] store in
+            [weak self, probeRunner = container.probeRunner, launchAtLoginService, delivery = quotaResetNotifications.delivery, appUpdates] store in
             SettingsView(
                 connectionPreferences: store,
                 loadModelSlugs: { await probeRunner.bundledModelSlugs() },
@@ -107,9 +111,7 @@ extension CodexQuotaMonitorAppDelegate {
                     set: { [weak self] minutes in
                         guard let self else { return }
                         guard self.preferences.updateResetReminder(minutes: minutes) else { return }
-                        self.quotaResetScheduler.reconcile(
-                            states: self.accountStore.states, reminderMinutes: self.preferences.resetReminderMinutes
-                        )
+                        self.reconcileResets(self.accountStore.states)
                         if self.preferences.resetReminderMinutes > 0 && self.quotaResetNotifications.delivery.status.authorization == .notRequested {
                             self.quotaResetNotifications.retryAuthorization()
                         }
@@ -130,7 +132,9 @@ extension CodexQuotaMonitorAppDelegate {
                     set: { [weak self] in self?.applyTokenUsageOptions($0) }
                 ),
                 onConnectAccount: { [weak self] in self?.openAccountSetup() },
-                appUpdateStore: appUpdates
+                appUpdateStore: AnyView(AppUpdateSettingsSection(store: appUpdates)),
+                canClean: { LegacyCleanup(home: $0) != nil },
+                clean: Self.cleanLegacyFiles
             )
             .safeAreaInset(edge: .top) { StorageStatusView(preferences: store) }
         }
@@ -341,4 +345,27 @@ private struct StorageStatusView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+}
+
+extension CodexQuotaMonitorAppDelegate {
+    /// 사용자가 확인한 목록만 복원하거나 삭제한다.
+    static func cleanLegacyFiles(home: URL) {
+        let alert = NSAlert()
+        guard let cleanup = LegacyCleanup(home: home) else {
+            alert.messageText = "정리할 수 있는 이전 버전 파일이 없습니다."
+            alert.runModal()
+            return
+        }
+        alert.messageText = "이전 버전 파일을 정리할까요?"
+        alert.informativeText = ([home.path, "목록에 있는 settings.json은 기존 설정으로 복원하고 나머지 파일은 삭제합니다."]
+            + cleanup.affectedFiles).joined(separator: "\n")
+        alert.addButton(withTitle: "취소")
+        alert.addButton(withTitle: "정리")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        do {
+            try cleanup.apply(approved: true)
+        }
+        catch { AppErrorPresenter.present(title: "정리를 완료하지 못했습니다", message: "파일과 설정 변경 여부를 확인해 주세요.") }
+    }
+
 }

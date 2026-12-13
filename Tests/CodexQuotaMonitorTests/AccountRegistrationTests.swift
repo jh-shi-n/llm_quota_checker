@@ -1,9 +1,11 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
 // 목적: 등록 이력 불일치 복구·명시적 삭제·계정 추가의 설정 보존 검증
 // 이용처: 최초 연결 및 재연결 흐름의 회귀 테스트
 // 사용방법: swift test --filter AccountRegistrationTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 파일과 격리된 설정 도메인을 통한 계정 등록 상태 검증
 @MainActor
@@ -46,7 +48,7 @@ final class AccountRegistrationTests: XCTestCase {
             let initial = PreferencesStore(userDefaults: defaults, configurationFile: file)
             initial.updateRefreshInterval(minutes: 17)
             var document = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file.fileURL)) as? [String: Any])
-            document["hasRegisteredAccount"] = true
+            document["installation"] = ["hasRegisteredAccount": true]
             document["settings"] = ["accountPaths": [root.path, "", "", ""], "refreshIntervalMinutes": 1]
             try JSONSerialization.data(withJSONObject: document).write(to: file.fileURL)
 

@@ -1,10 +1,12 @@
+import QuotaCore
+import QuotaInfrastructure
+import QuotaFeatures
 // 목적: macOS 시스템 알림 어댑터와 조기 리셋 전달 연결
 // 이용처: 앱 시작, 설정의 권한·테스트 동작, 조기 리셋 이벤트
 // 사용방법: start 호출 후 retryAuthorization·sendTestNotification·notify 사용
 import Foundation
 import OSLog
 import UserNotifications
-import CodexQuotaMonitorKit
 
 /// 앱 번들의 알림 권한 조회와 노치 대체 전달 관리
 @MainActor

@@ -1,9 +1,11 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaUI
 // 목적: 설치 메타데이터·리소스 누락을 초기화 전 오류코드로 검출
 // 이용처: 배포 앱 실행 진입점의 복구 가능한 실패 검증
 // 사용방법: swift test --filter AppStartupValidatorTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 개발 빌드 리소스에 의존하지 않는 앱 시작 검증
 final class AppStartupValidatorTests: XCTestCase {
@@ -24,14 +26,17 @@ final class AppStartupValidatorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let app = root.appendingPathComponent("CodexQuotaChecker.app")
         let contents = app.appendingPathComponent("Contents")
-        let resources = contents.appendingPathComponent("Resources/CodexQuotaMonitor_CodexQuotaMonitorKit.bundle")
+        let resources = contents.appendingPathComponent("Resources/CodexQuotaMonitor_QuotaUI.bundle")
         try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
         let metadata = ["CFBundleIdentifier": AppUpdateInstaller.bundleIdentifier,
                         "CFBundleExecutable": "CodexQuotaMonitor", "CFBundlePackageType": "APPL",
                         "CFBundleShortVersionString": "0.1.3"]
         try PropertyListSerialization.data(fromPropertyList: metadata, format: .xml, options: 0)
             .write(to: contents.appendingPathComponent("Info.plist"))
-        for name in ["app-update.sh", "token-history-schema.sql", "menu-bar-template.svg",
+        let helper = contents.appendingPathComponent("Resources/CodexQuotaMonitor_QuotaInfrastructure.bundle")
+        try FileManager.default.createDirectory(at: helper, withIntermediateDirectories: true)
+        try Data("fixture".utf8).write(to: helper.appendingPathComponent("app-update.sh"))
+        for name in ["menu-bar-template.svg",
                      "probe-airplane.svg", "service-status-smile.svg", "service-status-sad.svg",
                         "settings-tab-general.svg", "settings-tab-accounts.svg", "settings-tab-quota.svg",
                         "settings-tab-display.svg", "settings-tab-notifications.svg"] {
@@ -47,7 +52,7 @@ final class AppStartupValidatorTests: XCTestCase {
             }
             try Data("fixture".utf8).write(to: icon)
         }
-        try FileManager.default.removeItem(at: resources.appendingPathComponent("app-update.sh"))
+        try FileManager.default.removeItem(at: helper.appendingPathComponent("app-update.sh"))
         XCTAssertThrowsError(try AppStartupValidator.validate(bundle: bundle)) { error in
             XCTAssertEqual((error as? AppOperationFailure)?.code, .startupResources)
         }

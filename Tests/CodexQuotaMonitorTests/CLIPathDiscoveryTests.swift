@@ -1,10 +1,12 @@
+@testable import QuotaInfrastructure
+@testable import ProviderCodex
+@testable import ProviderClaude
 // 목적: 버전 관리자·로그인 셸 PATH의 CLI 탐색과 자식 프로세스 Node 경로 보정 검증
 // 이용처: GUI 실행 환경의 CLI 미탐지 회귀 테스트
 // 사용방법: swift test --filter CLIPathDiscoveryTests
 // 실행 예시: swift test --filter CLIPathDiscoveryTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 final class CLIPathDiscoveryTests: XCTestCase {
     private var home: URL!
@@ -118,7 +120,7 @@ final class CLIPathDiscoveryTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: bin.appendingPathComponent("codex"))
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: script.path))
 
-        let path = CodexProcess.childPath(inheritedPath: "/usr/bin:/bin", executable: link, homeDirectory: home)
+        let path = CLIPathDiscovery.childPath(inheritedPath: "/usr/bin:/bin", executable: link, homeDirectory: home)
             .split(separator: ":").map(String.init)
         XCTAssertEqual(path.first, links.path)
         XCTAssertTrue(path.contains(bin.path), path.joined(separator: ":"))
@@ -133,7 +135,7 @@ final class CLIPathDiscoveryTests: XCTestCase {
         let link = links.appendingPathComponent("codex")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: script)
 
-        let path = CodexProcess.childPath(inheritedPath: "/usr/bin:/bin", executable: link, homeDirectory: home)
+        let path = CLIPathDiscovery.childPath(inheritedPath: "/usr/bin:/bin", executable: link, homeDirectory: home)
             .split(separator: ":").map(String.init)
         XCTAssertTrue(path.contains(bin.path), path.joined(separator: ":"))
     }
@@ -143,7 +145,7 @@ final class CLIPathDiscoveryTests: XCTestCase {
         let nvmBin = home.appendingPathComponent(".nvm/versions/node/v22.3.0/bin")
         try executable(".nvm/versions/node/v22.3.0/bin/node")
 
-        let reachable = CodexProcess.childPath(
+        let reachable = CLIPathDiscovery.childPath(
             inheritedPath: "/usr/bin:/bin", executable: cli, homeDirectory: home, systemDirectories: []
         ).split(separator: ":").map(String.init)
         XCTAssertEqual(reachable.last, nvmBin.path)
@@ -154,7 +156,7 @@ final class CLIPathDiscoveryTests: XCTestCase {
         try executable(".nvm/versions/node/v22.3.0/bin/node")
         try executable(".nvm/versions/node/v18.0.0/bin/node")
 
-        let path = CodexProcess.childPath(inheritedPath: "/usr/bin:/bin", executable: cli, homeDirectory: home)
+        let path = CLIPathDiscovery.childPath(inheritedPath: "/usr/bin:/bin", executable: cli, homeDirectory: home)
         XCTAssertFalse(path.contains("v18.0.0"), path)
     }
 

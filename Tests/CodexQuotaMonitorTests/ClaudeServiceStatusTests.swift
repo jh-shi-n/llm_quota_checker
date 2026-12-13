@@ -1,10 +1,12 @@
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: Claude API 상태의 정상·장애·미확인 구분 검증
 // 이용처: Claude 계정의 서비스 상태 버튼
 // 사용방법: swift test --filter ClaudeServiceStatusTests
 // 실행 예시: CLAUDE_STATUS_FIXTURE=/tmp/claude-status.json swift test --filter ClaudeServiceStatusTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 공식 응답 형식과 서비스별 상태 분리 검증
 @MainActor

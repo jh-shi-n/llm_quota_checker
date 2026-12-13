@@ -1,9 +1,12 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 공용 서비스 상태의 응답 해석·중복 조회·실패 보존·할당량 연동 검증
 // 이용처: 실제 네트워크와 인증 없이 수행하는 Swift 회귀 테스트
 // 사용방법: swift test
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 격리된 상태 응답으로 네 계정 공용 조회와 경고 표시 조건 검증
 @MainActor

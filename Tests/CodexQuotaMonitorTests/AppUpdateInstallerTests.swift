@@ -1,10 +1,11 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
 // 목적: 배포 파일 검증과 실제 앱 번들 교체·원상복구 검증
 // 이용처: 사용자 앱·계정 데이터와 분리된 앱 내 업데이트 회귀 테스트
 // 사용방법: swift test --filter AppUpdateInstallerTests
 import CryptoKit
 import Darwin
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 임시 서명 앱과 실제 보조 스크립트의 파일 작업 검증
 final class AppUpdateInstallerTests: XCTestCase {
@@ -28,7 +29,7 @@ final class AppUpdateInstallerTests: XCTestCase {
     /// 개발 번들이 있어도 설치 앱의 helper 선택 및 누락 시 혼용 차단 검증
     func testInstalledHelperTakesPriorityAndNeverFallsBackToBuildResources() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let bundle = root.appendingPathComponent("CodexQuotaMonitor_CodexQuotaMonitorKit.bundle")
+        let bundle = root.appendingPathComponent("CodexQuotaMonitor_QuotaInfrastructure.bundle")
         try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let helper = bundle.appendingPathComponent("app-update.sh")
@@ -132,7 +133,7 @@ final class AppUpdateInstallerTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let version = environment["CODEX_UPDATE_ARCHIVE_VERSION"] ?? "0.1.0"
         let prepared = try AppUpdateInstaller.unpack(archive, directory: directory, version: version, installedVersion: "0.0.0")
-        let resources = prepared.app.appendingPathComponent("Contents/Resources/CodexQuotaMonitor_CodexQuotaMonitorKit.bundle")
+        let resources = prepared.app.appendingPathComponent("Contents/Resources/CodexQuotaMonitor_QuotaInfrastructure.bundle")
         XCTAssertTrue(FileManager.default.fileExists(atPath: resources.path))
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: prepared.app.appendingPathComponent("Contents/MacOS/CodexQuotaMonitor").path))
         let helper = try XCTUnwrap(AppUpdateInstaller.helperResourceURL(

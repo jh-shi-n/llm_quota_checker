@@ -1,3 +1,7 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 최초 등록의 원자적 반영과 등록 완료 이력·안내 상태의 구분 검증
 // 이용처: 최초 연결·계정 재등록·전체 삭제의 회귀 테스트
 // 사용방법: 최종 통합 검증 시 InstallationHistoryTests 실행
@@ -5,7 +9,6 @@
 import Foundation
 import SwiftUI
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실행 횟수 저장 없이 설정 묶음에 보존되는 최초 등록 이력 검증
 @MainActor
@@ -23,8 +26,8 @@ final class InstallationHistoryTests: XCTestCase {
             XCTAssertFalse(next.hasRegisteredAccounts)
             XCTAssertTrue(file.exists)
             let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file.fileURL)) as? [String: Any])
-            XCTAssertEqual(object["hasRegisteredAccount"] as? Bool, false)
-            XCTAssertNil(object["firstAccountRegisteredAt"])
+            XCTAssertEqual((object["installation"] as? [String: Any])?["hasRegisteredAccount"] as? Bool, false)
+            XCTAssertNil((object["installation"] as? [String: Any])?["firstConnectedAt"])
             XCTAssertNil(object["launchCount"])
             XCTAssertNil(object["firstLaunchedAt"])
             XCTAssertNil(object["lastLaunchedAt"])

@@ -1,9 +1,10 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
 // 목적: Ping 후 조회의 고정·이동·실패·중복·계정 격리 검증
 // 이용처: 수동·자동 공통 확인 서비스 회귀 테스트
 // 사용방법: swift test --filter ResetTimeConfirmationTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 대기·전송 없이 관측 추적기를 사용하는 후속 조회 검증
 @MainActor

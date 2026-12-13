@@ -1,12 +1,17 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderCodex
+@testable import QuotaUI
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 final class CodexQuotaServiceTests: XCTestCase {
     func testVerifiedIdentitySurvivesOnlyLimitFailureAndMissingBucketIsNotUnlimited() throws {
         let home = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: home) }
         try Data("{}".utf8).write(to: home.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
         func read(_ limits: CodexJSONValue?) -> AccountState {
             var responses = [
                 0: CodexMessage(id: 0, result: .object([:])),
@@ -25,7 +30,9 @@ final class CodexQuotaServiceTests: XCTestCase {
         XCTAssertEqual(timeout.planType, "enterprise")
         XCTAssertEqual(read(.object([:])).status, .error)
         XCTAssertEqual(read(.object(["rateLimits": .object(["primary": .object([:])])])).status, .error)
-        XCTAssertEqual(read(.object(["rateLimits": .object(["secondary": .null])])).quotaReport, .unlimited)
+        XCTAssertEqual(read(.object(["rateLimits": .object([:])])).status, .error)
+        XCTAssertEqual(read(.object(["rateLimits": .object(["secondary": .null])])).status, .error)
+        XCTAssertEqual(read(.object(["rateLimits": .object(["primary": .null, "secondary": .null])])).quotaReport, .unlimited)
     }
 
     /// 기존 응답·다른 제품과 Codex 버킷의 구간·플랜·차단 상태 혼합 방지
@@ -33,6 +40,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
         let transport = RecordingTransport(responses: [
             0: CodexMessage(id: 0, result: .object([:])),
             1: CodexMessage(id: 1, result: .object([:])),
@@ -56,6 +65,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
         let transport = RecordingTransport(responses: [
             0: CodexMessage(id: 0, result: .object([:])),
             1: CodexMessage(id: 1, result: .object([:])),
@@ -83,6 +94,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
         for includesWindow in [true, false] {
             let limits: CodexJSONValue = includesWindow
                 ? .object(["primary": .object(["usedPercent": .number(20)]), "spendControlReached": .bool(true)])
@@ -113,6 +126,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
         for response in [
             CodexMessage(id: 4, result: .object(["summary": .object(["lifetimeTokens": .number(123)]),
                 "dailyUsageBuckets": .array([.object(["startDate": .string("2026-10-23"), "tokens": .number(0)])])])),
@@ -140,6 +155,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
         let transport = RecordingTransport(responses: [
             0: CodexMessage(id: 0, result: .object([:])),
             1: CodexMessage(id: 1, result: .object(["account": .object(["email": .string("new@example.org")])]))
@@ -158,6 +175,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
         for outcome in [ResetCreditOutcome.reset, .nothingToReset, .noCredit, .alreadyRedeemed] {
             let transport = RecordingTransport(responses: [
                 0: CodexMessage(id: 0, result: .object([:])),
@@ -187,6 +206,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
         for response in [
             CodexMessage(id: 3, error: CodexProtocolError(code: -32601, message: "Method not found")),
             CodexMessage(id: 3, result: .object(["outcome": .string("unknown")])),
@@ -212,6 +233,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
         let transport = RecordingTransport(responses: [
             0: CodexMessage(id: 0, result: .object([:])),
             1: CodexMessage(id: 1, result: .object([:])),
@@ -286,6 +309,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
 
         let locator = FixedCodexLocator(url: directory.appendingPathComponent("codex"))
         let transport = RecordingTransport(responses: [
@@ -337,6 +362,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
 
         let locator = FixedCodexLocator(url: directory.appendingPathComponent("codex"))
         let transport = RecordingTransport(responses: [
@@ -365,6 +392,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
 
         let transport = RecordingTransport()
         let service = CodexQuotaService(
@@ -381,6 +410,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
 
         let transport = RecordingTransport()
         let service = CodexQuotaService(
@@ -397,6 +428,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
         let transport = BlockingCancellationTransport()
         let service = CodexQuotaService(locator: FixedCodexLocator(url: directory.appendingPathComponent("codex")),
                                         processFactory: { transport })
@@ -413,6 +446,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
 
         let transport = BlockingCancellationTransport()
         let service = CodexQuotaService(
@@ -435,6 +470,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
 
         let transport = BlockingCancellationTransport()
         let service = CodexQuotaService(
@@ -458,6 +495,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
 
         let transport = RecordingTransport(responsesByRequestIDs: [
             Set([0]): [:],
@@ -480,6 +519,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
 
         let transport = RecordingTransport(readError: .processExited(17))
         let service = CodexQuotaService(
@@ -495,6 +536,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
 
         let transport = RecordingTransport(launchError: .launchFailed("permission denied"))
         let service = CodexQuotaService(
@@ -513,6 +556,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
 
         let transport = RecordingTransport(responses: [
             0: CodexMessage(id: 0, result: .object([:])),
@@ -537,6 +582,8 @@ final class CodexQuotaServiceTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let checkFolder = try checkAccountFolder(directory)
+        defer { checkFolder() }
 
         let resetAt = 1_786_868_452.0
         let transport = RecordingTransport(responses: [
