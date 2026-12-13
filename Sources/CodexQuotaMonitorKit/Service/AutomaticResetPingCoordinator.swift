@@ -65,7 +65,7 @@ public final class AutomaticResetPingCoordinator {
                 operations[id] = nil
                 continue
             }
-            if !enabled || accounts[id].map({ !sameIdentity(operation.account, $0)
+            if !enabled || accounts[id].map({ !canContinue(operation.account, $0)
                 || [.notConfigured, .loginRequired, .codexNotFound].contains($0.status) }) ?? true {
                 operation.task.cancel()
                 operations[id] = nil
@@ -149,7 +149,7 @@ public final class AutomaticResetPingCoordinator {
             record(.automaticResetPingAttempt, id: account.id, reason: didSend ? "confirm_only" : "preflight", attempt: attempt + 1)
             let fresh = await refresh(account.id)
             guard isCurrent(account, operationID: operationID) else { return }
-            guard let fresh, sameIdentity(account, fresh) else {
+            guard let fresh, canContinue(account, fresh) else {
                 if fresh != nil { return }
                 failure = "quota_refresh_failed"
                 continue
@@ -235,7 +235,18 @@ public final class AutomaticResetPingCoordinator {
     /// 계정 교체·로그아웃·설정 해제·취소 이후 응답과 알림 제외
     private func isCurrent(_ account: AccountState, operationID: UUID) -> Bool {
         enabled && !Task.isCancelled && operations[account.id]?.id == operationID
-            && accounts[account.id].map { sameIdentity(account, $0) } == true
+            && accounts[account.id].map { canContinue(account, $0) } == true
+    }
+
+    /// A transient failure may retry identity verification, never authorize sending a Ping.
+    private func canContinue(_ expected: AccountState, _ current: AccountState) -> Bool {
+        guard expected.provider == current.provider else { return false }
+        if current.status == .timeout || current.status == .error || current.status == .loading {
+            return expected.id == current.id && expected.configurationGeneration == current.configurationGeneration
+                && (current.email == nil || current.email == expected.email)
+                && (current.planType == nil || current.planType == expected.planType)
+        }
+        return sameIdentity(expected, current)
     }
 
     /// 슬롯 세대·로그인 계정·구독 변경 시 이전 작업의 권한 분리

@@ -5,6 +5,7 @@
 @preconcurrency import AppKit
 import Combine
 import QuotaFeatures
+import ProviderCodex
 import Darwin
 import SwiftUI
 
@@ -112,6 +113,7 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
     let launchAtLoginService: LaunchAtLoginService
     let sessionActivityProvider: ProviderSessionActivityProvider
     /// The probe service owns process lifetime and the per-account running gate.
+    let probeRunner = UsageWindowProbeLiveProcessRunner(catalogCache: ModelCatalogCache())
     let usageWindowProbeService: UsageWindowProbeService
     let sessionActivityToastQueue: SessionActivityToastQueue
     let sessionActivityMonitor: SessionActivityMonitor
@@ -142,7 +144,7 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         let quotaMonitoring = QuotaMonitoringController(store: accountStore, preferences: preferences)
         let launchAtLoginService = LaunchAtLoginService()
         let sessionActivityProvider = ProviderSessionActivityProvider()
-        let usageWindowProbeService = UsageWindowProbeService()
+        let usageWindowProbeService = UsageWindowProbeService(processRunner: probeRunner)
         let sessionActivityToastQueue = SessionActivityToastQueue(
             durationSeconds: preferences.activityNotificationDurationSeconds
         )
@@ -282,11 +284,12 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        accountStore.onQuotaRefreshStarted = { [weak self, weak serviceStatus] in
-            serviceStatus?.refresh()
-            if self?.accountStore.configs.contains(where: { $0.isConfigured && $0.provider == .claude }) == true {
-                ClaudeServiceStatus.shared.refresh()
-            }
+        let statusStores: [AccountProvider: OpenAIServiceStatusStore] = [
+            .codex: serviceStatus, .claude: ClaudeServiceStatus.shared
+        ]
+        accountStore.onQuotaRefreshStarted = { [weak self] in
+            let providers = Set(self?.accountStore.configs.filter(\.isConfigured).map(\.provider) ?? [])
+            for provider in providers { statusStores[provider]?.refresh() }
         }
 
         accountStore.onEarlyQuotaReset = { [weak self] reset in
@@ -312,9 +315,9 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
             let result: Result<AccountTokenUsage, CodexQuotaServiceError>
             if config.provider.capabilities.tokenUsage == .localFolder {
                 result = await ClaudeTokenUsageProvider().fetch(for: config, expectedEmail: account.email)
-            } else {
+            } else if config.provider.capabilities.tokenUsage == .serverAccount {
                 result = await CodexQuotaService().fetchTokenUsage(for: config)
-            }
+            } else { return .failure(.notConfigured) }
             guard self.accountStore.configs.first(where: { $0.id == account.id }) == config,
                   self.accountStore.state(for: account.id)?.configurationGeneration == account.configurationGeneration,
                   self.accountStore.state(for: account.id)?.email == account.email else { return .failure(.cancelled) }
@@ -330,7 +333,7 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         }
         AccountTokenUsageStore.shared.localTodayLoader = { [weak self] account in
             guard let self,
-                  let config = self.accountStore.configs.first(where: { $0.id == account.id }), config.provider == .codex,
+                  let config = self.accountStore.configs.first(where: { $0.id == account.id }), config.provider.capabilities.tokenUsage == .serverAccount,
                   config.configuredHome != nil,
                   self.accountStore.state(for: account.id)?.configurationGeneration == account.configurationGeneration,
                   self.accountStore.state(for: account.id)?.email == account.email else { return nil }
@@ -507,11 +510,13 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
 
         // Ping 이전 조회 재사용을 막고 완료 이후 한도 조회 보장
         let generation = account.configurationGeneration
-        guard await accountStore.refresh(accountID: account.id, forceFresh: true),
-              !Task.isCancelled, accountStore.configs.contains(config),
-              let before = accountStore.state(for: account.id), before.status == .normal,
-              before.configurationGeneration == generation, before.email != nil, before.acceptsIdentity(of: account)
-        else { return AccountDashboardDefaults.unavailableProbe(accountID: account.id, category: .authenticationFailure) }
+        let outcome = await accountStore.refreshOutcome(accountID: account.id, forceFresh: true)
+        let refreshed = accountStore.state(for: account.id)
+        if let failure = AccountDashboardDefaults.probePreflightFailure(
+            expected: account, current: refreshed, outcome: outcome,
+            cancelled: Task.isCancelled || !accountStore.configs.contains(config)
+        ) { return failure }
+        guard let before = refreshed else { return AccountDashboardDefaults.unavailableProbe(accountID: account.id) }
         let result = await usageWindowProbeService.probe(config, selection: preferences.pingModel)
         let isCurrent = generation == accountStore.state(for: account.id)?.configurationGeneration
             && accountStore.configs.first(where: { $0.id == account.id }) == config

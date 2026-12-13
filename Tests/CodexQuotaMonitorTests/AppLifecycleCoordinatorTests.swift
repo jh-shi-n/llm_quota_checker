@@ -28,6 +28,9 @@ final class AppLifecycleCoordinatorTests: XCTestCase {
         coordinator.launch()
         probe.events.removeAll()
 
+        await coordinator.wake(startupInProgress: true)
+        XCTAssertEqual(probe.events, ["relayout"])
+        probe.events.removeAll()
         await coordinator.wake()
 
         XCTAssertEqual(probe.events, ["relayout", "refreshNow"])

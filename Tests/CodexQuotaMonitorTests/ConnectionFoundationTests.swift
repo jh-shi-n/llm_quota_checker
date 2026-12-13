@@ -60,6 +60,11 @@ final class ConnectionFoundationTests: XCTestCase {
             let link = root.appendingPathComponent("alias")
             try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
             XCTAssertFalse(store.updateAccountPaths([folder.path, link.path, "", ""]))
+            XCTAssertNotNil(store.accountPathError)
+            XCTAssertNil(store.persistenceError)
+            XCTAssertNil(store.registerAccount(path: link.path, provider: .codex))
+            XCTAssertNil(store.persistenceError)
+            XCTAssertNotNil(store.accountPathError)
             XCTAssertEqual(try Data(contentsOf: file.fileURL), saved)
             XCTAssertEqual(store.accountConfigs[0].provider, .claude)
             XCTAssertEqual(store.accountPaths, paths)
@@ -131,6 +136,30 @@ final class ConnectionFoundationTests: XCTestCase {
         }
     }
 
+    func testSettingsReadsBundledModelsOnceWithoutAccountOrPing() async throws {
+        try await fixture { root, _, _ in
+            let executable = root.appendingPathComponent("codex")
+            let log = root.appendingPathComponent("commands")
+            let script = """
+            #!/bin/sh
+            echo "$*" >> "\(log.path)"
+            if [ "$1" = "--version" ]; then echo 'codex-cli 1.2.3'; exit 0; fi
+            [ "$*" = "debug models --bundled" ] && [ ! -e "$CODEX_HOME/auth.json" ] || exit 1
+            echo '{"models":[{"slug":"gpt-6-luna"},{"slug":"gpt-6-luna"},{"slug":"bad id"}]}'
+            """
+            try Data(script.utf8).write(to: executable)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+            let runner = UsageWindowProbeLiveProcessRunner(catalogCache: ModelCatalogCache(directory: root))
+            let locator = CodexLocator(pathEnvironment: "", candidatePaths: [executable],
+                                       homeDirectory: root, loginShellPath: { nil })
+            for _ in 0..<2 {
+                let models = await runner.bundledModelSlugs(locator: locator)
+                XCTAssertEqual(models, ["gpt-6-luna"])
+            }
+            XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "--version\ndebug models --bundled\n")
+        }
+    }
+
     func testCatalogInvalidationAndLegacyDisplayRange() async throws {
         try await fixture { root, _, _ in
             let cache = ModelCatalogCache(directory: root)
@@ -160,6 +189,80 @@ final class ConnectionFoundationTests: XCTestCase {
         state.hasNoFixedLimit = true
         XCTAssertEqual(state.quotaReport, .unlimited)
         XCTAssertThrowsError(try ClaudeUsageQuery.decode(text: "invalid", now: now))
+    }
+
+    func testPreflightFailureDoesNotAuthorizeSendingOnTimeoutOrAccountChange() {
+        let account = AccountState(id: "C1", email: "a@example.com", status: .normal)
+        var current = account
+        func check(_ outcome: AccountStore.RefreshOutcome) -> UsageWindowProbePresentationResult? {
+            AccountDashboardDefaults.probePreflightFailure(expected: account, current: current,
+                                                          outcome: outcome, cancelled: false)
+        }
+        XCTAssertNil(check(.succeeded(applied: true)))
+        XCTAssertTrue(check(.superseded)?.result.isCancelled == true)
+        current.email = "b@example.com"
+        XCTAssertEqual(check(.succeeded(applied: true))?.result.failureCategory, .authenticationFailure)
+        current.email = nil
+        for (status, category) in [(AccountStatus.timeout, UsageWindowProbeFailureCategory.timeout),
+                                    (.error, .processFailure), (.loginRequired, .authenticationFailure),
+                                    (.codexNotFound, .executableUnavailable)] {
+            current.status = status
+            XCTAssertEqual(check(.failed)?.result.failureCategory, category)
+        }
+        current.configurationGeneration += 1
+        XCTAssertEqual(check(.failed)?.isCurrentAccount, false)
+    }
+
+    func testUnknownProviderDoesNotFallBackToCodexOrOverwriteSettings() async throws {
+        try await fixture { root, defaults, file in
+            let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            try Data().write(to: root.appendingPathComponent("auth.json"))
+            XCTAssertEqual(store.registerAccount(path: root.path), "C1")
+            let json = try String(contentsOf: file.fileURL, encoding: .utf8)
+            let changed = json.replacingOccurrences(of: #""codex""#, with: #""future-service""#)
+            XCTAssertNotEqual(changed, json)
+            try Data(changed.utf8).write(to: file.fileURL)
+            let next = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertTrue(next.settingsLoadFailed)
+            next.updateRefreshInterval(minutes: 8)
+            XCTAssertEqual(try String(contentsOf: file.fileURL, encoding: .utf8), changed)
+        }
+    }
+
+    func testSettingsRoundTripCarriesRegistrationAndRemoval() async throws {
+        try await fixture { root, defaults, file in
+            let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            store.updateRefreshInterval(minutes: 13)
+            var payload = try XCTUnwrap(file.read()?.settings)
+            payload.accountPaths[0] = root.appendingPathComponent(".codex").path
+            try file.saveSettings(payload)
+            let first = try XCTUnwrap(file.read()?.installation)
+            XCTAssertTrue(first.hasRegisteredAccount)
+            payload.accountPaths[0] = ""
+            try file.saveSettings(payload)
+            XCTAssertEqual(try file.read()?.accountPathsWereRemoved, true)
+            payload.accountPaths[0] = root.path
+            try file.saveSettings(payload)
+            XCTAssertEqual(try file.read()?.accountPathsWereRemoved, false)
+            XCTAssertEqual(try file.read()?.installation, first)
+        }
+    }
+
+    func testFolderHintsAndQuotaMessages() async throws {
+        try await fixture { home, defaults, file in
+            let link = home.appendingPathComponent(".claude-alias")
+            let folder = home.appendingPathComponent("empty")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+            let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertEqual(store.registerAccount(path: link.path), "C1")
+            XCTAssertEqual(store.accountConfigs[0].provider, .claude)
+            XCTAssertTrue(ProviderRegistry.suggestions(home: home, environment: ["CODEX_HOME": "~/work"],
+                excluding: ["~/.codex", "~/.claude"]).contains(home.appendingPathComponent("work").path))
+        }
+        XCTAssertEqual(AccountQuotaSection.modelTitle("Fable"), "Fable · 주간")
+        XCTAssertEqual(AccountQuotaSection.modelTitle("model:Fable"), "Fable · 주간")
+        XCTAssertEqual(AccountQuotaSection.unavailableText(for: .init(id: "C1", status: .loginRequired)), "로그인이 필요합니다.")
     }
 
     func testPingSelectionAndExplicitHomeScope() {

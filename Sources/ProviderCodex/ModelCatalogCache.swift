@@ -1,9 +1,8 @@
 import CryptoKit
 import Foundation
 
-/// Only bundled model metadata is cached. The version is supplied by startup CLI diagnostics.
+/// Only bundled model metadata is cached.
 public final class ModelCatalogCache: @unchecked Sendable {
-    public static let shared = ModelCatalogCache()
     private let root: URL
     private let lock = NSLock()
     private var keys = [String: URL]()
@@ -34,6 +33,8 @@ public final class ModelCatalogCache: @unchecked Sendable {
         defer { lock.unlock() }
         return keys[key]
     }
+
+    public func hasVersion(for executable: URL) -> Bool { location(executable) != nil }
 
     public func models(for executable: URL) -> [String: Any]? {
         guard let url = location(executable),

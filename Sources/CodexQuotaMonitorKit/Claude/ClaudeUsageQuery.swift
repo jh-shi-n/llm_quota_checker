@@ -7,42 +7,78 @@ import Foundation
 /// 같은 폴더의 동시 조회를 합치는 공식 CLI 조회 경계
 public actor ClaudeUsageQuery {
     public static let shared = ClaudeUsageQuery()
-    private var requests: [String: Task<ClaudeQuotaSnapshot, Error>] = [:]
-
-    public func cancelAll() {
-        for request in requests.values { request.cancel() }
+    struct VerifiedUsage: Sendable {
+        let snapshot: ClaudeQuotaSnapshot
+        let authentication: ClaudeAuthentication
     }
 
-    /// 폴더별 요청 공유와 지연 결과 정리
+    private struct Request {
+        let id = UUID()
+        let task: Task<VerifiedUsage, Error>
+        let waiters: SharedTaskWaiters
+
+        init(task: Task<VerifiedUsage, Error>) {
+            self.task = task
+            waiters = SharedTaskWaiters { task.cancel() }
+        }
+    }
+
+    private var requests: [String: Request] = [:]
+
+    public func cancelAll() async {
+        let pending = Array(requests.values)
+        for request in pending { request.task.cancel() }
+        for request in pending { _ = await request.task.result }
+    }
+
     @discardableResult public func refresh(home: URL, cli: ClaudeCLI) async throws -> ClaudeQuotaSnapshot {
+        try await verifiedUsage(home: home, cli: cli).snapshot
+    }
+
+    func verifiedUsage(home: URL, cli: ClaudeCLI) async throws -> VerifiedUsage {
         try Task.checkCancellation()
         let key = home.resolvingSymlinksInPath().path
-        if let request = requests[key] { return try await request.value }
-        let logger = DiagnosticLogContext.logger
-        let operationID = DiagnosticLogContext.operationID
-        let request = Task.detached {
-            try DiagnosticLogContext.$logger.withValue(logger) {
-                try DiagnosticLogContext.$operationID.withValue(operationID) {
-                    do {
-                        let snapshot = try Self.run(home: home, cli: cli)
-                        DiagnosticLogContext.record(.claudeUsageQueryFinished, fields: [.status: .identifier("normal")])
-                        return snapshot
-                    } catch {
-                        let reason = (error as? ClaudeQuotaError).map { String(describing: $0) } ?? "unexpected"
-                        DiagnosticLogContext.record(.claudeUsageQueryFinished, level: .error,
-                            fields: [.status: .identifier("error"), .reason: .identifier(reason)])
-                        throw error
+        let waiter = UUID()
+        let request: Request
+        if let current = requests[key], !current.task.isCancelled, current.waiters.tryAdd(waiter) {
+            request = current
+        } else {
+            let logger = DiagnosticLogContext.logger
+            let operationID = DiagnosticLogContext.operationID
+            request = Request(task: Task.detached {
+                try DiagnosticLogContext.$logger.withValue(logger) {
+                    try DiagnosticLogContext.$operationID.withValue(operationID) {
+                        do {
+                            let result = try Self.run(home: home, cli: cli)
+                            DiagnosticLogContext.record(.claudeUsageQueryFinished, fields: [.status: .identifier("normal")])
+                            return result
+                        } catch {
+                            let reason = (error as? ClaudeQuotaError).map { String(describing: $0) } ?? "unexpected"
+                            DiagnosticLogContext.record(.claudeUsageQueryFinished, level: .error,
+                                fields: [.status: .identifier("error"), .reason: .identifier(reason)])
+                            throw error
+                        }
                     }
                 }
-            }
+            })
+            _ = request.waiters.tryAdd(waiter)
+            requests[key] = request
         }
-        requests[key] = request
-        defer { requests[key] = nil }
-        return try await request.value
+        defer {
+            request.waiters.remove(waiter)
+            if requests[key]?.id == request.id { requests[key] = nil }
+        }
+        return try await withTaskCancellationHandler {
+            let result = await request.task.result
+            try Task.checkCancellation()
+            return try result.get()
+        } onCancel: {
+            request.waiters.remove(waiter)
+        }
     }
 
     /// 0턴·비용 0과 계정 일치 확인 후 앱 저장소에 전달할 스냅샷 반환
-    static func run(home: URL, cli: ClaudeCLI, timeout: TimeInterval = 18) throws -> ClaudeQuotaSnapshot {
+    static func run(home: URL, cli: ClaudeCLI, timeout: TimeInterval = 18) throws -> VerifiedUsage {
         let authentication = try cli.authentication(home: home)
         guard authentication.supportsQuota else { throw ClaudeQuotaError.unsupportedAccount }
         let data = try cli.run(arguments: ["--print", "/usage", "--output-format", "json", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--setting-sources", "user"], home: home, limit: timeout)
@@ -53,11 +89,14 @@ public actor ClaudeUsageQuery {
               let text = envelope["result"] as? String else { throw ClaudeQuotaError.liveQueryFailed }
         let now = Date()
         let rates = try decode(text: text, now: now)
-        guard try cli.authentication(home: home).identity == authentication.identity else { throw ClaudeQuotaError.loginRequired }
-        if rates.isEmpty { return ClaudeQuotaSnapshot(identity: authentication.identity, windows: [:]) }
+        let verified = try cli.authentication(home: home)
+        guard verified.identity == authentication.identity, verified.supportsQuota else { throw ClaudeQuotaError.loginRequired }
+        if rates.isEmpty {
+            return VerifiedUsage(snapshot: ClaudeQuotaSnapshot(identity: verified.identity, windows: [:]), authentication: verified)
+        }
         let payload = try JSONSerialization.data(withJSONObject: ["rate_limits": rates])
         guard let snapshot = try ClaudeQuotaSnapshot.merging(input: payload, identity: authentication.identity, previous: nil, now: now) else { throw ClaudeQuotaError.invalidData }
-        return snapshot
+        return VerifiedUsage(snapshot: snapshot, authentication: verified)
     }
 
     /// 공식 명령의 알려진 표시 형식만 파싱하고 제한·오래된 값·형식 변경 거절

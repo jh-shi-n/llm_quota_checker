@@ -3,6 +3,8 @@ import Darwin
 import Dispatch
 import Foundation
 import ProviderCodex
+import QuotaCore
+import QuotaInfrastructure
 
 /// A parser summary that contains only structured, non-sensitive facts about
 /// the bounded JSONL stream.
@@ -507,15 +509,18 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
     public static let defaultGracefulTerminationTimeout: TimeInterval = 0.25
     public static let defaultForcedTerminationTimeout: TimeInterval = 0.25
 
+    private let catalogCache: ModelCatalogCache?
     private let inheritedEnvironment: [String: String]
     private let gracefulTerminationTimeout: TimeInterval
     private let forcedTerminationTimeout: TimeInterval
 
     public init(
+        catalogCache: ModelCatalogCache? = nil,
         inheritedEnvironment: [String: String] = ProcessInfo.processInfo.environment,
         gracefulTerminationTimeout: TimeInterval = UsageWindowProbeLiveProcessRunner.defaultGracefulTerminationTimeout,
         forcedTerminationTimeout: TimeInterval = UsageWindowProbeLiveProcessRunner.defaultForcedTerminationTimeout
     ) {
+        self.catalogCache = catalogCache
         self.inheritedEnvironment = inheritedEnvironment
         self.gracefulTerminationTimeout = max(0, gracefulTerminationTimeout)
         self.forcedTerminationTimeout = max(0, forcedTerminationTimeout)
@@ -569,8 +574,9 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
                                                  .durationMS: DiagnosticLogContext.elapsedMS(since: started)])
         }
         guard !cancellation.isCancelled else { throw UsageWindowProbeProcessError.cancelled }
-        var catalog = try ModelCatalogCache.shared.models(for: command.executableURL)
-            ?? fetchCatalog(command: command, isolation: isolation, cancellation: cancellation, timeout: timeout)
+        var catalog = try catalog(executable: command.executableURL, workspace: isolation.workingDirectoryURL,
+                                  home: isolation.codexHomeURL, environment: command.environmentOverrides,
+                                  cancellation: cancellation, timeout: timeout)
         guard let models = catalog["models"] as? [[String: Any]] else { throw UsageWindowProbeProcessError.configurationFailure }
         let slugs = models.compactMap { $0["slug"] as? String }
         guard let slug = PingModelResolver.resolve(.init(identifier: command.modelIdentifier), catalog: slugs),
@@ -589,25 +595,50 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
         return (url, slug)
     }
 
-    private func fetchCatalog(command: UsageWindowProbeCommand,
-                              isolation: UsageWindowProbeExecutionIsolation,
-                              cancellation: ProcessCancellation,
-                              timeout: TimeInterval) throws -> [String: Any] {
+    /// Read only bundled metadata in an empty home. No account files or Ping command are needed.
+    public func bundledModelSlugs(locator: any CodexLocating = CodexLocator()) async -> [String] {
+        let cancellation = ProcessCancellation(wakeSignal: DispatchSemaphore(value: 0))
+        let read = Task.detached(priority: .utility) { () -> [String] in
+            guard !cancellation.isCancelled, let executable = locator.locate(),
+                  let workspace = try? AppPaths.temporaryWorkspace() else { return [] }
+            defer { try? FileManager.default.removeItem(at: workspace) }
+            guard let catalog = try? self.catalog(executable: executable, workspace: workspace, home: workspace,
+                                                  environment: [:], cancellation: cancellation, timeout: 5),
+                  let models = catalog["models"] as? [[String: Any]] else { return [] }
+            var seen = Set<String>()
+            return models.compactMap { $0["slug"] as? String }.filter {
+                PingModelSelection.isValid($0) && seen.insert($0).inserted
+            }
+        }
+        return await withTaskCancellationHandler { await read.value } onCancel: { cancellation.cancel() }
+    }
+
+    private func catalog(executable: URL, workspace: URL, home: URL, environment overrides: [String: String],
+                         cancellation: ProcessCancellation, timeout: TimeInterval) throws -> [String: Any] {
+        let started = ProcessInfo.processInfo.systemUptime
+        if let catalogCache, !catalogCache.hasVersion(for: executable),
+           let version = DiagnosticLogContext.recordCLIVersion(provider: .codex, executable: executable,
+                                                               logger: DiagnosticLogContext.logger ?? .shared) {
+            catalogCache.register(executable, version: version)
+        }
+        if let cached = catalogCache?.models(for: executable) { return cached }
+        let remaining = timeout - (ProcessInfo.processInfo.systemUptime - started)
+        guard remaining > 0 else { throw UsageWindowProbeProcessError.timeout }
         let process = Process()
         let output = Pipe()
         let errors = Pipe()
         let collector = BoundedDataCollector(limit: 4 * 1_024 * 1_024)
         let errorCollector = BoundedDataCollector(limit: 16 * 1_024)
         let ended = DispatchSemaphore(value: 0)
-        process.executableURL = command.executableURL
+        process.executableURL = executable
         process.arguments = ["debug", "models", "--bundled"]
         var environment = inheritedEnvironment
-        for (key, value) in command.environmentOverrides { environment[key] = value }
-        environment["PATH"] = CodexProcess.childPath(inheritedPath: environment["PATH"], executable: command.executableURL)
-        environment["CODEX_HOME"] = isolation.codexHomeURL.path
-        environment["PWD"] = isolation.workingDirectoryURL.path
+        for (key, value) in overrides { environment[key] = value }
+        environment["PATH"] = CodexProcess.childPath(inheritedPath: environment["PATH"], executable: executable)
+        environment["CODEX_HOME"] = home.path
+        environment["PWD"] = workspace.path
         process.environment = environment
-        process.currentDirectoryURL = isolation.workingDirectoryURL
+        process.currentDirectoryURL = workspace
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = errors
@@ -627,7 +658,7 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
         defer { terminate(process, group: catalogGroup) }
         try? output.fileHandleForWriting.close()
         try? errors.fileHandleForWriting.close()
-        let deadline = ProcessInfo.processInfo.systemUptime + min(10, timeout)
+        let deadline = ProcessInfo.processInfo.systemUptime + min(10, remaining)
         while ended.wait(timeout: .now() + 0.05) == .timedOut {
             if cancellation.isCancelled || ProcessInfo.processInfo.systemUptime >= deadline || collector.exceededLimit {
                 terminate(process, group: catalogGroup)
@@ -645,7 +676,7 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
               let catalog = try? JSONSerialization.jsonObject(with: collector.value) as? [String: Any],
               catalog["models"] is [[String: Any]]
         else { throw UsageWindowProbeProcessError.configurationFailure }
-        ModelCatalogCache.shared.save(collector.value, executable: command.executableURL)
+        catalogCache?.save(collector.value, executable: executable)
         return catalog
     }
 

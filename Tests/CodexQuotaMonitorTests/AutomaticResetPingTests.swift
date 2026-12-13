@@ -327,6 +327,22 @@ final class AutomaticResetPingTests: XCTestCase {
     }
 
     /// 전송 중 계정 세대가 바뀌면 이전 계정 응답·알림 폐기 검증
+    func testUnverifiedTimeoutOnlyRetriesAfterCheckingIdentityAgain() async {
+        let h = AutomaticPingHarness()
+        h.failures = 1
+        h.onProbe = {
+            guard h.probes == 1 else { return }
+            h.coordinator.reconcile(states: [AccountState(id: "C1", status: .timeout)], enabled: true)
+        }
+        h.onSleep = { h.coordinator.reconcile(states: [h.after], enabled: true) }
+        h.trigger()
+        await h.coordinator.waitForPendingOperations()
+        XCTAssertEqual(h.delays, [5])
+        XCTAssertEqual(h.refreshes, 2)
+        XCTAssertEqual(h.probes, 2)
+        XCTAssertTrue(h.alerts.isEmpty)
+    }
+
     func testAccountChangeDiscardsLateResult() async {
         let h = AutomaticPingHarness()
         h.failures = 4

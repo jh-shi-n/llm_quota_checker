@@ -350,15 +350,16 @@ public enum CodexProtocol {
         ])
     )
 
-    public static let postInitializeRequests: [CodexRequest] = [
+    static let rateLimitsRequest = CodexRequest(id: 2, method: "account/rateLimits/read", params: .null)
+    static let accountRequests: [CodexRequest] = [
         CodexRequest(method: "initialized", params: .object([:])),
         CodexRequest(
             id: 1,
             method: "account/read",
             params: .object(["refreshToken": .bool(false)])
         ),
-        CodexRequest(id: 2, method: "account/rateLimits/read", params: .null),
     ]
+    public static let postInitializeRequests = accountRequests + [rateLimitsRequest]
 }
 
 fileprivate enum CodexProtocolParsingError: Error {

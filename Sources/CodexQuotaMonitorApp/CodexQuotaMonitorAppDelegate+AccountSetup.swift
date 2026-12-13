@@ -34,7 +34,7 @@ extension CodexQuotaMonitorAppDelegate: NSWindowDelegate {
     /// 확인된 한 계정 경로 저장과 해당 슬롯 표시 활성화
     private func registerConnectedAccount(path: String) {
         guard preferences.registerAccount(path: path, provider: accountSetupModel?.verifiedProvider) != nil else {
-            accountSetupModel?.reportRegistrationFailure(preferences.persistenceError ?? "설정을 반영하지 못했습니다. 다시 시도해 주세요.")
+            accountSetupModel?.reportRegistrationFailure(preferences.accountPathError ?? preferences.persistenceError ?? "설정을 반영하지 못했습니다. 다시 시도해 주세요.")
             return
         }
         applySavedAccountPaths()

@@ -2,6 +2,7 @@ import Foundation
 
 public enum CodexQuotaServiceError: Error, Equatable, Sendable {
     case notConfigured
+    case accountChanged
     case loginRequired
     case codexNotFound
     case timeout
@@ -22,6 +23,8 @@ extension CodexQuotaServiceError: LocalizedError {
         switch self {
         case .notConfigured:
             return "Codex - Account Not Configured"
+        case .accountChanged:
+            return "로그인 계정이 변경되었습니다. 새로고침 후 다시 시도해 주세요."
         case .loginRequired:
             return "Codex - Login Required"
         case .codexNotFound:
@@ -171,7 +174,7 @@ public struct CodexQuotaService: Sendable {
             try validateResponse(identity, requestName: "account/read")
             guard let expectedEmail, !expectedEmail.isEmpty,
                   identity.result?.objectValue?["account"]?.objectValue?["email"]?.stringValue?.lowercased() == expectedEmail.lowercased()
-            else { throw CodexQuotaServiceError.protocolError("로그인 계정이 변경되었습니다. 새로고침 후 다시 시도해 주세요.") }
+            else { throw CodexQuotaServiceError.accountChanged }
             try process.send(CodexRequest(id: 3, method: "account/rateLimitResetCredit/consume", params: .object([
                 "creditId": .string(creditID), "idempotencyKey": .string(idempotencyKey),
             ])))
@@ -206,14 +209,24 @@ public struct CodexQuotaService: Sendable {
 
     /// 호출자 취소를 detached 조회와 transport에 전달
     public func fetch(for config: AccountConfig) async -> Result<CodexQuota, CodexQuotaServiceError> {
-        if Task.isCancelled { return .failure(.cancelled) }
+        await report(for: config).result
+    }
+
+    private struct Report: Sendable {
+        var result: Result<CodexQuota, CodexQuotaServiceError>
+        var email: String?
+        var plan: String?
+    }
+
+    private func report(for config: AccountConfig) async -> Report {
+        if Task.isCancelled { return Report(result: .failure(.cancelled)) }
         let cancellation = CodexQuotaFetchCancellation()
         let execution = Task.detached(priority: nil) {
-            self.fetchSync(for: config, cancellation: cancellation)
+            self.reportSync(for: config, cancellation: cancellation)
         }
         return await withTaskCancellationHandler {
             let result = await execution.value
-            return Task.isCancelled ? .failure(.cancelled) : result
+            return Task.isCancelled ? Report(result: .failure(.cancelled)) : result
         } onCancel: {
             execution.cancel()
             cancellation.cancel()
@@ -222,13 +235,20 @@ public struct CodexQuotaService: Sendable {
 
     /// Synchronous core used by the async wrapper and deterministic transport tests.
     public func fetchSync(for config: AccountConfig) -> Result<CodexQuota, CodexQuotaServiceError> {
-        fetchSync(for: config, cancellation: nil)
+        reportSync(for: config, cancellation: nil).result
+    }
+
+    private func reportSync(for config: AccountConfig, cancellation: CodexQuotaFetchCancellation?) -> Report {
+        var identity: (email: String, plan: String?)?
+        let result = fetchSync(for: config, cancellation: cancellation, identity: &identity)
+        return Report(result: result, email: identity?.email, plan: identity?.plan)
     }
 
     /// 취소 token을 확인하며 동기 프로토콜 조회 수행
     private func fetchSync(
         for config: AccountConfig,
-        cancellation: CodexQuotaFetchCancellation?
+        cancellation: CodexQuotaFetchCancellation?,
+        identity: inout (email: String, plan: String?)?
     ) -> Result<CodexQuota, CodexQuotaServiceError> {
         guard cancellation?.isCancelled != true else { return .failure(.cancelled) }
         guard config.isConfigured else {
@@ -259,18 +279,21 @@ public struct CodexQuotaService: Sendable {
             }
             try validateResponse(initializeResponse, requestName: "initialize")
 
-            for request in CodexProtocol.postInitializeRequests {
-                try process.send(request)
-            }
-
-            let responses = try process.readResponses(for: [1, 2], until: deadline)
-            guard let accountResponse = responses[1] else {
-                throw CodexQuotaServiceError.timeout
-            }
-            guard let rateLimitsResponse = responses[2] else {
+            // Read identity before requesting limits so a timeout cannot discard a verified account.
+            for request in CodexProtocol.accountRequests { try process.send(request) }
+            guard let accountResponse = try process.readResponses(for: [1], until: deadline)[1] else {
                 throw CodexQuotaServiceError.timeout
             }
             try validateResponse(accountResponse, requestName: "account/read")
+            if let account = accountResponse.result?.objectValue?["account"]?.objectValue,
+               let email = account["email"]?.stringValue, !email.isEmpty {
+                identity = (email, account["planType"]?.stringValue)
+            }
+            if cancellation?.isCancelled == true { throw CodexProcessError.cancelled }
+            try process.send(CodexProtocol.rateLimitsRequest)
+            guard let rateLimitsResponse = try process.readResponses(for: [2], until: deadline)[2] else {
+                throw CodexQuotaServiceError.timeout
+            }
             try validateResponse(rateLimitsResponse, requestName: "account/rateLimits/read")
 
             if cancellation?.isCancelled == true { throw CodexProcessError.cancelled }
@@ -338,21 +361,21 @@ public struct CodexQuotaService: Sendable {
 
     /// 계정 상태 조회와 호출자 취소 전파
     public func state(for config: AccountConfig) async -> AccountState {
-        let result = await fetch(for: config)
+        let result = await report(for: config)
         guard !Task.isCancelled else { return AccountState.loading(id: config.id) }
         return state(from: result, for: config)
     }
 
     public func stateSync(for config: AccountConfig) -> AccountState {
-        state(from: fetchSync(for: config), for: config)
+        state(from: reportSync(for: config, cancellation: nil), for: config)
     }
 
     /// 취소된 조회는 이전 실패 상태를 새 결과처럼 보이지 않도록 loading으로 반환
     private func state(
-        from result: Result<CodexQuota, CodexQuotaServiceError>,
+        from report: Report,
         for config: AccountConfig
     ) -> AccountState {
-        switch result {
+        switch report.result {
         case let .success(quota):
             let primaryIsOverall = quota.primaryWindowIsOverall
             var state = AccountState(
@@ -390,7 +413,7 @@ public struct CodexQuotaService: Sendable {
                 // Handled above so the presentation state does not carry an
                 // error message for a deliberate empty settings slot.
                 status = .notConfigured
-            case .loginRequired:
+            case .loginRequired, .accountChanged:
                 status = .loginRequired
             case .codexNotFound:
                 status = .codexNotFound
@@ -401,6 +424,7 @@ public struct CodexQuotaService: Sendable {
             }
             return AccountState(
                 id: config.id,
+                email: report.email, planType: report.plan,
                 status: status,
                 errorMessage: error.localizedDescription
             )
@@ -439,7 +463,8 @@ public struct CodexQuotaService: Sendable {
         guard let result = rateLimitsResponse.result?.objectValue else {
             throw CodexQuotaServiceError.malformedResponse("Missing rate limit result")
         }
-        let limits = selectedCodexLimits(in: result)
+        let bucket = selectedCodexLimits(in: result)
+        let limits = bucket ?? [:]
         planType = limits["planType"]?.stringValue ?? planType
         let access = CodexUsageAccess.parse(result: result, limits: limits)
         let candidates = [
@@ -456,9 +481,10 @@ public struct CodexQuotaService: Sendable {
         let secondary = selectLimit(candidates, window: .overall)
         guard let selected = primary ?? secondary,
               let selectedUsedPercent = finiteUsedPercent(in: selected.values) else {
-            // Only explicit empty windows on flexible plans represent a valid no-limit response.
+            // An omitted optional window is distinct from a missing or malformed limits object.
             let flexible = ["enterprise", "ent26", "edu", "enterprise_cbp_usage_based", "self_serve_business_usage_based"]
-            let empty = limits["primary"] == .null && limits["secondary"] == .null
+            let empty = bucket != nil && (limits["primary"] ?? .null) == .null
+                && (limits["secondary"] ?? .null) == .null
             if access.isBlocked || (empty && flexible.contains(planType?.lowercased() ?? "")) {
                 var blocked = CodexQuota(email: email, planType: planType, primaryUsedPercent: 0,
                     resetCredits: RateLimitResetCredits.parse(result["rateLimitResetCredits"]))
@@ -533,12 +559,12 @@ public struct CodexQuotaService: Sendable {
     }
 
     /// 기존 단일 응답과 Codex 버킷의 구간·차단 상태 혼합 방지
-    private func selectedCodexLimits(in result: [String: CodexJSONValue]) -> [String: CodexJSONValue] {
+    private func selectedCodexLimits(in result: [String: CodexJSONValue]) -> [String: CodexJSONValue]? {
         if let bucket = result["rateLimitsByLimitId"]?.objectValue?["codex"]?.objectValue {
             return bucket
         }
         guard let historical = result["rateLimits"]?.objectValue,
-              historical["limitId"]?.stringValue.map({ $0 == "codex" }) ?? true else { return [:] }
+              historical["limitId"]?.stringValue.map({ $0 == "codex" }) ?? true else { return nil }
         return historical
     }
 

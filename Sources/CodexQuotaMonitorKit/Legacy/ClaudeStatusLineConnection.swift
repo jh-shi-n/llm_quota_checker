@@ -40,6 +40,20 @@ public enum ClaudeStatusLineConnection {
     /// 셸 인자 내부의 공백·따옴표·명령 치환을 리터럴로 보존
     static func shellQuote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'" }
 
+    static func canRestore(home: URL) -> Bool {
+        let url = ClaudeQuotaSnapshot.directory(home: home).appendingPathComponent("connection.json")
+        guard isInstalled(home: home),
+              let data = try? Data(contentsOf: url),
+              let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
+              let settingsData = try? Data(contentsOf: home.appendingPathComponent("settings.json")),
+              let settings = try? JSONSerialization.jsonObject(with: settingsData) as? [String: Any],
+              let status = settings["statusLine"] as? [String: Any],
+              (try? JSONSerialization.data(withJSONObject: status, options: [.sortedKeys])) == manifest.installed
+        else { return false }
+        if let original = manifest.original { return (try? JSONSerialization.jsonObject(with: original)) != nil }
+        return true
+    }
+
     /// 설치 후 사용자가 수정한 값은 덮어쓰지 않는 원본 상태 표시줄 복원
     public static func remove(home: URL) throws {
         let settingsURL = home.appendingPathComponent("settings.json")
@@ -58,6 +72,8 @@ public enum ClaudeStatusLineConnection {
             try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys]).write(to: settingsURL, options: [.atomic])
         }
         try FileManager.default.removeItem(at: manifestURL)
-        try FileManager.default.removeItem(at: script(home: home))
+        if FileManager.default.fileExists(atPath: script(home: home).path) {
+            try FileManager.default.removeItem(at: script(home: home))
+        }
     }
 }

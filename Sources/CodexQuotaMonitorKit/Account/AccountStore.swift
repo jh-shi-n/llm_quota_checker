@@ -582,29 +582,19 @@ public final class AccountStore: ObservableObject {
                 }
             }
             if Self.shouldPreservePreviousSnapshot(for: state.status), state.codexUsageAccess?.isBlocked != true {
-                if state.provider == .claude {
-                    state = Self.mergedClaudeFailure(state, previous: previous)
-                } else {
-                    state = Self.mergedNonNormalState(state, previous: previous)
-                }
+                state = Self.mergedNonNormalState(state, previous: previous)
             }
             return AccountFetchResult(config: config, state: state)
         } catch {
             return AccountFetchResult(
                 config: config,
-                state: Self.errorState(
-                    for: config,
-                    previous: previous,
-                    message: String(describing: error)
-                )
+                state: AccountState(id: config.id, status: .error, errorMessage: String(describing: error),
+                                    provider: config.provider)
             )
         }
     }
 
-    /// Timeout and generic app-server/process failures can recover on a later
-    /// refresh, so retain the last successful quota for their presentation.
-    /// Login-required and missing-executable states are intentionally kept
-    /// distinct and must not display stale quota values.
+    /// Only failures with a verified identity can reuse unexpired windows.
     nonisolated private static func shouldPreservePreviousSnapshot(for status: AccountStatus) -> Bool {
         switch status {
         case .timeout, .error:
@@ -615,43 +605,28 @@ public final class AccountStore: ObservableObject {
     }
 
     /// 동일 로그인 계정의 조회 실패 시 유효 캐시 보완 및 만료 구간의 재등장 차단
-    nonisolated private static func mergedClaudeFailure(_ returned: AccountState, previous: AccountState?) -> AccountState {
-        guard let previous, previous.email == returned.email else { return returned }
-        var state = returned
-        state.email = returned.email ?? previous.email
-        state.planType = returned.planType ?? previous.planType
-        let now = Date()
-        if state.primaryUsedPercent == nil, previous.primaryResetAt.map({ $0 > now }) == true {
-            state.primaryUsedPercent = previous.primaryUsedPercent
-            state.primaryResetAt = previous.primaryResetAt
-        }
-        if state.secondaryUsedPercent == nil, previous.secondaryResetAt.map({ $0 > now }) == true {
-            state.secondaryUsedPercent = previous.secondaryUsedPercent
-            state.secondaryResetAt = previous.secondaryResetAt
-        }
-        state.lastUpdated = returned.lastUpdated ?? previous.lastUpdated
-        return state
-    }
-
     nonisolated private static func mergedNonNormalState(
         _ returned: AccountState,
         previous: AccountState?
     ) -> AccountState {
-        guard let previous, previous.email == returned.email,
+        guard let previous, let email = returned.email, !email.isEmpty, previous.email == email,
+              previous.provider == returned.provider,
               returned.planType == nil || returned.planType == previous.planType else { return returned }
         var state = returned
         let now = Date()
-        if state.primaryUsedPercent == nil, previous.primaryResetAt.map({ $0 > now }) != false {
+        if state.primaryUsedPercent == nil, previous.primaryResetAt.map({ $0 > now }) == true {
             state.primaryUsedPercent = previous.primaryUsedPercent
             state.primaryResetAt = previous.primaryResetAt
             state.primaryWindowMinutes = previous.primaryWindowMinutes
         }
-        if state.secondaryUsedPercent == nil, previous.secondaryResetAt.map({ $0 > now }) != false {
+        if state.secondaryUsedPercent == nil, previous.secondaryResetAt.map({ $0 > now }) == true {
             state.secondaryUsedPercent = previous.secondaryUsedPercent
             state.secondaryResetAt = previous.secondaryResetAt
             state.secondaryWindowMinutes = previous.secondaryWindowMinutes
         }
-        state.email = state.email ?? previous.email
+        if state.additionalWindows.isEmpty {
+            state.additionalWindows = previous.additionalWindows.filter { $0.resetAt.map { $0 > now } == true }
+        }
         state.planType = state.planType ?? previous.planType
         state.lastUpdated = state.lastUpdated ?? previous.lastUpdated
         return state
@@ -688,9 +663,7 @@ public final class AccountStore: ObservableObject {
                    previous.configurationGeneration == state.configurationGeneration,
                    previous.email == state.email, previous.planType == state.planType {
                     guard updated > previousUpdated || clockChanged else {
-                        var preserved = states[index]
-                        preserved.status = .normal
-                        states[index] = preserved
+                        states[index] = previous
                         refreshRecoveryStates[state.id] = nil
                         logQuotaResult(.quotaResultDiscarded, result: result, reason: "stale_snapshot")
                         return
@@ -742,18 +715,28 @@ public final class AccountStore: ObservableObject {
                 resetHistories[state.id] = nil
             }
         } else {
-            if Self.shouldPreservePreviousSnapshot(for: state.status), state.email == states[index].email {
+            if Self.shouldPreservePreviousSnapshot(for: state.status), state.email != nil,
+               state.acceptsIdentity(of: states[index]), state.codexUsageAccess?.isBlocked != true {
                 if var retained = resetHistories[state.id] {
                     retained.primary.restart()
                     retained.secondary.restart()
                     resetHistories[state.id] = retained
                 }
-                state.primaryResetObservation = states[index].primaryResetObservation
-                state.secondaryResetObservation = states[index].secondaryResetObservation
-                state.primaryResetSegmentID = states[index].primaryResetSegmentID
-                state.secondaryResetSegmentID = states[index].secondaryResetSegmentID
-                state.primaryResetEvidence = states[index].primaryResetEvidence
-                state.secondaryResetEvidence = states[index].secondaryResetEvidence
+                if let reset = state.primaryResetAt, reset == states[index].primaryResetAt, reset > observationNow() {
+                    state.primaryResetObservation = states[index].primaryResetObservation
+                    state.primaryResetSegmentID = states[index].primaryResetSegmentID
+                    state.primaryResetEvidence = states[index].primaryResetEvidence
+                }
+                if let reset = state.secondaryResetAt, reset == states[index].secondaryResetAt, reset > observationNow() {
+                    state.secondaryResetObservation = states[index].secondaryResetObservation
+                    state.secondaryResetSegmentID = states[index].secondaryResetSegmentID
+                    state.secondaryResetEvidence = states[index].secondaryResetEvidence
+                }
+            } else if Self.shouldPreservePreviousSnapshot(for: state.status), state.email == nil,
+                      state.codexUsageAccess?.isBlocked != true {
+                // Keep the baseline private. The next successful observation must match its
+                // generation, email, plan and time bounds before a reset can be reported.
+                resetHistories[state.id] = nil
             } else {
                 resetHistories[state.id] = nil
                 resetBaselines[state.id] = nil
@@ -894,15 +877,6 @@ public final class AccountStore: ObservableObject {
         state.isWaitingForRefresh = false
         state.errorMessage = nil
         return state
-    }
-
-    nonisolated private static func errorState(
-        for config: AccountConfig,
-        previous: AccountState?,
-        message: String
-    ) -> AccountState {
-        let failure = AccountState(id: config.id, status: .error, errorMessage: message, provider: config.provider)
-        return config.provider == .codex ? mergedNonNormalState(failure, previous: previous) : failure
     }
 
     private static func normalizeConfigs(_ input: [AccountConfig]) -> [AccountConfig] {

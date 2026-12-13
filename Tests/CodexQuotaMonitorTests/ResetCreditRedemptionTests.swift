@@ -51,6 +51,14 @@ final class ResetCreditRedemptionTests: XCTestCase {
         XCTAssertNil(store.message(for: reconfigured))
     }
 
+    func testIdentityChangeShowsSpecificInstructionWithoutRetryPrompt() async {
+        let store = ResetCreditRedemptionStore()
+        let credit = RateLimitResetCredits.Credit(id: "a")
+        let account = makeAccount(credit)
+        await store.start(credit: credit, account: account, runner: { _, _, _ in .failure(.accountChanged) })?.value
+        XCTAssertEqual(store.message(for: account), CodexQuotaServiceError.accountChanged.localizedDescription)
+    }
+
     /// 소멸·가용 상태 변경·목록에서 삭제된 리셋권 사용 차단 검증
     func testExpiredUnavailableAndMissingCreditAreBlocked() {
         let store = ResetCreditRedemptionStore()

@@ -4,7 +4,6 @@
 // 실행 예시: 앱 시작 이벤트 이후 비동기 버전 확인
 import Darwin
 import Foundation
-import ProviderCodex
 
 extension DiagnosticLogContext {
     /// 원문 출력·경로 저장 없이 최대 2초 동안 CLI 버전 확인
@@ -19,10 +18,10 @@ extension DiagnosticLogContext {
     }
 
     /// 실제 선택 CLI의 제한 출력과 제공자별 버전 형식만 진단 로그에 반영
-    static func recordCLIVersion(provider: AccountProvider, executable: URL?, logger: DiagnosticLogger) {
+    @discardableResult static func recordCLIVersion(provider: AccountProvider, executable: URL?, logger: DiagnosticLogger) -> String? {
         guard let executable else {
             logger.record(.cliDetected, fields: [.provider: .identifier(provider.rawValue), .reason: .identifier("executable_unavailable")])
-            return
+            return nil
         }
         let process = Process()
         let output = Pipe()
@@ -47,7 +46,7 @@ extension DiagnosticLogContext {
         do { try process.run() }
         catch {
             logger.record(.cliDetected, level: .error, fields: [.provider: .identifier(provider.rawValue), .reason: .identifier("launch_failure")])
-            return
+            return nil
         }
         try? output.fileHandleForWriting.close()
         if ended.wait(timeout: .now() + 2) == .timedOut {
@@ -59,7 +58,7 @@ extension DiagnosticLogContext {
                 }
             }
             logger.record(.cliDetected, level: .error, fields: [.provider: .identifier(provider.rawValue), .reason: .identifier("timeout")])
-            return
+            return nil
         }
         output.fileHandleForReading.readabilityHandler = nil
         let descriptor = output.fileHandleForReading.fileDescriptor
@@ -71,10 +70,10 @@ extension DiagnosticLogContext {
         guard process.terminationStatus == 0,
               let version = cliVersion(from: capture.value, provider: provider) else {
             logger.record(.cliDetected, level: .error, fields: [.provider: .identifier(provider.rawValue), .reason: .identifier("unrecognized_version")])
-            return
+            return nil
         }
-        if provider == .codex { ModelCatalogCache.shared.register(executable, version: version) }
         logger.record(.cliDetected, fields: [.provider: .identifier(provider.rawValue), .cliVersion: .identifier(version)])
+        return version
     }
 
     /// 경로·추가 원문을 거절하는 제공자별 안정 버전 파싱
@@ -88,6 +87,7 @@ extension DiagnosticLogContext {
         case .claude:
             guard parts.count == 3, parts[1] == "(Claude", parts[2] == "Code)" else { return nil }
             version = String(parts[0])
+        default: return nil
         }
         guard version.count <= 32,
               version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil else { return nil }

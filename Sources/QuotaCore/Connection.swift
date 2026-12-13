@@ -26,8 +26,11 @@ public struct Slot: Codable, Equatable, Sendable {
     }
 }
 
-public enum ProviderID: String, Codable, Sendable {
-    case codex, claude
+public struct ProviderID: RawRepresentable, Hashable, Codable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let codex = Self(rawValue: "codex")
+    public static let claude = Self(rawValue: "claude")
 }
 
 public struct ProviderCapabilities: Sendable {
@@ -37,12 +40,15 @@ public struct ProviderCapabilities: Sendable {
     public let resetCredits: Bool
     public let windowAnchorPing: Bool
     public let loginExpiry: Bool
-    public let sessionActivity: SessionMode
-    public let tokenUsage: TokenScope
-    public let serviceStatusURL: URL
+    public let sessionActivity: SessionMode?
+    public let tokenUsage: TokenScope?
+    public let serviceStatusURL: URL?
+    public let legacyCleanup: Bool
 
     public init(resetCredits: Bool, windowAnchorPing: Bool, loginExpiry: Bool,
-                sessionActivity: SessionMode, tokenUsage: TokenScope, serviceStatusURL: URL) {
+                sessionActivity: SessionMode?, tokenUsage: TokenScope?, serviceStatusURL: URL?,
+                legacyCleanup: Bool = false) {
+        self.legacyCleanup = legacyCleanup
         self.resetCredits = resetCredits
         self.windowAnchorPing = windowAnchorPing
         self.loginExpiry = loginExpiry

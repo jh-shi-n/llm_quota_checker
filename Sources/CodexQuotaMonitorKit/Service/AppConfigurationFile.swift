@@ -3,7 +3,6 @@
 // 사용방법: PreferencesStore에 이관 원본 경로 전달
 import Foundation
 import QuotaCore
-import ProviderCodex
 
 /// 인증 정보 없이 저장 가능한 앱 설정의 명시적 허용 목록
 public struct AppPreferencesPayload: Codable, Equatable, Sendable {
@@ -138,6 +137,17 @@ public final class AppConfigurationFile {
         var document = try read() ?? AppConfigurationDocument()
         guard document.settings != settings else { return }
         if document.schemaVersion == 3 {
+            guard settings.accountPaths.count == PreferencesStore.accountPathCount else { throw CocoaError(.coderInvalidValue) }
+            let connected = settings.accountPaths.contains { !$0.isEmpty }
+            let hadConnections = document.slots?.contains { $0.connection != nil } == true
+            if connected {
+                if document.installation?.hasRegisteredAccount != true {
+                    document.installation = InstallationHistory(hasRegisteredAccount: true, firstAccountRegisteredAt: Date())
+                }
+                document.accountPathsWereRemoved = false
+            } else if hadConnections {
+                document.accountPathsWereRemoved = true
+            }
             document.slots = SettingsMigrator.slots(for: settings, previous: document.slots ?? [])
         }
         document.settings = settings

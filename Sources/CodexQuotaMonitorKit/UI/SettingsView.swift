@@ -1,6 +1,6 @@
 // 목적: 설정 창 라우팅과 계정 표시·앱 설정 편집 UI 제공
 import SwiftUI
-import ProviderCodex
+import QuotaCore
 
 public enum SettingsWindowPresentationRoute: Equatable, Sendable {
     case focusSettingsScene
@@ -144,6 +144,8 @@ public struct SettingsView: View {
     private let onOpenNotificationSettings: () -> Void
     private let onConnectAccount: () -> Void
     private var connectionPreferences: PreferencesStore?
+    private var loadModelSlugs: @Sendable () async -> [String] = { [] }
+    @State private var legacyHomes = Set<URL>()
     @State private var modelDraft = ""
     @State private var modelSlugs = [String]()
     private let appUpdateStore: AppUpdateStore?
@@ -153,6 +155,7 @@ public struct SettingsView: View {
     @MainActor
     public init(
         connectionPreferences: PreferencesStore? = nil,
+        loadModelSlugs: @escaping @Sendable () async -> [String] = { [] },
         refreshIntervalMinutes: Binding<Int>,
         accountPaths: Binding<[String]>,
         launchAtLogin: Binding<Bool>,
@@ -182,6 +185,7 @@ public struct SettingsView: View {
         self._automaticRefreshEnabled = automaticRefreshEnabled
         self._resetReminderMinutes = resetReminderMinutes
         self.connectionPreferences = connectionPreferences
+        self.loadModelSlugs = loadModelSlugs
         self._accountPaths = accountPaths
         self._launchAtLogin = launchAtLogin
         self.launchAtLoginService = launchAtLoginService
@@ -390,8 +394,16 @@ public struct SettingsView: View {
         Section(Self.accountPathSectionTitle) {
             Button("계정 연결 가이드", action: onConnectAccount)
             if let configs = connectionPreferences?.accountConfigs {
-                ForEach(configs.filter { $0.isConfigured && $0.provider == .claude }) { config in
+                let legacyCandidates = configs.filter { $0.isConfigured && $0.provider.capabilities.legacyCleanup }
+                ForEach(legacyCandidates.filter { legacyHomes.contains($0.home) }) { config in
                     Button("\(config.id) 이전 버전 파일 정리") { cleanLegacyFiles(home: config.home) }
+                }
+                .task(id: legacyCandidates.map(\.home)) {
+                    let homes = legacyCandidates.map(\.home)
+                    let found = await Task.detached(priority: .utility) {
+                        Set(homes.filter { LegacyCleanup(home: $0) != nil })
+                    }.value
+                    if !Task.isCancelled { legacyHomes = found }
                 }
                 if Set(configs.filter(\.isConfigured).map(\.provider)).count < configs.filter(\.isConfigured).count {
                     Text("한 기기에서 같은 서비스의 유료 계정을 여러 개 사용할 때는 서비스 이용 규정을 확인해 주세요.")
@@ -534,29 +546,28 @@ public struct SettingsView: View {
                     set: { preferences.updateAutomaticResetPing($0) }
                 ))
                 Text("모든 Codex 계정에 적용되며 실제 사용량이 발생합니다.").font(.caption).foregroundStyle(.secondary)
+                let slug = modelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                let luna = modelSlugs.filter { $0.lowercased().contains("luna") }
                 HStack {
                     TextField("최신 Luna 자동 선택", text: $modelDraft)
-                    if !modelSlugs.isEmpty {
+                    if !luna.isEmpty {
                         Menu("Luna 목록") {
-                            ForEach(modelSlugs.filter { $0.lowercased().contains("luna") }, id: \.self) { slug in
+                            ForEach(luna, id: \.self) { slug in
                                 Button(slug) { modelDraft = slug }
                             }
                         }.fixedSize()
                     }
                     Button("적용") { preferences.updatePingModel(modelDraft) }
-                        .disabled(!modelDraft.isEmpty && !PingModelResolver.isValid(modelDraft))
+                        .disabled(!slug.isEmpty && !PingModelSelection.isValid(slug))
                     Button("자동") { modelDraft = ""; preferences.updatePingModel("") }
                 }
                 .onAppear { if case .fixed(let slug) = preferences.pingModel { modelDraft = slug } }
-                .task {
-                    modelSlugs = await Task.detached(priority: .utility) {
-                        guard let executable = CodexLocator().locate(),
-                              let models = ModelCatalogCache.shared.models(for: executable)?["models"] as? [[String: Any]]
-                        else { return [String]() }
-                        return models.compactMap { $0["slug"] as? String }.filter(PingModelResolver.isValid)
-                    }.value
+                .task(id: selectedSettingsTab) {
+                    guard selectedSettingsTab == .quota else { return }
+                    let slugs = await loadModelSlugs()
+                    if !Task.isCancelled { modelSlugs = slugs }
                 }
-                if !modelDraft.isEmpty && !modelSlugs.isEmpty && !modelSlugs.contains(modelDraft) {
+                if !slug.isEmpty && !modelSlugs.isEmpty && !modelSlugs.contains(slug) {
                     Text("최근 CLI 카탈로그에 없는 모델입니다.").font(.caption).foregroundStyle(.orange)
                 }
                 Text("직접 입력한 모델이 CLI 카탈로그에 없으면 Ping을 보내지 않습니다.")
@@ -771,7 +782,7 @@ public struct SettingsView: View {
         accountPathsDraft.replace(at: index, text: selected)
     }
 
-    /// 전체 검증 성공 시에만 실제 계정 경로 일괄 저장
+    /// 사용자가 확인한 목록만 복원하거나 삭제한다.
     private func cleanLegacyFiles(home: URL) {
         let alert = NSAlert()
         guard let cleanup = LegacyCleanup(home: home) else {
@@ -784,7 +795,11 @@ public struct SettingsView: View {
             + cleanup.affectedFiles).joined(separator: "\n")
         alert.addButton(withTitle: "취소")
         alert.addButton(withTitle: "정리")
-        do { try cleanup.apply(approved: alert.runModal() == .alertSecondButtonReturn) }
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        do {
+            try cleanup.apply(approved: true)
+            legacyHomes.remove(home)
+        }
         catch { AppErrorPresenter.present(title: "정리를 완료하지 못했습니다", message: "파일과 설정 변경 여부를 확인해 주세요.") }
     }
 

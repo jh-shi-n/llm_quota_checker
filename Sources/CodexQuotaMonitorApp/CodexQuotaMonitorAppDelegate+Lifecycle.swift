@@ -121,7 +121,7 @@ extension CodexQuotaMonitorAppDelegate {
                 DiagnosticLogContext.record(.appWoke)
                 DiagnosticLogger.shared.maintain()
                 self?.preferences.cleanupQuotaSnapshots()
-                await self?.lifecycleCoordinator.wake()
+                await self?.lifecycleCoordinator.wake(startupInProgress: self?.quotaMonitoring.isStarting == true)
                 if self?.quotaMonitoring.isStarting == false {
                     await self?.quotaResetScheduler.tick()
                 }

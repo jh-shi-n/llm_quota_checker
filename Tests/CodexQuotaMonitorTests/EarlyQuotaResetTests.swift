@@ -79,11 +79,11 @@ final class EarlyQuotaResetTests: XCTestCase {
         let preferences = PreferencesStore(userDefaults: defaults)
         let reset = Date().addingTimeInterval(3_600)
         let loader = ResetStateLoader(states: [
-            AccountState(id: "C1", primaryUsedPercent: 60, secondaryUsedPercent: 70,
+            AccountState(id: "C1", email: "user@test", primaryUsedPercent: 60, secondaryUsedPercent: 70,
                          primaryResetAt: reset, secondaryResetAt: reset,
                          resetCredits: RateLimitResetCredits(availableCount: 0), status: .normal),
             AccountState(id: "C1", status: .timeout),
-            AccountState(id: "C1", primaryUsedPercent: 0, secondaryUsedPercent: 0,
+            AccountState(id: "C1", email: "user@test", primaryUsedPercent: 0, secondaryUsedPercent: 0,
                          primaryResetAt: reset, secondaryResetAt: reset,
                          resetCredits: RateLimitResetCredits(availableCount: 0), status: .normal),
         ])
@@ -97,6 +97,8 @@ final class EarlyQuotaResetTests: XCTestCase {
         XCTAssertTrue(events.isEmpty)
         await store.refresh(accountID: "C1")
         XCTAssertTrue(events.isEmpty)
+        XCTAssertNil(store.state(for: "C1")?.email)
+        XCTAssertNil(store.state(for: "C1")?.primaryUsedPercent)
         await store.refreshAll()
         XCTAssertEqual(events.map(\.accountID), ["C1"])
         XCTAssertEqual(events.first?.windows, [.primary, .secondary])

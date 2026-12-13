@@ -209,7 +209,7 @@ extension CodexQuotaServiceError: AppErrorCodeProviding {
     public var appErrorCode: AppErrorCode {
         switch self {
         case .notConfigured: .accountNotConfigured
-        case .loginRequired: .accountAuthentication
+        case .loginRequired, .accountChanged: .accountAuthentication
         case .codexNotFound: .cliMissing
         case .timeout: .cliTimeout
         case .cancelled: .cliCancelled

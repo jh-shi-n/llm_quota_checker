@@ -3,7 +3,6 @@ import Combine
 import Foundation
 import QuotaInfrastructure
 import QuotaCore
-import ProviderCodex
 import QuotaFeatures
 
 /// 목적: 네 계정 모니터의 사용자 설정 정규화·저장·제공
@@ -124,9 +123,10 @@ public final class PreferencesStore: ObservableObject {
     @Published public private(set) var pingModel = PingModelSelection.automatic
     public func updatePingModel(_ value: String) {
         let slug = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !settingsLoadFailed, slug.isEmpty || PingModelResolver.isValid(slug) else { return }
+        guard !settingsLoadFailed, slug.isEmpty || PingModelSelection.isValid(slug) else { return }
+        let previous = pingModel
         pingModel = PingModelSelection(identifier: slug)
-        persist()
+        if !persist() { pingModel = previous }
     }
 
     public private(set) var slots: [Slot] = []
@@ -158,7 +158,8 @@ public final class PreferencesStore: ObservableObject {
     /// 앱 시작 시 기록한 파일 존재 여부; 시작 중 생성 이후에도 동일 값 유지
     public private(set) var configurationFileWasPresentAtLaunch = false
     private var committedBundle: SettingsBundle?
-    private var settingsLoadFailed = false
+    public private(set) var settingsLoadFailed = false
+    public private(set) var accountPathError: String?
 
     /// 경로·표시·등록 이력의 단일 인코딩 경계
     private struct SettingsBundle: Codable, Equatable {
@@ -530,9 +531,22 @@ public final class PreferencesStore: ObservableObject {
         [0, 3, 5, 10].contains(minutes) ? minutes : 5
     }
 
+    private static let providerConflict = "이미 다른 서비스로 연결한 폴더입니다. 기존 연결을 해제한 뒤 다시 선택해 주세요."
+
+    public func duplicatePathError(_ paths: [String]) -> String? {
+        var seen = Set<String>()
+        for path in paths.map({ normalizedAccountPath($0) }) where !path.isEmpty {
+            guard seen.insert(URL(fileURLWithPath: path).resolvingSymlinksInPath().path).inserted else {
+                return "이미 다른 슬롯에 연결된 폴더입니다."
+            }
+        }
+        return nil
+    }
+
     /// 최초 연결 확인 후 경로·표시·등록 이력을 동일 묶음으로 반영
     @discardableResult
     public func registerAccountPaths(_ paths: [String], enabledIDs: [String]? = nil, now: Date = Date(), choices: [String: AccountProvider] = [:]) -> Bool {
+        accountPathError = nil
         guard !settingsLoadFailed, paths.count == Self.accountPathCount,
               now.timeIntervalSince1970.isFinite else { return false }
         let normalized = paths.map { normalizedAccountPath($0) }
@@ -540,23 +554,27 @@ public final class PreferencesStore: ObservableObject {
         for (index, path) in normalized.enumerated() where path != accountPaths[index] {
             let validation = validateAccountPath(path)
             guard validation == .valid || validation == .empty else {
-                persistenceError = validation.userMessage ?? "계정 경로를 확인해 주세요."
+                accountPathError = validation.userMessage ?? "계정 경로를 확인해 주세요."
                 return false
             }
         }
-        var seen = Set<String>()
+        if let error = duplicatePathError(normalized) {
+            accountPathError = error
+            return false
+        }
         var providers = [String: AccountProvider]()
         for (index, path) in normalized.enumerated() where !path.isEmpty {
-            let folder = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-            guard seen.insert(folder.path).inserted else {
-                persistenceError = "이미 다른 슬롯에 연결된 폴더입니다."
-                return false
+            guard path != accountPaths[index] else {
+                if let choice = choices[path], choice != slots[index].connection?.provider {
+                    accountPathError = Self.providerConflict
+                    return false
+                }
+                continue
             }
-            guard path != accountPaths[index] else { continue }
-            let matches = ProviderRegistry.detect(folder)
+            let matches = ProviderRegistry.detect(URL(fileURLWithPath: path))
             guard let provider = choices[path] ?? (matches.count == 1 ? matches.first : nil),
                   matches.contains(provider) else {
-                persistenceError = matches.isEmpty ? "지원하지 않는 폴더입니다." : "연결할 서비스를 선택해 주세요."
+                accountPathError = matches.isEmpty ? "지원하지 않는 폴더입니다." : "연결할 서비스를 선택해 주세요."
                 return false
             }
             providers[path] = provider
@@ -587,18 +605,23 @@ public final class PreferencesStore: ObservableObject {
 
     /// 기존 계정 보존 및 동일 폴더 재연결 시 슬롯 재사용과 표시 활성화
     public func registerAccount(path: String, now: Date = Date(), provider: AccountProvider? = nil) -> String? {
+        accountPathError = nil
         guard !settingsLoadFailed else { return nil }
         let normalized = normalizedAccountPath(path)
         guard validateAccountPath(normalized) == .valid else {
-            persistenceError = AppErrorCode.accountPathMissing.message("연결할 계정 폴더를 다시 확인해 주세요.")
+            accountPathError = AppErrorCode.accountPathMissing.message("연결할 계정 폴더를 다시 확인해 주세요.")
             return nil
         }
         let resolved = URL(fileURLWithPath: normalized).resolvingSymlinksInPath().path
         let existing = accountPaths.firstIndex { path in
             !path.isEmpty && URL(fileURLWithPath: path).resolvingSymlinksInPath().path == resolved
         }
+        if let existing, let provider, slots[existing].connection?.provider != provider {
+            accountPathError = Self.providerConflict
+            return nil
+        }
         guard let index = existing ?? accountPaths.firstIndex(of: "") else {
-            persistenceError = AppErrorCode.accountLimit.message("최대 4개 계정까지 연결할 수 있습니다. 설정에서 기존 계정을 정리해 주세요.")
+            accountPathError = AppErrorCode.accountLimit.message("최대 4개 계정까지 연결할 수 있습니다. 설정에서 기존 계정을 정리해 주세요.")
             return nil
         }
         var paths = accountPaths
@@ -612,12 +635,13 @@ public final class PreferencesStore: ObservableObject {
     /// 변경된 경로만 검증하고 모든 슬롯을 하나의 설정 묶음으로 반영
     @discardableResult
     public func updateAccountPaths(_ paths: [String]) -> Bool {
+        accountPathError = nil
         guard paths.count == Self.accountPathCount, !settingsLoadFailed else { return false }
         let normalized = paths.map { normalizedAccountPath($0) }
         for (index, path) in normalized.enumerated() where path != accountPaths[index] {
             let validation = validateAccountPath(path)
             guard validation == .empty || validation == .valid else {
-                persistenceError = validation.userMessage ?? "계정 경로를 확인해 주세요."
+                accountPathError = validation.userMessage ?? "계정 경로를 확인해 주세요."
                 return false
             }
         }
