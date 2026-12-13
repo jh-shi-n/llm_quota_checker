@@ -1,9 +1,11 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
 // 목적: 등록 이력 불일치 복구·명시적 삭제·계정 추가의 설정 보존 검증
 // 이용처: 최초 연결 및 재연결 흐름의 회귀 테스트
 // 사용방법: swift test --filter AccountRegistrationTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 파일과 격리된 설정 도메인을 통한 계정 등록 상태 검증
 @MainActor
@@ -15,6 +17,7 @@ final class AccountRegistrationTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: root.appendingPathComponent("auth.json"))
         defer { try? FileManager.default.removeItem(at: root) }
         let file = AppConfigurationFile(fileURL: root.appendingPathComponent("config.json"))
         let preferences = PreferencesStore(userDefaults: defaults, configurationFile: file)
@@ -45,13 +48,8 @@ final class AccountRegistrationTests: XCTestCase {
             let initial = PreferencesStore(userDefaults: defaults, configurationFile: file)
             initial.updateRefreshInterval(minutes: 17)
             var document = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file.fileURL)) as? [String: Any])
-            document["hasRegisteredAccount"] = true
-            let data = try XCTUnwrap(defaults.data(forKey: PreferencesStore.Keys.settingsBundle))
-            let bundle = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            var settings = try XCTUnwrap(bundle["settings"] as? [String: Any])
-            settings["accountPaths"] = [root.path, "", "", ""]
-            settings["refreshIntervalMinutes"] = 1
-            document["settings"] = settings
+            document["installation"] = ["hasRegisteredAccount": true]
+            document["settings"] = ["accountPaths": [root.path, "", "", ""], "refreshIntervalMinutes": 1]
             try JSONSerialization.data(withJSONObject: document).write(to: file.fileURL)
 
             let restored = PreferencesStore(userDefaults: defaults, configurationFile: file)
@@ -92,7 +90,7 @@ final class AccountRegistrationTests: XCTestCase {
     /// 삭제 표식이 없는 과거 빈 완료 이력의 복구 분류와 날짜 유지 검증
     func testLegacyEmptyCompletionRequiresRecoveryInsteadOfAssumingRemoval() throws {
         try withFixture { defaults, file, _ in
-            _ = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            _ = PreferencesStore(userDefaults: defaults)
             let data = try XCTUnwrap(defaults.data(forKey: PreferencesStore.Keys.settingsBundle))
             var bundle = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
             bundle["hasRegisteredAccount"] = true
@@ -124,6 +122,7 @@ final class AccountRegistrationTests: XCTestCase {
         try withFixture { defaults, file, root in
             let second = root.appendingPathComponent("second")
             try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
+            try Data("{}".utf8).write(to: second.appendingPathComponent("auth.json"))
             let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
             XCTAssertNotNil(store.registerAccount(path: root.path))
             store.updateAccountDisplayNames(["C1": "기존 계정"])
@@ -145,6 +144,7 @@ final class AccountRegistrationTests: XCTestCase {
             let account = root.appendingPathComponent("account")
             let alias = root.appendingPathComponent("alias")
             try FileManager.default.createDirectory(at: account, withIntermediateDirectories: true)
+            try Data("{}".utf8).write(to: account.appendingPathComponent("auth.json"))
             try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: account)
             let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
             XCTAssertEqual(store.registerAccount(path: account.path), "C1")
@@ -161,6 +161,7 @@ final class AccountRegistrationTests: XCTestCase {
             let folders = try (0..<5).map { index in
                 let url = root.appendingPathComponent("account-\(index)")
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                try Data("{}".utf8).write(to: url.appendingPathComponent("auth.json"))
                 return url.path
             }
             let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
@@ -180,6 +181,7 @@ final class AccountRegistrationTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: root.appendingPathComponent("auth.json"))
         defer { try? FileManager.default.removeItem(at: root) }
         try body(defaults, AppConfigurationFile(fileURL: root.appendingPathComponent("config.json")), root)
     }

@@ -1,3 +1,4 @@
+@testable import QuotaInfrastructure
 // 목적: 실제 AppKit 프로세스에서 업데이트 종료와 비동기 정리의 진행 보장
 // 이용처: Task 내부 terminateLater 교착 및 취소된 종료 요청 회귀 검사
 // 사용방법: swift test --filter AppTerminationRequestTests
@@ -65,7 +66,7 @@ final class AppTerminationRequestTests: XCTestCase {
         """#
         try code.write(to: source, atomically: true, encoding: .utf8)
         let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let implementation = project.appendingPathComponent("Sources/CodexQuotaMonitorKit/Service/AppTerminationRequest.swift")
+        let implementation = project.appendingPathComponent("Sources/QuotaInfrastructure/Platform/AppTerminationRequest.swift")
         let compiled = try execute("/usr/bin/swiftc", ["-parse-as-library", implementation.path, source.path, "-o", binary.path],
                                    root: root, name: "compile", timeout: 60)
         XCTAssertEqual(compiled.code, 0, compiled.output)

@@ -1,10 +1,13 @@
+@testable import QuotaCore
+@testable import ProviderClaude
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 실제 Claude 사용량 응답의 초기화 예정 시각 표시 회귀 검증
 // 이용처: 계정 상세의 날짜·남은 시간·제공자별 표시 정책
 // 사용방법: swift test --filter ClaudeResetPresentationTests
 // 실행 예시: swift test --filter ClaudeResetPresentationTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 공식 CLI의 분 단위 예정 시각과 앱 고정 관측의 분리 검증
 @MainActor

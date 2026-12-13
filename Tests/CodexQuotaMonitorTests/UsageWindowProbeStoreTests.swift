@@ -1,8 +1,10 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 계정 전환 중 초기화 갱신 유지와 결과 격리 검증
 // 이용처: 초기화 갱신 저장소 회귀 테스트
 // 사용방법: swift test --filter UsageWindowProbeStoreTests
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 화면 수명과 독립적인 계정별 갱신 동작 검증
 @MainActor

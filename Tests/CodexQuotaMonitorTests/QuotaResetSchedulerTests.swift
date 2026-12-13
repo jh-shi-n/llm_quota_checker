@@ -1,14 +1,111 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 초기화 시각 예약·사전 알림·도달 재조회·설정·안내 문구 검증
 // 이용처: 초기화 예약 기능의 결정적 회귀 테스트
 // 사용방법: swift test
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 대기와 네트워크 없이 초기화 예약 경계 검증
 @MainActor
 final class QuotaResetSchedulerTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func testModelWindowsHaveIndependentRemindersAndOneBoundaryRead() async {
+        let h = ResetScheduleHarness()
+        var account = AccountSnapshot(id: "C1", email: "test@example.test", status: .normal, provider: .claude)
+        account.additionalWindows = ["Fable", "Other"].map {
+            QuotaWindow(id: "model:" + $0, kind: .model, remaining: 10,
+                        resetAt: now.addingTimeInterval(600), minutes: 10080)
+        }
+        XCTAssertFalse(QuotaRefreshCoordinator.needsScheduleRecheck(previous: nil, current: account, now: now))
+        XCTAssertFalse(QuotaRefreshCoordinator.needsScheduleRecheck(previous: account, current: account, now: now))
+        h.result = account
+        h.scheduler.reconcile(states: [account], reminderMinutes: 5, now: now)
+        await h.scheduler.tick(now: now.addingTimeInterval(300))
+        XCTAssertEqual(h.alerts.count, 2)
+        XCTAssertTrue(h.alerts.contains { $0.body.contains("Fable") })
+        await h.scheduler.tick(now: now.addingTimeInterval(600))
+        await h.scheduler.tick(now: now.addingTimeInterval(601))
+        XCTAssertEqual(h.refreshes.count, 1)
+        XCTAssertEqual(h.alerts.count, 4)
+    }
+
+    func testObservedModelBoundarySurvivesSegmentChangeDuringRefresh() async {
+        let h = ResetScheduleHarness()
+        var account = AccountSnapshot(id: "C1", email: "test@example.test", lastUpdated: now, status: .normal)
+        let id = "model:weekly"
+        let boundary = now.addingTimeInterval(600)
+        account.additionalWindows = [QuotaWindow(id: id, kind: .model, remaining: 10, resetAt: boundary, minutes: 10080)]
+        account.observations[id]?.resetSegmentID = UUID()
+        account.observations[id]?.resetObservation = .stableObserved
+        h.scheduler.reconcile(states: [account], reminderMinutes: 0, now: now)
+        var updated = account
+        updated.lastUpdated = boundary
+        updated.observations[id]?.resetSegmentID = UUID()
+        updated.observations[id]?.resetAt = boundary.addingTimeInterval(604800)
+        updated.observations[id]?.resetObservation = .checking
+        h.result = updated
+        h.onRefresh = { h.scheduler.reconcile(states: [updated], reminderMinutes: 0, now: boundary) }
+        await h.scheduler.tick(now: boundary)
+        await h.scheduler.tick(now: boundary.addingTimeInterval(1))
+        XCTAssertEqual(h.refreshes, ["C1"])
+        XCTAssertEqual(h.alerts.count, 1)
+        XCTAssertTrue(h.alerts.first?.body.contains("weekly") == true)
+    }
+
+    func testBoundaryDetailsSurviveLostOrChangedSegments() async {
+        for (status, advances, expected) in [
+            (AccountStatus.timeout, false, "확인하지 못했습니다"),
+            (.error, false, "확인하지 못했습니다"),
+            (.normal, false, "아직 확인되지 않았습니다"),
+            (.normal, true, "시각 변경을 확인했습니다")
+        ] {
+            let h = ResetScheduleHarness()
+            let boundary = now.addingTimeInterval(600)
+            var account = makeAccount(resetAfter: 600)
+            account.email = "example@test"
+            account.primaryUsedPercent = 0
+            account.primaryResetSegmentID = UUID()
+            h.scheduler.reconcile(states: [account], reminderMinutes: 0, now: now)
+            var updated = account
+            updated.status = status
+            updated.primaryResetAt = advances ? boundary.addingTimeInterval(3600) : boundary
+            updated.primaryResetSegmentID = advances ? UUID() : nil
+            updated.primaryResetObservation = .checking
+            h.result = updated
+            h.onRefresh = { h.scheduler.reconcile(states: [updated], reminderMinutes: 0, now: boundary) }
+            await h.scheduler.tick(now: boundary)
+            await h.scheduler.tick(now: boundary.addingTimeInterval(1))
+            XCTAssertEqual(h.refreshes, ["C1"])
+            XCTAssertEqual(h.alerts.count, 1)
+            XCTAssertTrue(h.alerts.first?.body.contains(expected) == true)
+        }
+    }
+
+    func testBoundaryRejectsDifferentLoginEvenBeforeReconcile() async {
+        let h = ResetScheduleHarness()
+        var account = makeAccount(resetAfter: 600)
+        account.email = "first@test"
+        h.scheduler.reconcile(states: [account], reminderMinutes: 0, now: now)
+        account.email = "other@test"
+        h.result = account
+        await h.scheduler.tick(now: now.addingTimeInterval(600))
+        XCTAssertTrue(h.alerts.isEmpty)
+    }
+
+    func testMovingModelsDoNotRecheckEveryPeriodicRead() {
+        let reset = now.addingTimeInterval(3600)
+        var account = AccountSnapshot(id: "C1", email: "test@example.test", lastUpdated: now, status: .normal)
+        account.additionalWindows = [QuotaWindow(id: "model:m", kind: .model, remaining: 10, resetAt: reset, minutes: 10080)]
+        var next = account
+        next.lastUpdated = now.addingTimeInterval(300)
+        next.observations["model:m"]?.resetAt = reset.addingTimeInterval(300)
+        XCTAssertFalse(QuotaRefreshCoordinator.needsScheduleRecheck(previous: account, current: next, now: now))
+        next.observations["model:m"]?.resetAt = reset.addingTimeInterval(700)
+        XCTAssertTrue(QuotaRefreshCoordinator.needsScheduleRecheck(previous: account, current: next, now: now))
+    }
 
     /// 시각이 같더라도 새 관측 구간에서는 이전 예약을 재사용하지 않는지 검증
     func testNewSegmentCancelsOldScheduleEvenWhenTimestampIsUnchanged() async {

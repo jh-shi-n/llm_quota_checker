@@ -1,9 +1,10 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
 // 목적: 자동 Ping 초기화 감지·잔량 경계·재시도·취소·중복 방지 검증
 // 이용처: 실제 CLI·할당량 소비 없는 결정적 회귀 검사
 // 사용방법: swift test --filter AutomaticResetPingTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 주입한 시계·네트워크·대기로 자동 전송 정책 검증
 @MainActor
@@ -327,6 +328,22 @@ final class AutomaticResetPingTests: XCTestCase {
     }
 
     /// 전송 중 계정 세대가 바뀌면 이전 계정 응답·알림 폐기 검증
+    func testUnverifiedTimeoutOnlyRetriesAfterCheckingIdentityAgain() async {
+        let h = AutomaticPingHarness()
+        h.failures = 1
+        h.onProbe = {
+            guard h.probes == 1 else { return }
+            h.coordinator.reconcile(states: [AccountState(id: "C1", status: .timeout)], enabled: true)
+        }
+        h.onSleep = { h.coordinator.reconcile(states: [h.after], enabled: true) }
+        h.trigger()
+        await h.coordinator.waitForPendingOperations()
+        XCTAssertEqual(h.delays, [5])
+        XCTAssertEqual(h.refreshes, 2)
+        XCTAssertEqual(h.probes, 2)
+        XCTAssertTrue(h.alerts.isEmpty)
+    }
+
     func testAccountChangeDiscardsLateResult() async {
         let h = AutomaticPingHarness()
         h.failures = 4

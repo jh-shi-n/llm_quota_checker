@@ -1,9 +1,10 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
 // 목적: 조기 리셋 판별과 정상 조회·영속 스냅샷 연동 검증
 // 이용처: 할당량 알림 회귀 테스트
 // 사용방법: swift test --filter EarlyQuotaResetTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 정상 만료·조기 초기화·오류 복구·중복 조회의 알림 구분 검증
 @MainActor
@@ -79,11 +80,12 @@ final class EarlyQuotaResetTests: XCTestCase {
         let preferences = PreferencesStore(userDefaults: defaults)
         let reset = Date().addingTimeInterval(3_600)
         let loader = ResetStateLoader(states: [
-            AccountState(id: "C1", primaryUsedPercent: 60, secondaryUsedPercent: 70,
+            AccountState(id: "C1", email: "user@test", primaryUsedPercent: 60, secondaryUsedPercent: 70,
                          primaryResetAt: reset, secondaryResetAt: reset,
                          resetCredits: RateLimitResetCredits(availableCount: 0), status: .normal),
             AccountState(id: "C1", status: .timeout),
-            AccountState(id: "C1", primaryUsedPercent: 0, secondaryUsedPercent: 0,
+            AccountState(id: "C1", email: "user@test", status: .timeout),
+            AccountState(id: "C1", email: "user@test", primaryUsedPercent: 0, secondaryUsedPercent: 0,
                          primaryResetAt: reset, secondaryResetAt: reset,
                          resetCredits: RateLimitResetCredits(availableCount: 0), status: .normal),
         ])
@@ -95,6 +97,10 @@ final class EarlyQuotaResetTests: XCTestCase {
         store.onEarlyQuotaReset = { events.append($0) }
         await store.refresh(accountID: "C1")
         XCTAssertTrue(events.isEmpty)
+        await store.refresh(accountID: "C1")
+        XCTAssertTrue(events.isEmpty)
+        XCTAssertNil(store.state(for: "C1")?.email)
+        XCTAssertNil(store.state(for: "C1")?.primaryUsedPercent)
         await store.refresh(accountID: "C1")
         XCTAssertTrue(events.isEmpty)
         await store.refreshAll()

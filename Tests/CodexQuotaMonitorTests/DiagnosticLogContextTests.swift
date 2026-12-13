@@ -1,10 +1,13 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderCodex
+@testable import QuotaFeatures
 // 목적: 초기화 갱신 전체 과정의 로그 연결과 결과 구분 검증
 // 이용처: 메뉴·Ping·할당량·화면 결과의 통합 회귀 테스트
 // 사용방법: swift test --filter DiagnosticLogContextTests
 // 실행 예시: 실제 인증·프로세스 없이 주입 서비스로 작업 ID 확인
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// UI 작업과 분리된 조회에도 동일 요청 문맥을 유지하는지 검증
 @MainActor

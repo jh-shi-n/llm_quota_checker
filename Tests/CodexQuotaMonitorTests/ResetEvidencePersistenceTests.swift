@@ -1,8 +1,10 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 재실행 전후 고정 관측 근거의 저장·복원·폐기 검증
 // 이용처: c2의 확정 시각 유지 및 미확인 계정의 잘못된 복원 방지
 // 사용방법: swift test --filter ResetEvidencePersistenceTests
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 요청 없이 경로별 SQLite 캐시와 모의 응답으로 수행하는 회귀 검증
 @MainActor

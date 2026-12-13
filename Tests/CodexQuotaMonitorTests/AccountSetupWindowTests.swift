@@ -1,9 +1,11 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 실제 연결 창의 표시·본문 변경·재표시 후 최소 크기 검증
 // 이용처: NSWindow·NSHostingController 조합의 회귀 테스트
 // 사용방법: swift test --filter AccountSetupWindowTests
 import AppKit
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 앱의 창 생성 경로를 사용하는 레이아웃 통합 검증
 @MainActor
@@ -18,7 +20,7 @@ final class AccountSetupWindowTests: XCTestCase {
         XCTAssertTrue(window.isVisible)
         XCTAssertEqual(window.contentMinSize, AccountSetupView.windowSize)
         assertMinimumSize(window)
-        model.path = "/fixture/account"
+        model.path = "/fixture/.codex-account"
         model.reportRegistrationFailure("설정을 반영하지 못했습니다. 다시 시도해 주세요.")
         await Task.yield()
         window.contentView?.layoutSubtreeIfNeeded()

@@ -1,10 +1,14 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderCodex
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 메인 답변 완료 알림·턴별 중복 제거·읽기 경계 검증
 // 이용처: 실제 SQLite·JSONL·세션 모니터 연결 회귀 테스트
 // 사용방법: swift test --filter MainSessionTurnTests
 import Foundation
 import SQLite3
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 명시적 메인 턴 이벤트만 알림으로 이어지는지 확인
 @MainActor

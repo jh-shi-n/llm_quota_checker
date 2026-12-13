@@ -1,3 +1,7 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 기존 설정 창의 실제 선택 표시와 저장소 변경 동기화 검증
 // 이용처: 관찰 호스트·통합 차트·계정 표시의 UI 회귀 검사
 // 사용방법: swift test --filter SettingsPreferencesHostTests
@@ -5,7 +9,6 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 테스트 전용 저장소와 실제 SwiftUI 접근성 컨트롤을 이용한 반영 검증
 @MainActor

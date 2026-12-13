@@ -1,10 +1,13 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 상세 화면 자동 전송 체크박스의 실제 클릭·저장·관찰·롤백 검증
 // 이용처: 초기화 시간 설정 제목 옆 공통 체크박스의 UI 회귀 테스트
 // 사용방법: swift test --filter AutomaticResetPingCheckboxTests
 import AppKit
 import SwiftUI
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 SwiftUI 접근성 입력과 격리된 설정으로 체크 표시 일치 검증
 @MainActor

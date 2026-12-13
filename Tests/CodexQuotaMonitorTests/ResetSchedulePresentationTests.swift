@@ -1,8 +1,9 @@
+@testable import QuotaCore
+@testable import QuotaUI
 // 목적: 요청 없이 초기화 일정의 표시 근거와 만료 처리 검증
 // 이용처: 계정 상세 날짜·카운트다운·안내 문구 회귀 테스트
 // 사용방법: swift test --filter ResetSchedulePresentationTests
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// c2의 고정 시각과 c1·c4의 미확인·이동 시각 비교
 final class ResetSchedulePresentationTests: XCTestCase {

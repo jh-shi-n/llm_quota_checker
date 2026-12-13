@@ -1,10 +1,11 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
 // 목적: 취소된 조회의 마지막 정상 상태 및 재확인 상태 복원 검증
 // 이용처: AccountStore·QuotaRefreshCoordinator 취소 회귀 테스트
 // 사용방법: swift test --filter RefreshCancellationStateTests
 // 실행 예시: swift test --filter RefreshCancellationStateTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 조회 취소 후 화면 상태 복원 검증
 @MainActor
@@ -351,7 +352,7 @@ private actor NestedForcedCancellationSource {
             return AccountState(id: id, email: "nested@example.invalid", planType: "plus",
                 usedPercent: 35, lastUpdated: Date(), status: .normal)
         case 2:
-            return AccountState(id: id, status: .timeout, errorMessage: "timeout")
+            return AccountState(id: id, email: "nested@example.invalid", status: .timeout, errorMessage: "timeout")
         default:
             try await Task.sleep(for: .seconds(30))
             return AccountState(id: id, status: .normal)

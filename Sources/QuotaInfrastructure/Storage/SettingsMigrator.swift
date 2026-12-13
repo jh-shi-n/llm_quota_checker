@@ -1,0 +1,160 @@
+import QuotaCore
+import Foundation
+
+/// v3 keeps stable slot numbers for existing UI bindings. Array order is display order.
+struct SettingsRecord: Codable, Equatable {
+    struct Entry: Codable, Equatable {
+        var index: Int
+        var connection: Connection?
+        // Preserve display preferences on empty slots during migration.
+        var emptyName: String?
+        var emptyVisible: Bool?
+    }
+
+    let schemaVersion: Int
+    let hasRegisteredAccount: Bool
+    let firstAccountRegisteredAt: Date?
+    let accountPathsWereRemoved: Bool
+    let slots: [Entry]
+    let refreshIntervalMinutes: Int
+    let resetReminderMinutes: Int
+    let activityNotificationDurationSeconds: Int
+    let showAccountLabels: Bool
+    let launchAtLogin: Bool
+    let tokenUsageOptions: TokenUsageOptions?
+    let automaticResetPingEnabled: Bool?
+    let automaticRefreshEnabled: Bool?
+    let notchDisplayStyle: String?
+    let pingModel: PingModelSelection?
+
+    @MainActor init(settings: AppPreferencesPayload, history: InstallationHistory, removed: Bool, slots: [Slot]) {
+        schemaVersion = 3
+        hasRegisteredAccount = history.hasRegisteredAccount
+        firstAccountRegisteredAt = history.firstAccountRegisteredAt
+        accountPathsWereRemoved = removed
+        self.slots = settings.accountDisplayOrder.compactMap { id in
+            guard let slot = slots.first(where: { "C\($0.index)" == id }) else { return nil }
+            return Entry(index: slot.index, connection: slot.connection,
+                         emptyName: slot.connection == nil ? settings.accountDisplayNames?[id] : nil,
+                         emptyVisible: slot.connection == nil ? settings.enabledAccountIDs.contains(id) : nil)
+        }
+        refreshIntervalMinutes = settings.refreshIntervalMinutes
+        resetReminderMinutes = settings.resetReminderMinutes
+        activityNotificationDurationSeconds = settings.activityNotificationDurationSeconds
+        showAccountLabels = settings.showAccountLabels
+        launchAtLogin = settings.launchAtLogin
+        tokenUsageOptions = settings.tokenUsageOptions
+        automaticResetPingEnabled = settings.automaticResetPingEnabled
+        automaticRefreshEnabled = settings.automaticRefreshEnabled
+        notchDisplayStyle = settings.notchDisplayStyle
+        pingModel = settings.pingModel
+    }
+
+    // Keep decoding the flat v3 preview written by early 0.7 builds.
+    private struct Grouped: Codable {
+        struct Refresh: Codable { let automatic: Bool?; let intervalMinutes: Int }
+        struct Reset: Codable { let reminderMinutes: Int; let autoPing: Bool?; let pingModel: PingModelSelection? }
+        struct Display: Codable {
+            let notchStyle: String?
+            let showNames: Bool
+            let tokenChart: String?
+            let tokenRangeMonths: Int?
+            let weeklyStyle: TokenChartStyle?
+        }
+        struct Notifications: Codable { let activityToastSeconds: Int }
+        struct App: Codable { let launchAtLogin: Bool }
+        struct Installation: Codable {
+            let hasRegisteredAccount: Bool?
+            let firstConnectedAt: Date?
+            let accountPathsWereRemoved: Bool?
+        }
+        let schemaVersion: Int
+        let slots: [Entry]
+        let refresh: Refresh
+        let resetTime: Reset
+        let display: Display
+        let notifications: Notifications
+        let app: App
+        let installation: Installation
+    }
+
+    private enum Format: CodingKey { case refresh }
+
+    static func read(_ data: Data, decoder: JSONDecoder) throws -> Self {
+        struct Header: Decodable {
+            let grouped: Bool
+            init(from decoder: Decoder) throws {
+                grouped = try decoder.container(keyedBy: Format.self).contains(.refresh)
+            }
+        }
+        if try decoder.decode(Header.self, from: data).grouped {
+            return Self(try decoder.decode(Grouped.self, from: data))
+        }
+        return try decoder.decode(Self.self, from: data)
+    }
+
+    private init(_ record: Grouped) {
+        schemaVersion = record.schemaVersion
+        slots = record.slots
+        firstAccountRegisteredAt = record.installation.firstConnectedAt
+        hasRegisteredAccount = record.installation.hasRegisteredAccount
+            ?? (firstAccountRegisteredAt != nil || slots.contains { $0.connection != nil })
+        accountPathsWereRemoved = record.installation.accountPathsWereRemoved ?? false
+        automaticRefreshEnabled = record.refresh.automatic
+        refreshIntervalMinutes = record.refresh.intervalMinutes
+        automaticResetPingEnabled = record.resetTime.autoPing
+        resetReminderMinutes = record.resetTime.reminderMinutes
+        pingModel = record.resetTime.pingModel
+        notchDisplayStyle = record.display.notchStyle
+        showAccountLabels = record.display.showNames
+        launchAtLogin = record.app.launchAtLogin
+        activityNotificationDurationSeconds = record.notifications.activityToastSeconds
+        if let chart = record.display.tokenChart {
+            var options = TokenUsageOptions(chartStyle: record.display.weeklyStyle ?? .bar,
+                                            retentionMonths: record.display.tokenRangeMonths ?? 12)
+            options.displayMode = TokenUsageDisplayMode(rawValue: chart) ?? .heatmap
+            tokenUsageOptions = options
+        } else { tokenUsageOptions = nil }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try Grouped(
+            schemaVersion: schemaVersion, slots: slots,
+            refresh: .init(automatic: automaticRefreshEnabled, intervalMinutes: refreshIntervalMinutes),
+            resetTime: .init(reminderMinutes: resetReminderMinutes, autoPing: automaticResetPingEnabled, pingModel: pingModel),
+            display: .init(notchStyle: notchDisplayStyle, showNames: showAccountLabels,
+                           tokenChart: tokenUsageOptions?.displayMode.rawValue,
+                           tokenRangeMonths: tokenUsageOptions?.displayRangeMonths, weeklyStyle: tokenUsageOptions?.chartStyle),
+            notifications: .init(activityToastSeconds: activityNotificationDurationSeconds),
+            app: .init(launchAtLogin: launchAtLogin),
+            installation: .init(hasRegisteredAccount: hasRegisteredAccount, firstConnectedAt: firstAccountRegisteredAt,
+                                accountPathsWereRemoved: accountPathsWereRemoved)
+        ).encode(to: encoder)
+    }
+
+    func document() throws -> AppConfigurationDocument {
+        let ordered = slots.sorted { $0.index < $1.index }
+        let connections = slots.compactMap(\.connection)
+        guard schemaVersion == 3, ordered.map(\.index) == Array(1...SlotLayout.capacity),
+              Set(connections.map(\.id)).count == connections.count,
+              Set(connections.map { URL(fileURLWithPath: $0.folderPath).standardizedFileURL.resolvingSymlinksInPath().path }).count == connections.count,
+              connections.allSatisfy({ $0.folderPath.hasPrefix("/") && $0.provider.descriptor != nil }),
+              hasRegisteredAccount || (connections.isEmpty && firstAccountRegisteredAt == nil),
+              !accountPathsWereRemoved || (hasRegisteredAccount && connections.isEmpty)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        var names = [String: String]()
+        for slot in ordered { names["C\(slot.index)"] = slot.connection?.displayName ?? slot.emptyName }
+        let payload = AppPreferencesPayload(
+            accountPaths: ordered.map { $0.connection?.folderPath ?? "" },
+            enabledAccountIDs: ordered.filter { $0.connection?.isVisible ?? $0.emptyVisible ?? true }.map { "C\($0.index)" },
+            accountDisplayOrder: slots.map { "C\($0.index)" }, refreshIntervalMinutes: refreshIntervalMinutes,
+            resetReminderMinutes: resetReminderMinutes, activityNotificationDurationSeconds: activityNotificationDurationSeconds,
+            showAccountLabels: showAccountLabels, launchAtLogin: launchAtLogin, accountDisplayNames: names,
+            tokenUsageOptions: tokenUsageOptions, automaticResetPingEnabled: automaticResetPingEnabled,
+            automaticRefreshEnabled: automaticRefreshEnabled, notchDisplayStyle: notchDisplayStyle, pingModel: pingModel)
+        return AppConfigurationDocument(schemaVersion: 3,
+            installation: InstallationHistory(hasRegisteredAccount: hasRegisteredAccount, firstAccountRegisteredAt: firstAccountRegisteredAt),
+            settings: payload, slots: ordered.map { Slot(index: $0.index, connection: $0.connection) },
+            accountPathsWereRemoved: accountPathsWereRemoved)
+    }
+}

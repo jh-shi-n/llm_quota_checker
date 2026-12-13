@@ -1,6 +1,8 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
 import Combine
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 @MainActor
 final class LaunchAtLoginServiceTests: XCTestCase {

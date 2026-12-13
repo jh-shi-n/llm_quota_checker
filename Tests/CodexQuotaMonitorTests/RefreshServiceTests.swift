@@ -1,6 +1,6 @@
+@testable import QuotaFeatures
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 @MainActor
 final class RefreshServiceTests: XCTestCase {

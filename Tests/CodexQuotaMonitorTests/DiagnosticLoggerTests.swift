@@ -1,3 +1,5 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
 // 목적: 진단 JSONL 보관·검증·실패 격리 테스트
 // 이용처: CodexQuotaMonitorTests XCTest 대상
 // 사용방법: 보관 정책 또는 저장소 동작 변경 시 관련 테스트 실행
@@ -5,7 +7,6 @@
 
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// - 목적: 진단 로그 보관·검증·실패 격리 확인
 final class DiagnosticLoggerTests: XCTestCase {
@@ -253,7 +254,7 @@ final class DiagnosticLoggerTests: XCTestCase {
             }
         }
         XCTAssertEqual(group.wait(timeout: .now() + 10), .success)
-        logger.flush()
+        XCTAssertTrue(logger.flush(timeout: 10))
 
         let rows = try jsonLines(in: directory)
         let generations = rows.compactMap { ($0["fields"] as? [String: Any])?["generation"] as? [String: Any] }

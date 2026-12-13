@@ -1,9 +1,12 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderCodex
+@testable import QuotaFeatures
 // 목적: 서버 우선·당일 로컬 보완과 계정별 결과 격리 검증
 // 이용처: 계정 토큰 조회·그래프 회귀 테스트
 // 사용방법: swift test --filter AccountTokenFallbackTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 @MainActor
 final class AccountTokenFallbackTests: XCTestCase {

@@ -1,10 +1,12 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderClaude
 // 목적: Claude 모델 fallback의 fixture 기반 동작·읽기 제한 검증
 // 이용처: 활성 세션 모델 표시 회귀 방지
 // 사용방법: 임시 홈에 레지스트리·모델 필드만 생성하여 검증
 // 실행 예시: swift test --filter ClaudeTranscriptMetadataTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 Claude 홈과 대화 내용 없이 메타데이터만 검증
 @MainActor

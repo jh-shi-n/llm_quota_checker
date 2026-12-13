@@ -1,9 +1,10 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
 // 목적: 리셋권 중복 사용·응답 유실 재시도·만료 차단 검증
 // 이용처: 리셋권 사용 상태 회귀 테스트
 // 사용방법: swift test --filter ResetCreditRedemptionTests
 // 실행 예시: swift test --filter ResetCreditRedemptionTests
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 리셋권 소모 없이 사용 요청 수명 검증
 @MainActor
@@ -49,6 +50,14 @@ final class ResetCreditRedemptionTests: XCTestCase {
         reconfigured.configurationGeneration += 1
         XCTAssertTrue(store.canUse(credit, for: reconfigured))
         XCTAssertNil(store.message(for: reconfigured))
+    }
+
+    func testIdentityChangeShowsSpecificInstructionWithoutRetryPrompt() async {
+        let store = ResetCreditRedemptionStore()
+        let credit = RateLimitResetCredits.Credit(id: "a")
+        let account = makeAccount(credit)
+        await store.start(credit: credit, account: account, runner: { _, _, _ in .failure(.accountChanged) })?.value
+        XCTAssertEqual(store.message(for: account), CodexQuotaServiceError.accountChanged.localizedDescription)
     }
 
     /// 소멸·가용 상태 변경·목록에서 삭제된 리셋권 사용 차단 검증

@@ -1,7 +1,7 @@
+@testable import QuotaCore
 // 목적: 마지막 소비자 취소와 신규 소비자 가입 간 경쟁의 결정적 재현
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 취소 callback이 멈춘 동안에도 닫힌 조회의 재사용 차단 검증
 final class SharedTaskWaitersTests: XCTestCase {

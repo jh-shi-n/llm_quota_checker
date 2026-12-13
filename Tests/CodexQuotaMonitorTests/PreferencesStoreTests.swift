@@ -1,10 +1,13 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 설정 묶음의 정규화·복원과 SQLite 할당량 캐시의 독립성 검증
 // 이용처: 설정 변경·이관·손상 복구의 회귀 테스트
 // 사용방법: 최종 통합 검증 시 PreferencesStoreTests 실행
 // 실행 예시: swift test --filter PreferencesStoreTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 격리된 설정 도메인과 임시 DB를 이용한 저장 계약 검증
 @MainActor
@@ -354,7 +357,8 @@ final class PreferencesStoreTests: XCTestCase {
                 XCTAssertEqual(store.accountPaths, [original, "", "", ""])
                 XCTAssertEqual(store.enabledAccountIDs, ["C1"])
                 XCTAssertEqual(defaults.data(forKey: PreferencesStore.Keys.settingsBundle), committed)
-                XCTAssertNotNil(store.persistenceError)
+                XCTAssertNil(store.persistenceError)
+                XCTAssertNotNil(store.accountPathError)
             }
             XCTAssertFalse(store.updateAccountPaths([replacement]))
             XCTAssertEqual(defaults.data(forKey: PreferencesStore.Keys.settingsBundle), committed)
@@ -695,6 +699,7 @@ final class PreferencesStoreTests: XCTestCase {
     /// 검증용 계정 폴더 생성과 실패 전파
     private func makeDirectory(at directory: URL) throws -> URL {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
         return directory
     }
 }

@@ -1,3 +1,5 @@
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 기존 설정 창의 자동실행 토글과 실제 서비스 상태 일치 검증
 // 이용처: 시스템 설정 승인·해제 후 화면 갱신의 UI 회귀 테스트
 // 사용방법: swift test --filter LaunchAtLoginSettingsViewTests
@@ -5,7 +7,6 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 SwiftUI 화면의 외부 상태 반영과 사용자 클릭 경계 검증
 @MainActor

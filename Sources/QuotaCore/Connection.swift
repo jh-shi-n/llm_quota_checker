@@ -1,0 +1,81 @@
+import Foundation
+
+public struct Connection: Codable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public let folderPath: String
+    public let provider: ProviderID
+    public let connectedAt: Date
+    public var displayName: String?
+    public var isVisible: Bool
+
+    public init(folderPath: String, provider: ProviderID, connectedAt: Date = Date()) {
+        id = UUID()
+        self.folderPath = folderPath
+        self.provider = provider
+        self.connectedAt = connectedAt
+        isVisible = true
+    }
+}
+
+public struct Slot: Codable, Equatable, Sendable {
+    public let index: Int
+    public var connection: Connection?
+    public init(index: Int, connection: Connection? = nil) {
+        self.index = index
+        self.connection = connection
+    }
+}
+
+public struct ProviderID: RawRepresentable, Hashable, Codable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let id = Self(rawValue: try container.decode(String.self))
+        guard id.descriptor != nil else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unregistered provider")
+        }
+        self = id
+    }
+
+    public static let codex = Self(rawValue: "codex")
+    public static let claude = Self(rawValue: "claude")
+}
+
+public struct ProviderCapabilities: Sendable {
+    public enum SessionMode: Sendable { case recentActivity, liveProcess }
+    public enum TokenScope: Sendable { case serverAccount, localFolder }
+
+    public enum ResetClock: Sendable { case observed, fixed }
+    public enum BadgeTint: Sendable { case white, orange }
+    public let resetClock: ResetClock
+    public let badgeTint: BadgeTint
+    public let serviceName: String
+    public let groupsStatusByProduct: Bool
+    public let usageRestrictions: Bool
+    public let resetCredits: Bool
+    public let windowAnchorPing: Bool
+    public let loginExpiry: Bool
+    public let sessionActivity: SessionMode?
+    public let tokenUsage: TokenScope?
+    public let serviceStatusURL: URL?
+    public let legacyCleanup: Bool
+
+    public init(resetCredits: Bool, windowAnchorPing: Bool, loginExpiry: Bool,
+                sessionActivity: SessionMode?, tokenUsage: TokenScope?, serviceStatusURL: URL?,
+                legacyCleanup: Bool = false, resetClock: ResetClock = .observed,
+                badgeTint: BadgeTint = .white, serviceName: String = "", groupsStatusByProduct: Bool = false, usageRestrictions: Bool = false) {
+        self.usageRestrictions = usageRestrictions
+        self.resetClock = resetClock
+        self.badgeTint = badgeTint
+        self.serviceName = serviceName
+        self.groupsStatusByProduct = groupsStatusByProduct
+        self.legacyCleanup = legacyCleanup
+        self.resetCredits = resetCredits
+        self.windowAnchorPing = windowAnchorPing
+        self.loginExpiry = loginExpiry
+        self.sessionActivity = sessionActivity
+        self.tokenUsage = tokenUsage
+        self.serviceStatusURL = serviceStatusURL
+    }
+}

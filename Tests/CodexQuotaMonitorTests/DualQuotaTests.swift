@@ -1,6 +1,10 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderCodex
+@testable import QuotaFeatures
+@testable import QuotaUI
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 @MainActor
 final class DualQuotaTests: XCTestCase {
@@ -271,10 +275,10 @@ final class DualQuotaTests: XCTestCase {
         await store.refresh(accountID: "C1")
         let stale = store.state(for: "C1")
         XCTAssertEqual(stale?.status, .error)
-        XCTAssertEqual(stale?.primaryRemainingPercent, 80)
-        XCTAssertEqual(stale?.secondaryRemainingPercent, 40)
-        XCTAssertEqual(stale?.primaryResetAt, primaryReset)
-        XCTAssertEqual(stale?.secondaryResetAt, secondaryReset)
+        XCTAssertNil(stale?.primaryRemainingPercent)
+        XCTAssertNil(stale?.secondaryRemainingPercent)
+        XCTAssertNil(stale?.primaryResetAt)
+        XCTAssertNil(stale?.secondaryResetAt)
     }
 
     private func makeTemporaryDirectory() throws -> URL {

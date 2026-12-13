@@ -65,6 +65,9 @@ fi
     exit 2
 }
 
+# 로컬과 CI 모두 앱을 만들기 전에 모듈 의존성 규칙을 확인한다.
+bash "$script_dir/check_architecture.sh"
+
 mkdir -p "$destination_dir"
 if [[ -e "$target_app" ]]; then
     [[ -d "$target_app" && -d "$target_app/Contents" ]] || {
@@ -175,9 +178,12 @@ cp -- "$binary" "$stage_app/Contents/MacOS/CodexQuotaMonitor"
 cp -- "$info_plist" "$stage_app/Contents/Info.plist"
 cp -- "$app_icon" "$stage_app/Contents/Resources/AppIcon.icns"
 # 서비스 표정 SVG의 Swift 패키지 리소스 번들 포함
-resource_bundle="$build_bin_path/CodexQuotaMonitor_CodexQuotaMonitorKit.bundle"
+resource_bundle="$build_bin_path/CodexQuotaMonitor_QuotaUI.bundle"
 [[ -d "$resource_bundle" ]] || { print -u2 "Resource bundle not found: $resource_bundle"; exit 1; }
-cp -R -- "$resource_bundle" "$stage_app/Contents/Resources/"
+infra_bundle="$build_bin_path/CodexQuotaMonitor_QuotaInfrastructure.bundle"
+helper=$(find "$infra_bundle" -name app-update.sh -type f -print -quit)
+[[ -r "$helper" ]] || { print -u2 "Missing update helper in $infra_bundle"; exit 1; }
+cp -R -- "$resource_bundle" "$infra_bundle" "$stage_app/Contents/Resources/"
 chmod 755 "$stage_app/Contents/MacOS/CodexQuotaMonitor"
 
 [[ -x "$stage_app/Contents/MacOS/CodexQuotaMonitor" ]] || {

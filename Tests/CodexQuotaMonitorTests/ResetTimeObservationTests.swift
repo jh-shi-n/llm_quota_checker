@@ -1,9 +1,11 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 초기화 시각 관측과 계정 상태 반영의 회귀 검증
 // 이용처: Swift 테스트 통합 실행
 // 사용방법: swift test
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 추가 서버 조회 없이 수행하는 관측 판정과 표시 검증
 @MainActor
@@ -211,7 +213,7 @@ final class ResetTimeObservationTests: XCTestCase {
         XCTAssertEqual(store.state(for: "C1")?.secondaryResetObservation, .movingObserved)
         XCTAssertEqual(store.state(for: "C2")?.primaryResetObservation, .checking)
 
-        await source.set(AccountState(id: "C1", status: .timeout))
+        await source.set(AccountState(id: "C1", email: "first@example.test", status: .timeout))
         await store.refresh(accountID: "C1")
         XCTAssertEqual(store.state(for: "C1")?.primaryResetObservation, .stableObserved)
         XCTAssertEqual(store.state(for: "C1")?.lastUpdated, clock.now)
