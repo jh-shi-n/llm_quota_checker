@@ -7,6 +7,17 @@ import XCTest
 
 /// 개발 빌드 리소스에 의존하지 않는 앱 시작 검증
 final class AppStartupValidatorTests: XCTestCase {
+    @MainActor func testPackagedApplicationWhenSupplied() throws {
+        guard let path = ProcessInfo.processInfo.environment["QUOTA_PACKAGED_APP"] else { return }
+        let bundle = try XCTUnwrap(Bundle(url: URL(fileURLWithPath: path)))
+        try AppStartupValidator.validate(bundle: bundle)
+        XCTAssertNotNil(AppUpdateInstaller.helperResourceURL(installedResources: bundle.resourceURL, isApplication: true))
+        for tab in SettingsTab.allCases {
+            XCTAssertNotNil(SettingsTab.loadIcon(named: tab.resourceName, resourcesURL: bundle.resourceURL,
+                fallbackBundle: { XCTFail("설치 앱 리소스 누락"); return .main }))
+        }
+    }
+
     /// 정상 설치 리소스의 승인 및 helper 누락 시 APP-003 구분 검증
     func testMissingInstalledResourceHasStartupCodeBeforeModuleFallback() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -22,7 +33,7 @@ final class AppStartupValidatorTests: XCTestCase {
             .write(to: contents.appendingPathComponent("Info.plist"))
         for name in ["app-update.sh", "token-history-schema.sql", "menu-bar-template.svg",
                      "probe-airplane.svg", "service-status-smile.svg", "service-status-sad.svg",
-                        "settings-tab-general.svg", "settings-tab-accounts.svg",
+                        "settings-tab-general.svg", "settings-tab-accounts.svg", "settings-tab-quota.svg",
                         "settings-tab-display.svg", "settings-tab-notifications.svg"] {
             try Data("fixture".utf8).write(to: resources.appendingPathComponent(name))
         }

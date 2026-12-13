@@ -238,7 +238,6 @@ final class ClaudeIntegrationTests: XCTestCase {
             "setup_can_finish": model.canFinish, "registered_slot": "C1", "codex_cache_written": preferences.quotaSnapshot(for: home) != nil]
         try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: "/private/tmp/claude-quota-live-result.json"))
         let currentSessions = sessions
-        ClaudeTelemetryServer.shared.configure(store.configs)
         let previousLoader = AccountTokenUsageStore.shared.loader
         AccountTokenUsageStore.shared.loader = { current in
             await ClaudeTokenUsageProvider().fetch(for: AccountConfig(id: current.id, home: home, position: .left), expectedEmail: current.email)

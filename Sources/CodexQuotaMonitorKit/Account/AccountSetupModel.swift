@@ -17,6 +17,7 @@ public final class AccountSetupModel: ObservableObject {
     @Published public var path: String = "" {
         didSet {
             if path != oldValue {
+                selectedProvider = nil
                 discoveryMessage = nil
                 cancelCheck()
             }
@@ -29,11 +30,23 @@ public final class AccountSetupModel: ObservableObject {
     @Published public private(set) var discoveryMessage: String?
     @Published public private(set) var isRegistering = false
     /// 입력 폴더의 CLI 제공자 판별
-    public var detectedProvider: AccountProvider { .detect(home: URL(fileURLWithPath: validator.normalizedPath(path))) }
+    public let suggestions: [String]
+    @Published public var selectedProvider: AccountProvider? {
+        didSet { if oldValue != selectedProvider { cancelCheck() } }
+    }
+    public var matches: [AccountProvider] {
+        let normalized = validator.normalizedPath(path)
+        return normalized.isEmpty ? [] : ProviderRegistry.detect(URL(fileURLWithPath: normalized))
+    }
+    public var detectedProvider: AccountProvider? {
+        let detected = matches
+        return selectedProvider ?? (detected.count == 1 ? detected.first : nil)
+    }
+    public private(set) var verifiedProvider: AccountProvider?
     public let isRecovery: Bool
 
     public var canCheck: Bool { !validator.normalizedPath(path).isEmpty && phase != .checking && !isRegistering }
-    public var canFinish: Bool { phase == .connected && verifiedPath == validator.normalizedPath(path) && !isRegistering }
+    public var canFinish: Bool { (phase == .connected || phase == .failed) && verifiedPath == validator.normalizedPath(path) && !isRegistering }
     private let validator: AccountPathValidator
     private let checker: AccountSetupChecker
     private var verifiedPath: String?
@@ -45,8 +58,11 @@ public final class AccountSetupModel: ObservableObject {
     public init(
         validator: AccountPathValidator = .live,
         isRecovery: Bool = false,
+        excluding paths: [String] = [],
         checker: @escaping AccountSetupChecker = { await AccountQuotaService.state(for: $0) }
     ) {
+        self.suggestions = ProviderRegistry.suggestions(home: validator.homeDirectory,
+            environment: ProcessInfo.processInfo.environment, excluding: paths)
         self.validator = validator
         self.isRecovery = isRecovery
         self.checker = checker
@@ -56,8 +72,7 @@ public final class AccountSetupModel: ObservableObject {
     public func discoverDefaultAccount() async {
         guard !didAttemptDiscovery, revision == 0, path.isEmpty, phase == .idle else { return }
         didAttemptDiscovery = true
-        let candidate = validator.homeDirectory.appendingPathComponent(".codex").path
-        guard validator.validate(candidate) == .valid else {
+        guard let candidate = suggestions.first(where: { validator.validate($0) == .valid }) else {
             discoveryMessage = "기본 계정을 찾지 못했습니다. Codex 또는 Claude에서 경로를 확인하거나 폴더를 선택해 주세요."
             return
         }
@@ -69,7 +84,7 @@ public final class AccountSetupModel: ObservableObject {
         if phase == .connected {
             discoveryMessage = "기본 계정을 찾았습니다. 연결할 계정을 확인한 뒤 ‘이 계정 연결’을 눌러 주세요."
         } else if phase == .failed {
-            discoveryMessage = "기본 폴더의 계정을 확인하지 못했습니다. 로그인 상태를 확인하거나 다른 경로를 입력해 주세요."
+            discoveryMessage = "기본 폴더의 연결 상태를 확인해 주세요."
         }
     }
 
@@ -84,21 +99,28 @@ public final class AccountSetupModel: ObservableObject {
             message = validation.userMessage ?? "계정 폴더를 선택해 주세요."
             return
         }
+        guard let provider = detectedProvider, matches.contains(provider) else {
+            phase = .failed
+            message = matches.isEmpty ? "지원하지 않는 폴더입니다." : "연결할 서비스를 선택해 주세요."
+            return
+        }
         let current = revision
         phase = .checking
-        let config = AccountConfig(id: "C1", home: URL(fileURLWithPath: normalized), position: .left)
+        let config = AccountConfig(id: "C1", home: URL(fileURLWithPath: normalized), position: .left, provider: provider)
         let checker = self.checker
         let task = Task { await checker(config) }
         operation = task
         let account = await task.value
         guard revision == current, normalized == validator.normalizedPath(path), !Task.isCancelled else { return }
         operation = nil
+        verifiedProvider = provider
+        verifiedPath = normalized
         guard account.status == .normal else {
             phase = .failed
-            message = account.errorMessage ?? Self.failureMessage(for: account.status)
+            let reason = account.errorMessage ?? Self.failureMessage(for: account.status)
+            message = "확인 필요 · " + reason + " 폴더를 저장하면 다음 조회에서 다시 확인합니다."
             return
         }
-        verifiedPath = normalized
         connectedAccount = account
         message = account.email.map { "\($0) 계정의 연결을 확인했습니다." } ?? "계정 연결을 확인했습니다."
         if account.provider == .claude, account.primaryUsedPercent == nil, account.secondaryUsedPercent == nil {
@@ -138,6 +160,7 @@ public final class AccountSetupModel: ObservableObject {
         revision += 1
         operation?.cancel()
         operation = nil
+        verifiedProvider = nil
         verifiedPath = nil
         connectedAccount = nil
         message = nil
@@ -149,8 +172,8 @@ public final class AccountSetupModel: ObservableObject {
     /// 인증·설치·네트워크 실패의 사용자 안내 변환
     private static func failureMessage(for status: AccountStatus) -> String {
         switch status {
-        case .loginRequired: return AppErrorCode.accountAuthentication.message("선택한 폴더의 Codex 계정에 로그인한 뒤 다시 확인해 주세요.")
-        case .codexNotFound: return AppErrorCode.cliMissing.message("Codex CLI를 찾지 못했습니다. 설치한 뒤 다시 확인해 주세요.")
+        case .loginRequired: return AppErrorCode.accountAuthentication.message("선택한 폴더의 계정에 로그인한 뒤 다시 확인해 주세요.")
+        case .codexNotFound: return AppErrorCode.cliMissing.message("CLI를 찾지 못했습니다. 설치한 뒤 다시 확인해 주세요.")
         case .timeout: return AppErrorCode.cliTimeout.message("연결 확인 시간이 초과되었습니다. 네트워크 상태를 확인하고 다시 시도해 주세요.")
         default: return AppErrorCode.cliTransport.message("할당량을 확인하지 못했습니다. 계정 폴더와 로그인 상태를 확인해 주세요.")
         }

@@ -7,13 +7,14 @@ import SwiftUI
 
 /// 표시 순서와 번들 아이콘을 공유하는 설정 탭
 public enum SettingsTab: String, CaseIterable, Sendable {
-    case general, accounts, display, notifications
+    case general, accounts, quota, display, notifications
 
     /// 상단 탭의 한글 제목 제공
     public var title: String {
         switch self {
         case .general: "일반"
         case .accounts: "계정"
+        case .quota: "할당량"
         case .display: "표시"
         case .notifications: "알림"
         }

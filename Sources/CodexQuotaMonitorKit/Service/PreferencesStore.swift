@@ -1,6 +1,10 @@
 // 목적: 네 계정 모니터의 사용자 설정 로드·정규화·영속화
 import Combine
 import Foundation
+import QuotaInfrastructure
+import QuotaCore
+import ProviderCodex
+import QuotaFeatures
 
 /// 목적: 네 계정 모니터의 사용자 설정 정규화·저장·제공
 /// 제한: 인증 파일 읽기 제외
@@ -82,7 +86,7 @@ public final class PreferencesStore: ObservableObject {
         }
     }
 
-    public static let accountPathCount = 4
+    public static let accountPathCount = SlotLayout.capacity
     /// 기본 표시 계정 ID: C1–C4
     nonisolated public static let stableAccountIDs = ["C1", "C2", "C3", "C4"]
     /// 초기 활성 계정 ID: 전체 계정
@@ -116,6 +120,29 @@ public final class PreferencesStore: ObservableObject {
     @Published public private(set) var persistenceError: String?
     /// 자동 전송 선택의 저장 성공 이후에만 예약·권한 동작 연결
     public var onAutomaticResetPingChanged: (@MainActor (Bool) -> Void)?
+
+    @Published public private(set) var pingModel = PingModelSelection.automatic
+    public func updatePingModel(_ value: String) {
+        let slug = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !settingsLoadFailed, slug.isEmpty || PingModelResolver.isValid(slug) else { return }
+        pingModel = PingModelSelection(identifier: slug)
+        persist()
+    }
+
+    public private(set) var slots: [Slot] = []
+    public var accountConfigs: [AccountConfig] {
+        slots.map { slot in
+            let id = "C\(slot.index)"
+            let position: AccountPosition = slot.index <= SlotLayout.perSide ? .left : .right
+            guard let connection = slot.connection else { return .unconfigured(id: id, position: position) }
+            return AccountConfig(id: id, home: URL(fileURLWithPath: connection.folderPath),
+                                 position: position, provider: connection.provider)
+        }
+    }
+    public var monitoredAccounts: [AccountConfig] {
+        let ids = SlotLayout.monitoredIDs(slots)
+        return accountConfigs.filter { config in ids.contains { config.id == "C\($0)" } }
+    }
 
     private let userDefaults: UserDefaults
     private let configurationFile: AppConfigurationFile?
@@ -163,7 +190,7 @@ public final class PreferencesStore: ObservableObject {
         self.userDefaults = userDefaults
         self.configurationFile = configurationFile
         self.configurationFileWasPresentAtLaunch = configurationFile?.exists ?? true
-        self.quotaStore = (quotaDatabaseURL ?? (userDefaults === UserDefaults.standard ? TokenUsageSnapshotCache.defaultDatabaseURL : nil))
+        self.quotaStore = (quotaDatabaseURL ?? (userDefaults === UserDefaults.standard ? AppPaths.defaultDatabaseURL : nil))
             .map { SQLiteQuotaSnapshotStore(databaseURL: $0) }
         self.homeDirectory = homeDirectory.standardizedFileURL
         self.fileSystem = fileSystem
@@ -174,7 +201,14 @@ public final class PreferencesStore: ObservableObject {
         var bundle: SettingsBundle?
         var loadError: String?
         do {
-            if let raw = userDefaults.object(forKey: Keys.settingsBundle) {
+            let file = try configurationFile?.read()
+            if let file, file.schemaVersion == 3 {
+                savedSettings = file.settings
+                slots = file.slots ?? []
+                hasRegisteredAccount = file.installation?.hasRegisteredAccount ?? false
+                firstAccountRegisteredAt = file.installation?.firstAccountRegisteredAt
+                accountPathsWereRemoved = file.accountPathsWereRemoved == true
+            } else if let raw = userDefaults.object(forKey: Keys.settingsBundle) {
                 guard let data = raw as? Data else { throw CocoaError(.coderReadCorrupt) }
                 let loaded = try JSONDecoder().decode(SettingsBundle.self, from: data)
                 guard loaded.schemaVersion == 1, loaded.settings.accountPaths.count == Self.accountPathCount,
@@ -185,7 +219,7 @@ public final class PreferencesStore: ObservableObject {
                 else { throw CocoaError(.coderReadCorrupt) }
                 bundle = loaded
                 savedSettings = loaded.settings
-            } else if let document = try configurationFile?.read() {
+            } else if let document = file {
                 savedSettings = document.settings
                 self.hasRegisteredAccount = document.installation?.hasRegisteredAccount ?? false
                 self.firstAccountRegisteredAt = document.installation?.firstAccountRegisteredAt
@@ -198,11 +232,6 @@ public final class PreferencesStore: ObservableObject {
         self.persistenceError = loadError
         self.committedBundle = bundle
         if let bundle {
-            for key in [Keys.accountPaths, Keys.enabledAccountIDs, Keys.accountDisplayOrder, Keys.accountDisplayNames,
-                        Keys.refreshIntervalMinutes, Keys.resetReminderMinutes, Keys.automaticResetPingEnabled, Keys.automaticRefreshEnabled, Keys.launchAtLogin,
-                        Keys.showAccountLabels, Keys.notchDisplayStyle, Keys.activityNotificationDurationSeconds] {
-                userDefaults.removeObject(forKey: key)
-            }
             self.hasRegisteredAccount = bundle.hasRegisteredAccount
             self.firstAccountRegisteredAt = bundle.firstAccountRegisteredAt
             self.accountPathsWereRemoved = bundle.accountPathsWereRemoved == true
@@ -220,6 +249,7 @@ public final class PreferencesStore: ObservableObject {
             settingsLoadFailed = true
             persistenceError = loadError
         }
+        pingModel = savedSettings?.pingModel ?? .automatic
         let values = savedSettings?.preferenceValues
         let readSetting: (String) -> Any? = { key in
             if loadError != nil { return nil }
@@ -276,8 +306,18 @@ public final class PreferencesStore: ObservableObject {
         self.quotaSnapshotsStorage = Self.decodedQuotaSnapshots(rawQuotaSnapshots, homeDirectory: self.homeDirectory)
 
         isFirstLaunch = !configurationFileWasPresentAtLaunch && !hasRegisteredAccount && !hasRegisteredAccounts
-        // 설정 인코딩 후 등록 이력 파일을 먼저 반영하고 UserDefaults 갱신
-        if loadError == nil { persist() }
+        slots = SettingsMigrator.slots(for: currentPayload, previous: slots)
+        if loadError == nil, persist(), configurationFile != nil || bundle != nil {
+            if configurationFile != nil, let legacy = userDefaults.data(forKey: Keys.settingsBundle), bundle != nil {
+                userDefaults.set(legacy, forKey: Keys.settingsBundle + ".backup")
+                userDefaults.removeObject(forKey: Keys.settingsBundle)
+            }
+            for key in [Keys.accountPaths, Keys.enabledAccountIDs, Keys.accountDisplayOrder, Keys.accountDisplayNames,
+                        Keys.refreshIntervalMinutes, Keys.resetReminderMinutes, Keys.automaticResetPingEnabled, Keys.automaticRefreshEnabled,
+                        Keys.launchAtLogin, Keys.showAccountLabels, Keys.notchDisplayStyle, Keys.activityNotificationDurationSeconds] {
+                userDefaults.removeObject(forKey: key)
+            }
+        }
         if let quotaStore, !settingsLoadFailed {
             let legacy = quotaSnapshotsStorage
             let previous = cacheTask
@@ -299,7 +339,7 @@ public final class PreferencesStore: ObservableObject {
                     for (path, snapshot) in restored where !self.modifiedCachePaths.contains(path) {
                         self.quotaSnapshotsStorage[path] = snapshot
                     }
-                    if rawQuotaSnapshots != nil && bundle != nil { self.userDefaults.removeObject(forKey: Keys.lastSuccessfulQuotaSnapshots) }
+                    if rawQuotaSnapshots != nil && (bundle != nil || self.configurationFile != nil) { self.userDefaults.removeObject(forKey: Keys.lastSuccessfulQuotaSnapshots) }
                     self.cleanupQuotaSnapshots()
                     self.onQuotaSnapshotsRestored?()
                 } catch {
@@ -492,7 +532,7 @@ public final class PreferencesStore: ObservableObject {
 
     /// 최초 연결 확인 후 경로·표시·등록 이력을 동일 묶음으로 반영
     @discardableResult
-    public func registerAccountPaths(_ paths: [String], enabledIDs: [String]? = nil, now: Date = Date()) -> Bool {
+    public func registerAccountPaths(_ paths: [String], enabledIDs: [String]? = nil, now: Date = Date(), choices: [String: AccountProvider] = [:]) -> Bool {
         guard !settingsLoadFailed, paths.count == Self.accountPathCount,
               now.timeIntervalSince1970.isFinite else { return false }
         let normalized = paths.map { normalizedAccountPath($0) }
@@ -504,10 +544,30 @@ public final class PreferencesStore: ObservableObject {
                 return false
             }
         }
+        var seen = Set<String>()
+        var providers = [String: AccountProvider]()
+        for (index, path) in normalized.enumerated() where !path.isEmpty {
+            let folder = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            guard seen.insert(folder.path).inserted else {
+                persistenceError = "이미 다른 슬롯에 연결된 폴더입니다."
+                return false
+            }
+            guard path != accountPaths[index] else { continue }
+            let matches = ProviderRegistry.detect(folder)
+            guard let provider = choices[path] ?? (matches.count == 1 ? matches.first : nil),
+                  matches.contains(provider) else {
+                persistenceError = matches.isEmpty ? "지원하지 않는 폴더입니다." : "연결할 서비스를 선택해 주세요."
+                return false
+            }
+            providers[path] = provider
+        }
         let previous = currentPayload
         let previousRegistered = hasRegisteredAccount
         let previousDate = firstAccountRegisteredAt
         let previousRemoved = accountPathsWereRemoved
+        for index in normalized.indices where !accountPaths[index].isEmpty && normalized[index] != accountPaths[index] {
+            accountDisplayNames[Self.stableAccountIDs[index]] = nil
+        }
         accountPaths = normalized
         accountPathsWereRemoved = false
         if let enabledIDs { enabledAccountIDs = Self.normalizedAccountIDs(enabledIDs) }
@@ -515,7 +575,7 @@ public final class PreferencesStore: ObservableObject {
             hasRegisteredAccount = true
             firstAccountRegisteredAt = now
         }
-        guard persist() else {
+        guard persist(choices: providers) else {
             restore(previous)
             hasRegisteredAccount = previousRegistered
             firstAccountRegisteredAt = previousDate
@@ -526,7 +586,7 @@ public final class PreferencesStore: ObservableObject {
     }
 
     /// 기존 계정 보존 및 동일 폴더 재연결 시 슬롯 재사용과 표시 활성화
-    public func registerAccount(path: String, now: Date = Date()) -> String? {
+    public func registerAccount(path: String, now: Date = Date(), provider: AccountProvider? = nil) -> String? {
         guard !settingsLoadFailed else { return nil }
         let normalized = normalizedAccountPath(path)
         guard validateAccountPath(normalized) == .valid else {
@@ -546,7 +606,7 @@ public final class PreferencesStore: ObservableObject {
         let id = Self.stableAccountIDs[index]
         var enabled = enabledAccountIDs
         if !enabled.contains(id) { enabled.append(id) }
-        return registerAccountPaths(paths, enabledIDs: enabled, now: now) ? id : nil
+        return registerAccountPaths(paths, enabledIDs: enabled, now: now, choices: provider.map { [normalized: $0] } ?? [:]) ? id : nil
     }
 
     /// 변경된 경로만 검증하고 모든 슬롯을 하나의 설정 묶음으로 반영
@@ -564,9 +624,14 @@ public final class PreferencesStore: ObservableObject {
         if normalized.contains(where: { !$0.isEmpty }) { return registerAccountPaths(normalized) }
         let previousRemoved = accountPathsWereRemoved
         let previousPaths = accountPaths
+        let previousNames = accountDisplayNames
+        for index in accountPaths.indices where !accountPaths[index].isEmpty {
+            accountDisplayNames[Self.stableAccountIDs[index]] = nil
+        }
         if hasRegisteredAccount { accountPathsWereRemoved = true }
         accountPaths = normalized
         guard persist() else {
+            accountDisplayNames = previousNames
             accountPaths = previousPaths
             accountPathsWereRemoved = previousRemoved
             return false
@@ -653,18 +718,24 @@ public final class PreferencesStore: ObservableObject {
 
     /// 현재 설정의 메모리 반영 완료; 디스크 저장은 UserDefaults의 비동기 처리
     @discardableResult
-    public func persist() -> Bool {
+    public func persist(choices: [String: AccountProvider] = [:]) -> Bool {
         guard !settingsLoadFailed else { return false }
         let candidate = SettingsBundle(settings: currentPayload,
             hasRegisteredAccount: hasRegisteredAccount, firstAccountRegisteredAt: firstAccountRegisteredAt,
             accountPathsWereRemoved: accountPathsWereRemoved ? true : nil)
         do {
-            let data = try JSONEncoder().encode(candidate)
-            try configurationFile?.saveInstallation(InstallationHistory(
-                hasRegisteredAccount: candidate.hasRegisteredAccount,
-                firstAccountRegisteredAt: candidate.firstAccountRegisteredAt
-            ))
-            if candidate != committedBundle { userDefaults.set(data, forKey: Keys.settingsBundle) }
+            let nextSlots = SettingsMigrator.slots(for: candidate.settings, previous: slots, choices: choices)
+            if let configurationFile {
+                try configurationFile.saveV3(settings: candidate.settings, history: InstallationHistory(
+                    hasRegisteredAccount: candidate.hasRegisteredAccount, firstAccountRegisteredAt: candidate.firstAccountRegisteredAt
+                ), removed: accountPathsWereRemoved, slots: nextSlots)
+            } else if candidate != committedBundle {
+                userDefaults.set(try JSONEncoder().encode(candidate), forKey: Keys.settingsBundle)
+            }
+            for old in slots.compactMap(\.connection) where !candidate.settings.accountPaths.contains(old.folderPath) {
+                removeQuotaSnapshot(for: old.folderPath)
+            }
+            slots = nextSlots
             committedBundle = candidate
             persistenceError = nil
             cleanupQuotaSnapshots()
@@ -689,11 +760,12 @@ public final class PreferencesStore: ObservableObject {
             activityNotificationDurationSeconds: activityNotificationDurationSeconds,
             showAccountLabels: showAccountLabels, launchAtLogin: launchAtLogin,
             accountDisplayNames: accountDisplayNames, tokenUsageOptions: tokenUsageOptions,
-            automaticResetPingEnabled: automaticResetPingEnabled, automaticRefreshEnabled: automaticRefreshEnabled, notchDisplayStyle: notchDisplayStyle.rawValue)
+            automaticResetPingEnabled: automaticResetPingEnabled, automaticRefreshEnabled: automaticRefreshEnabled, notchDisplayStyle: notchDisplayStyle.rawValue, pingModel: pingModel)
     }
 
     /// 인코딩 실패 시 직전 정상 설정 복원
     private func restore(_ value: AppPreferencesPayload) {
+        pingModel = value.pingModel ?? .automatic
         tokenUsageOptions = value.tokenUsageOptions ?? TokenUsageOptions()
         accountPaths = value.accountPaths
         enabledAccountIDs = value.enabledAccountIDs

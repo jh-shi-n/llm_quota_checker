@@ -29,13 +29,17 @@ public struct TokenUsageOptions: Codable, Equatable, Sendable {
     public static let maximumHistoryDays = 367
     public var weeklyChartEnabled: Bool
     public var chartStyle: TokenChartStyle
-    public var retentionMonths: Int
+    public var displayRangeMonths: Int
+    public var retentionMonths: Int {
+        get { displayRangeMonths }
+        set { displayRangeMonths = newValue }
+    }
 
     /// 기존 사용자의 잔디 유지 및 1년 보관 기본값 구성
     public init(weeklyChartEnabled: Bool = false, chartStyle: TokenChartStyle = .bar, retentionMonths: Int = 12) {
         self.weeklyChartEnabled = weeklyChartEnabled
         self.chartStyle = chartStyle
-        self.retentionMonths = Self.retentionChoices.contains(retentionMonths) ? retentionMonths : 12
+        self.displayRangeMonths = Self.retentionChoices.contains(retentionMonths) ? retentionMonths : 12
     }
 
     /// 기존 저장 필드와 통합 표시 선택의 양방향 변환 및 잔디 전환 시 이전 차트 형태 보존
@@ -48,7 +52,14 @@ public struct TokenUsageOptions: Codable, Equatable, Sendable {
         }
     }
 
-    private enum CodingKeys: String, CodingKey { case weeklyChartEnabled, chartStyle, retentionMonths }
+    private enum CodingKeys: String, CodingKey { case weeklyChartEnabled, chartStyle, retentionMonths, displayRangeMonths }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(weeklyChartEnabled, forKey: .weeklyChartEnabled)
+        try values.encode(chartStyle, forKey: .chartStyle)
+        try values.encode(displayRangeMonths, forKey: .displayRangeMonths)
+    }
 
     /// 이전 파일의 누락 필드와 알 수 없는 선택값을 기본값으로 복원
     public init(from decoder: Decoder) throws {
@@ -56,7 +67,8 @@ public struct TokenUsageOptions: Codable, Equatable, Sendable {
         self.init(
             weeklyChartEnabled: try values.decodeIfPresent(Bool.self, forKey: .weeklyChartEnabled) ?? false,
             chartStyle: TokenChartStyle(rawValue: try values.decodeIfPresent(String.self, forKey: .chartStyle) ?? "bar") ?? .bar,
-            retentionMonths: try values.decodeIfPresent(Int.self, forKey: .retentionMonths) ?? 12
+            retentionMonths: try values.decodeIfPresent(Int.self, forKey: .displayRangeMonths)
+                ?? values.decodeIfPresent(Int.self, forKey: .retentionMonths) ?? 12
         )
     }
 

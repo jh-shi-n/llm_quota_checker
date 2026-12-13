@@ -351,7 +351,7 @@ private actor NestedForcedCancellationSource {
             return AccountState(id: id, email: "nested@example.invalid", planType: "plus",
                 usedPercent: 35, lastUpdated: Date(), status: .normal)
         case 2:
-            return AccountState(id: id, status: .timeout, errorMessage: "timeout")
+            return AccountState(id: id, email: "nested@example.invalid", status: .timeout, errorMessage: "timeout")
         default:
             try await Task.sleep(for: .seconds(30))
             return AccountState(id: id, status: .normal)

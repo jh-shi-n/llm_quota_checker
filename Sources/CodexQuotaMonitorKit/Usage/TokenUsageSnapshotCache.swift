@@ -1,4 +1,5 @@
 import Foundation
+import QuotaInfrastructure
 
 /// 목적: 계정별 토큰 사용량 스냅샷 캐시
 /// 이용처: 앱 대시보드의 마지막 성공 조회 결과
@@ -8,17 +9,7 @@ public actor TokenUsageSnapshotCache {
     public static let snapshotLifetime: TimeInterval = 14 * 24 * 60 * 60
 
     /// 앱 전용 Application Support 저장소 경로
-    public static var defaultDatabaseURL: URL {
-        let supportDirectory = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support", isDirectory: true)
-        return supportDirectory
-            .appendingPathComponent("CodexQuotaMonitor", isDirectory: true)
-            .appendingPathComponent("token-usage.sqlite", isDirectory: false)
-            .standardizedFileURL
-    }
+    public static var defaultDatabaseURL: URL { AppPaths.defaultDatabaseURL }
 
     /// 정리 실패의 호출자 조회 경계; 다음 주기의 성공 시 해제
     public var hasCleanupFailure: Bool { persistence?.hasCleanupFailure ?? false }

@@ -9,6 +9,34 @@ import XCTest
 /// CLI 응답과 로컬 기록을 제어한 새로고침 통합 검증
 @MainActor
 final class ClaudeManualRefreshTests: XCTestCase {
+    func testReadOnlyRefreshUsesDisposableWorkspace() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.home) }
+        try writeUsage(home: f.home, used: 27)
+        try writeStats(home: f.home, tokens: 14)
+        try Data("{}".utf8).write(to: f.home.appendingPathComponent("settings.json"))
+        let pwd = f.home.appendingPathComponent("pwd")
+        try Data("#!/bin/sh\n/bin/pwd\n".utf8).write(to: pwd)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: pwd.path)
+        func metadata() throws -> [String: String] {
+            let files = try FileManager.default.subpathsOfDirectory(atPath: f.home.path)
+            return try Dictionary(uniqueKeysWithValues: files.map { file in
+                let values = try f.home.appendingPathComponent(file).resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+                return (file, "\(values.fileSize ?? -1)-\(values.contentModificationDate?.timeIntervalSince1970 ?? 0)")
+            })
+        }
+        let before = try metadata()
+        let output = try ClaudeCLI(executable: pwd).run(arguments: [], home: f.home, limit: 2)
+        let workspace = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertTrue(URL(fileURLWithPath: workspace).lastPathComponent.hasPrefix("codex-quota-"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: workspace))
+        let state = await ClaudeQuotaService(cli: f.cli).state(for: f.config)
+        XCTAssertEqual(state.primaryUsedPercent, 27)
+        _ = await ClaudeSessionActivityProvider().snapshot(accountID: "C1", home: f.home)
+        _ = try await ClaudeTokenUsageProvider(cli: f.cli).fetch(for: f.config, expectedEmail: "fixture@example.test").get()
+        XCTAssertEqual(try metadata(), before)
+    }
+
     /// 수집 설정 없이 연속 새로고침의 신규 할당량·로컬 토큰 반영 검증
     func testManualRefreshReadsNewQuotaAndLocalTokensWithoutCollection() async throws {
         let f = try fixture()
@@ -43,7 +71,7 @@ final class ClaudeManualRefreshTests: XCTestCase {
     }
 
     /// 정상 조회 후 이전 앱의 두 수집 연결 제거와 사용자 설정 보존 검증
-    func testSuccessfulRefreshRestoresLegacyCollectorsAutomatically() async throws {
+    func testSuccessfulRefreshLeavesCollectorsUntilExplicitCleanup() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.home) }
         let settings = f.home.appendingPathComponent("settings.json")
@@ -54,6 +82,14 @@ final class ClaudeManualRefreshTests: XCTestCase {
         let state = await ClaudeQuotaService(cli: f.cli).state(for: f.config)
         XCTAssertEqual(state.status, .normal)
         XCTAssertEqual(state.primaryRemainingPercent, 100)
+        XCTAssertTrue(ClaudeStatusLineConnection.isInstalled(home: f.home))
+        XCTAssertTrue(ClaudeTelemetryConnection.isInstalled(home: f.home))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ClaudeQuotaSnapshot.file(home: f.home).path))
+        let cleanup = try XCTUnwrap(LegacyCleanup(home: f.home))
+        let before = try Data(contentsOf: settings)
+        try cleanup.apply(approved: false)
+        XCTAssertEqual(try Data(contentsOf: settings), before)
+        try cleanup.apply(approved: true)
         XCTAssertFalse(ClaudeStatusLineConnection.isInstalled(home: f.home))
         XCTAssertFalse(ClaudeTelemetryConnection.isInstalled(home: f.home))
         XCTAssertEqual(try JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as? NSDictionary, original as NSDictionary)

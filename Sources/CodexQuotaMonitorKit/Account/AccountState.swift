@@ -1,8 +1,9 @@
 import Foundation
+import QuotaCore
 
 /// Immutable snapshot consumed by the UI for one account.
 public struct AccountState: Identifiable, Codable, Equatable, Sendable {
-    public let id: String
+    public internal(set) var id: String
     /// 동일 슬롯의 제공자별 화면·캐시 식별
     public var provider: AccountProvider = .codex
     /// 경로 변경 시 상세 화면 상태를 분리하는 비영속 슬롯 세대
@@ -26,8 +27,13 @@ public struct AccountState: Identifiable, Codable, Equatable, Sendable {
     public var planType: String?
     /// 공식 Claude 인증 응답의 선택적 로그인 만료 시각
     public var loginExpiresAt: Date?
+    public var additionalWindows: [QuotaWindow] = []
+    public var hasNoFixedLimit = false
     /// 사용률·초기화 시각과 독립적인 서버 제한 관측
     public var codexUsageAccess: CodexUsageAccess?
+    /// Keep a restriction across transient failures without displaying a stale email.
+    /// Deliberately omitted from CodingKeys.
+    var restrictionOwner: String?
     public var primaryResetAt: Date?
     public var secondaryResetAt: Date?
     /// 서버가 제공한 실제 한도 구간 길이와 구버전 기본 구간의 구분
@@ -182,6 +188,7 @@ public struct AccountState: Identifiable, Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case additionalWindows, hasNoFixedLimit
         case id, email, planType, resetCredits, provider, codexUsageAccess, loginExpiresAt
         case primaryUsedPercent, secondaryUsedPercent
         case primaryRemainingPercent, secondaryRemainingPercent
@@ -215,11 +222,15 @@ public struct AccountState: Identifiable, Codable, Equatable, Sendable {
         )
         codexUsageAccess = try container.decodeIfPresent(CodexUsageAccess.self, forKey: .codexUsageAccess)
         loginExpiresAt = try container.decodeIfPresent(Date.self, forKey: .loginExpiresAt)
+        additionalWindows = try container.decodeIfPresent([QuotaWindow].self, forKey: .additionalWindows) ?? []
+        hasNoFixedLimit = try container.decodeIfPresent(Bool.self, forKey: .hasNoFixedLimit) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encodeIfPresent(resetCredits, forKey: .resetCredits)
+        if !additionalWindows.isEmpty { try container.encode(additionalWindows, forKey: .additionalWindows) }
+        if hasNoFixedLimit { try container.encode(true, forKey: .hasNoFixedLimit) }
         try container.encode(id, forKey: .id)
         try container.encode(provider, forKey: .provider)
         try container.encodeIfPresent(email, forKey: .email)

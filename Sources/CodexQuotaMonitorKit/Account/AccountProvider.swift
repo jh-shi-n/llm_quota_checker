@@ -1,25 +1,39 @@
-// 목적: 연결 폴더의 CLI 제공자 판별
-// 이용처: 계정 연결·조회·활성 세션 분기
-// 사용방법: AccountConfig.provider 또는 detect(home:) 호출
-// 실행 예시: AccountProvider.detect(home: selectedFolder)
 import Foundation
+import ProviderClaude
+import ProviderCodex
+import QuotaCore
+import QuotaInfrastructure
 
-/// 기존 Codex 계정과 Claude 설정 폴더의 제공자 구분
-public enum AccountProvider: String, Codable, Equatable, Sendable {
-    case codex
-    case claude
+public typealias AccountProvider = ProviderID
 
-    public var displayName: String { self == .claude ? "Claude" : "Codex" }
+public enum ProviderRegistry {
+    public static let providers: [ProviderDescriptor] = [.codex, .claude]
 
-    /// 인증 파일을 읽지 않는 이름·메타데이터 판별, 기존 Codex 폴더 우선 보존
+    public static func detect(_ folder: URL, fileManager: FileManager = .default) -> [AccountProvider] {
+        let reader = AccountHomeReader(folder, fileManager: fileManager)
+        return providers.filter { $0.matches(reader) }.map(\.id)
+    }
+
+    public static func suggestions(home: URL, environment: [String: String], excluding paths: [String]) -> [String] {
+        var seen = Set(paths.filter { !$0.isEmpty }.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path })
+        return providers.flatMap { [home.appendingPathComponent($0.defaultFolder).path, environment[$0.environmentKey]] }
+            .compactMap { $0 }.filter { $0.hasPrefix("/") && seen.insert(URL(fileURLWithPath: $0).resolvingSymlinksInPath().path).inserted }
+    }
+}
+
+extension AccountProvider {
+    private var descriptor: ProviderDescriptor {
+        switch self {
+        case .codex: .codex
+        case .claude: .claude
+        }
+    }
+
+    public var displayName: String { descriptor.displayName }
+    public var capabilities: ProviderCapabilities { descriptor.capabilities }
+
+    /// Legacy configs may refer to offline folders. New connections require a unique match or explicit choice.
     public static func detect(home: URL, fileManager: FileManager = .default) -> Self {
-        if fileManager.fileExists(atPath: home.appendingPathComponent("auth.json").path) { return .codex }
-        let name = home.lastPathComponent.lowercased()
-        if name == ".claude" || name.hasPrefix(".claude-") { return .claude }
-        if fileManager.fileExists(atPath: home.appendingPathComponent(".credentials.json").path) { return .claude }
-        let settings = fileManager.fileExists(atPath: home.appendingPathComponent("settings.json").path)
-        let projects = fileManager.fileExists(atPath: home.appendingPathComponent("projects").path)
-        if settings && projects { return .claude }
-        return .codex
+        ProviderRegistry.detect(home, fileManager: fileManager).first ?? .codex
     }
 }

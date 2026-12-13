@@ -245,6 +245,7 @@ extension UsageWindowProbeFailureCategory: AppErrorCodeProviding {
         case .executableUnavailable: .pingExecutable
         case .alreadyRunning: .pingAlreadyRunning
         case .timeout: .pingTimeout
+        case .modelUnavailable: .pingModel
         case .configurationFailure: .pingConfiguration
         case .launchFailure: .pingLaunch
         case .processFailure: .pingProcess
@@ -297,6 +298,7 @@ extension UsageWindowProbeProcessError: AppErrorCodeProviding {
     public var appErrorCode: AppErrorCode {
         switch self {
         case .timeout: .pingTimeout
+        case .modelUnavailable: .pingModel
         case .configurationFailure: .pingConfiguration
         case .launchFailure: .pingLaunch
         case .processFailure: .pingProcess

@@ -22,7 +22,7 @@ final class InstallationHistoryTests: XCTestCase {
             XCTAssertNil(next.firstAccountRegisteredAt)
             XCTAssertFalse(next.hasRegisteredAccounts)
             XCTAssertTrue(file.exists)
-            let object = try bundleObject(defaults)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file.fileURL)) as? [String: Any])
             XCTAssertEqual(object["hasRegisteredAccount"] as? Bool, false)
             XCTAssertNil(object["firstAccountRegisteredAt"])
             XCTAssertNil(object["launchCount"])
@@ -159,6 +159,7 @@ final class InstallationHistoryTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: root.appendingPathComponent("auth.json"))
         defer { try? FileManager.default.removeItem(at: root) }
         try body(defaults, root, root.appendingPathComponent("quota.sqlite"))
     }

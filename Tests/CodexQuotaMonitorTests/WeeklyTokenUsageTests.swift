@@ -124,7 +124,7 @@ final class WeeklyTokenUsageTests: XCTestCase {
 
         let cache = TokenUsageSnapshotCache(provider: LocalTokenUsageProvider(calendar: calendar, now: { now }),
             accountHomes: ["C1": home], now: { now }, calendar: calendar, historyDatabaseURL: historyURL,
-            sharedHomeResolver: SharedCodexHomeResolver(homeDirectory: root))
+            sharedHomeResolver: SharedCodexHomeResolver(homeDirectory: root, includeSharedHome: true))
         let cached = await cache.cachedSnapshot(for: "C1")
         XCTAssertEqual(cached?.dailyPoints.first { $0.date == date(2026, 10, 22) }?.inputTokens, 123)
         XCTAssertEqual(cached?.last30Days.inputTokens, 123)
@@ -134,7 +134,7 @@ final class WeeklyTokenUsageTests: XCTestCase {
         XCTAssertEqual(refreshed.last30Days.inputTokens, 123)
 
         let restarted = TokenUsageSnapshotCache(accountHomes: ["C1": home], now: { now }, calendar: calendar,
-            historyDatabaseURL: historyURL, sharedHomeResolver: SharedCodexHomeResolver(homeDirectory: root))
+            historyDatabaseURL: historyURL, sharedHomeResolver: SharedCodexHomeResolver(homeDirectory: root, includeSharedHome: true))
         let restored = await restarted.cachedSnapshot(for: "C1")
         XCTAssertEqual(restored?.dailyPoints.first { $0.date == date(2026, 10, 22) }?.inputTokens, 123)
         XCTAssertEqual(restored?.last30Days.inputTokens, 123)

@@ -18,7 +18,7 @@ final class AccountSetupWindowTests: XCTestCase {
         XCTAssertTrue(window.isVisible)
         XCTAssertEqual(window.contentMinSize, AccountSetupView.windowSize)
         assertMinimumSize(window)
-        model.path = "/fixture/account"
+        model.path = "/fixture/.codex-account"
         model.reportRegistrationFailure("설정을 반영하지 못했습니다. 다시 시도해 주세요.")
         await Task.yield()
         window.contentView?.layoutSubtreeIfNeeded()

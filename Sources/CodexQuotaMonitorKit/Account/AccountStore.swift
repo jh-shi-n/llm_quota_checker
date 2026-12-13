@@ -565,30 +565,18 @@ public final class AccountStore: ObservableObject {
         }
         do {
             var state = try await loader(config)
-            if state.id != config.id {
-                state = AccountState(
-                    id: config.id,
-                    email: state.email,
-                    planType: state.planType,
-                    primaryUsedPercent: state.primaryUsedPercent,
-                    secondaryUsedPercent: state.secondaryUsedPercent,
-                    primaryResetAt: state.primaryResetAt,
-                    secondaryResetAt: state.secondaryResetAt,
-                    primaryWindowMinutes: state.primaryWindowMinutes, secondaryWindowMinutes: state.secondaryWindowMinutes,
-                    resetCredits: state.resetCredits,
-                    lastUpdated: state.lastUpdated,
-                    status: state.status,
-                    errorMessage: state.errorMessage
-                )
-            }
+            state.id = config.id
             state.provider = config.provider
             if state.provider == .codex, state.codexUsageAccess != nil || previous?.codexUsageAccess != nil {
-                let sameAccount = state.email == nil || state.acceptsIdentity(of: previous ?? state)
+                let owner = previous?.restrictionOwner ?? previous?.email
+                let transient = state.email == nil && shouldPreservePreviousSnapshot(for: state.status)
+                let matches = state.email != nil && state.email == owner
+                    && (state.planType == nil || previous?.planType == nil || state.planType == previous?.planType)
+                let inherit = (transient || matches) && state.status != .loginRequired && state.status != .codexNotFound
                 state.codexUsageAccess = (state.codexUsageAccess ?? CodexUsageAccess())
-                    .merging(previous: sameAccount ? previous?.codexUsageAccess : nil)
+                    .merging(previous: inherit ? previous?.codexUsageAccess : nil)
                 if state.codexUsageAccess?.isBlocked == true {
-                    state.email = state.email ?? previous?.email
-                    state.planType = state.planType ?? previous?.planType
+                    state.restrictionOwner = state.email ?? (inherit ? owner : nil)
                     state.status = .error
                     state.errorMessage = state.codexUsageAccess?.message
                 }
@@ -597,7 +585,7 @@ public final class AccountStore: ObservableObject {
                 if state.provider == .claude {
                     state = Self.mergedClaudeFailure(state, previous: previous)
                 } else {
-                    state = Self.mergedNonNormalState(state, previous: previous, id: config.id)
+                    state = Self.mergedNonNormalState(state, previous: previous)
                 }
             }
             return AccountFetchResult(config: config, state: state)
@@ -628,7 +616,7 @@ public final class AccountStore: ObservableObject {
 
     /// 동일 로그인 계정의 조회 실패 시 유효 캐시 보완 및 만료 구간의 재등장 차단
     nonisolated private static func mergedClaudeFailure(_ returned: AccountState, previous: AccountState?) -> AccountState {
-        guard let previous, returned.email == nil || previous.email == returned.email else { return returned }
+        guard let previous, previous.email == returned.email else { return returned }
         var state = returned
         state.email = returned.email ?? previous.email
         state.planType = returned.planType ?? previous.planType
@@ -647,25 +635,26 @@ public final class AccountStore: ObservableObject {
 
     nonisolated private static func mergedNonNormalState(
         _ returned: AccountState,
-        previous: AccountState?,
-        id: String
+        previous: AccountState?
     ) -> AccountState {
-        guard let previous else { return returned }
-        return AccountState(
-            id: id,
-            email: previous.email ?? returned.email,
-            planType: previous.planType ?? returned.planType,
-            primaryUsedPercent: previous.primaryUsedPercent ?? returned.primaryUsedPercent,
-            secondaryUsedPercent: previous.secondaryUsedPercent ?? returned.secondaryUsedPercent,
-            primaryResetAt: previous.primaryResetAt ?? returned.primaryResetAt,
-            secondaryResetAt: previous.secondaryResetAt ?? returned.secondaryResetAt,
-            primaryWindowMinutes: previous.primaryWindowMinutes ?? returned.primaryWindowMinutes,
-            secondaryWindowMinutes: previous.secondaryWindowMinutes ?? returned.secondaryWindowMinutes,
-            resetCredits: previous.resetCredits ?? returned.resetCredits,
-            lastUpdated: previous.lastUpdated ?? returned.lastUpdated,
-            status: returned.status,
-            errorMessage: returned.errorMessage
-        )
+        guard let previous, previous.email == returned.email,
+              returned.planType == nil || returned.planType == previous.planType else { return returned }
+        var state = returned
+        let now = Date()
+        if state.primaryUsedPercent == nil, previous.primaryResetAt.map({ $0 > now }) != false {
+            state.primaryUsedPercent = previous.primaryUsedPercent
+            state.primaryResetAt = previous.primaryResetAt
+            state.primaryWindowMinutes = previous.primaryWindowMinutes
+        }
+        if state.secondaryUsedPercent == nil, previous.secondaryResetAt.map({ $0 > now }) != false {
+            state.secondaryUsedPercent = previous.secondaryUsedPercent
+            state.secondaryResetAt = previous.secondaryResetAt
+            state.secondaryWindowMinutes = previous.secondaryWindowMinutes
+        }
+        state.email = state.email ?? previous.email
+        state.planType = state.planType ?? previous.planType
+        state.lastUpdated = state.lastUpdated ?? previous.lastUpdated
+        return state
     }
 
     /// 최신 상태 및 정상 스냅샷 저장 후 조기 리셋 이벤트 전달
@@ -753,7 +742,7 @@ public final class AccountStore: ObservableObject {
                 resetHistories[state.id] = nil
             }
         } else {
-            if Self.shouldPreservePreviousSnapshot(for: state.status) {
+            if Self.shouldPreservePreviousSnapshot(for: state.status), state.email == states[index].email {
                 if var retained = resetHistories[state.id] {
                     retained.primary.restart()
                     retained.secondary.restart()
@@ -769,6 +758,9 @@ public final class AccountStore: ObservableObject {
                 resetHistories[state.id] = nil
                 resetBaselines[state.id] = nil
             }
+        }
+        if state.status == .loginRequired, let home = result.config.configuredHome {
+            preferencesStore.removeQuotaSnapshot(for: home)
         }
         states[index] = state
         refreshRecoveryStates[state.id] = nil
@@ -909,23 +901,8 @@ public final class AccountStore: ObservableObject {
         previous: AccountState?,
         message: String
     ) -> AccountState {
-        guard let previous, config.provider == .codex else {
-            return AccountState(id: config.id, status: .error, errorMessage: message, provider: config.provider)
-        }
-        return AccountState(
-            id: config.id,
-            email: previous.email,
-            planType: previous.planType,
-            primaryUsedPercent: previous.primaryUsedPercent,
-            secondaryUsedPercent: previous.secondaryUsedPercent,
-            primaryResetAt: previous.primaryResetAt,
-            secondaryResetAt: previous.secondaryResetAt,
-            primaryWindowMinutes: previous.primaryWindowMinutes, secondaryWindowMinutes: previous.secondaryWindowMinutes,
-            resetCredits: previous.resetCredits,
-            lastUpdated: previous.lastUpdated,
-            status: .error,
-            errorMessage: message
-        )
+        let failure = AccountState(id: config.id, status: .error, errorMessage: message, provider: config.provider)
+        return config.provider == .codex ? mergedNonNormalState(failure, previous: previous) : failure
     }
 
     private static func normalizeConfigs(_ input: [AccountConfig]) -> [AccountConfig] {

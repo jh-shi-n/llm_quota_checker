@@ -2,6 +2,7 @@
 // 이용처: 좌우 노치 패널
 // 사용방법: 표시 순서 배열 전달 및 splitVisibleAccounts로 좌우 분할
 import Foundation
+import QuotaFeatures
 import SwiftUI
 
 /// Pure content footprint used by both the SwiftUI cluster and notch panels.
@@ -336,6 +337,6 @@ public struct QuotaClusterView: View {
 
     /// 표시 계정의 앞 두 항목을 왼쪽에, 나머지 항목을 오른쪽에 배치
     public static func splitVisibleAccounts(_ accounts: [AccountState], side: NotchSide) -> [AccountState] {
-        side == .left ? Array(accounts.prefix(2)) : Array(accounts.dropFirst(2).prefix(2))
+        SlotLayout.placement(accounts, left: side == .left)
     }
 }

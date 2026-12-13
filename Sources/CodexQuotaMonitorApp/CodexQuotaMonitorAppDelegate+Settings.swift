@@ -41,6 +41,7 @@ extension CodexQuotaMonitorAppDelegate {
     func makeSettingsView() -> some View {
         SettingsPreferencesHost(preferences: preferences) { store in
             SettingsView(
+                connectionPreferences: store,
                 refreshIntervalMinutes: Binding(
                     get: { [weak self] in self?.preferences.refreshIntervalMinutes ?? 5 },
                     set: { [weak self] value in self?.applyRefreshInterval(value) }
@@ -151,8 +152,23 @@ extension CodexQuotaMonitorAppDelegate {
 
     /// 설정 화면의 경로 저장 후 서비스·표시 갱신 시작
     func applyAccountPaths(_ paths: [String]) {
+        var choices = [String: AccountProvider]()
+        for (index, value) in paths.enumerated() where preferences.accountPaths.indices.contains(index) {
+            let path = preferences.normalizedAccountPath(value)
+            guard !path.isEmpty, path != preferences.accountPaths[index] else { continue }
+            let matches = ProviderRegistry.detect(URL(fileURLWithPath: path))
+            guard matches.count > 1 else { continue }
+            let alert = NSAlert()
+            alert.messageText = "연결할 서비스를 선택해 주세요"
+            alert.informativeText = path
+            for provider in matches { alert.addButton(withTitle: provider.displayName) }
+            alert.addButton(withTitle: "취소")
+            let choice = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            guard matches.indices.contains(choice) else { return }
+            choices[path] = matches[choice]
+        }
         let accepted = paths.contains(where: { !$0.isEmpty })
-            ? preferences.registerAccountPaths(paths) : preferences.updateAccountPaths(paths)
+            ? preferences.registerAccountPaths(paths, choices: choices) : preferences.updateAccountPaths(paths)
         guard accepted else {
             AppErrorPresenter.present(title: "설정을 반영하지 못했습니다",
                                       message: preferences.persistenceError ?? AppErrorCode.settingsWrite.message("계정 경로를 확인한 뒤 다시 시도해 주세요."))
@@ -213,6 +229,7 @@ extension CodexQuotaMonitorAppDelegate {
     /// 목적: 활성 계정 설정 저장 후 현재 상태 재렌더
     private func applyEnabledAccountIDs(_ ids: [String]) {
         preferences.updateEnabledAccountIDs(ids)
+        Task { await sessionActivityMonitor.reconfigure(accounts: preferences.monitoredAccounts) }
         render(states: accountStore.states)
     }
 

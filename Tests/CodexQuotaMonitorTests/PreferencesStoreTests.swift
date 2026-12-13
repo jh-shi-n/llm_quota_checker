@@ -695,6 +695,7 @@ final class PreferencesStoreTests: XCTestCase {
     /// 검증용 계정 폴더 생성과 실패 전파
     private func makeDirectory(at directory: URL) throws -> URL {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
         return directory
     }
 }

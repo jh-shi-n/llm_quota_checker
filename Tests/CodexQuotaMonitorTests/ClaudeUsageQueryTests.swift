@@ -76,8 +76,7 @@ final class ClaudeUsageQueryTests: XCTestCase {
     func testRealOfficialUsageWhenConfigured() async throws {
         guard let path = ProcessInfo.processInfo.environment["CLAUDE_QUERY_LIVE_HOME"] else { throw XCTSkip("실계정 조회 폴더 미지정") }
         let home = URL(fileURLWithPath: path), start = Date()
-        try await ClaudeUsageQuery.shared.refresh(home: home, cli: ClaudeCLI())
-        let snapshot = try XCTUnwrap(ClaudeQuotaSnapshot.read(home: home))
+        let snapshot = try await ClaudeUsageQuery.shared.refresh(home: home, cli: ClaudeCLI())
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(snapshot.windows["five_hour"]?.observedAt), start)
         XCTAssertNotNil(snapshot.windows["seven_day"])
         let report: [String: Any] = ["source":"official claude --print /usage", "fresh":true,

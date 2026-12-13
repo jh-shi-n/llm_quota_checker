@@ -17,6 +17,8 @@ final class SharedCodexHomeTests: XCTestCase {
         try f.auth(f.shared, account: "team", email: "a@example.test")
         try f.auth(f.slot.home, account: "team", email: "a@example.test")
         XCTAssertEqual(f.sources(), [f.slot.home, f.shared])
+        let isolated = SharedCodexHomeResolver(homeDirectory: f.root)
+        XCTAssertEqual(isolated.homes(for: f.slot, accounts: [f.slot]), [f.slot.home])
         try f.auth(f.slot.home, account: "team", email: "b@example.test")
         XCTAssertEqual(f.sources(), [f.slot.home])
         try f.auth(f.slot.home, account: "other", email: "a@example.test")
@@ -315,7 +317,7 @@ private struct Fixture {
     /// 기본 공유 홈까지 임시 루트 아래 구성
     init() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        resolver = SharedCodexHomeResolver(homeDirectory: root)
+        resolver = SharedCodexHomeResolver(homeDirectory: root, includeSharedHome: true)
         shared = resolver.sharedHome
         slot = AccountConfig(id: "C1", home: root.appendingPathComponent("slot"), position: .left)
         other = AccountConfig(id: "C2", home: root.appendingPathComponent("other"), position: .right)

@@ -52,6 +52,7 @@ extension CodexQuotaMonitorAppDelegate {
         AccountTokenUsageStore.shared.invalidateAll()
         let reply = AppTerminationReplyGate(sender)
         Task {
+            await ClaudeUsageQuery.shared.cancelAll()
             await accountStore.shutdown(timeout: 2)
             await ProcessGroupTermination.shutdown()
             await sessionActivityMonitor.stop()
@@ -78,7 +79,6 @@ extension CodexQuotaMonitorAppDelegate {
         AccountTokenUsageStore.shared.invalidateAll()
         serviceStatus.cancel()
         ClaudeServiceStatus.shared.cancel()
-        ClaudeTelemetryServer.shared.stop()
         appUpdates.cancel()
         emptyAccountsPopover?.performClose(nil)
         emptyAccountsPopover = nil
@@ -122,7 +122,7 @@ extension CodexQuotaMonitorAppDelegate {
                 DiagnosticLogger.shared.maintain()
                 self?.preferences.cleanupQuotaSnapshots()
                 await self?.lifecycleCoordinator.wake()
-                if self?.preferences.automaticRefreshEnabled == true && self?.quotaMonitoring.isStarting == false {
+                if self?.quotaMonitoring.isStarting == false {
                     await self?.quotaResetScheduler.tick()
                 }
             }

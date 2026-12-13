@@ -5,6 +5,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import QuotaInfrastructure
 
 /// 인증정보 원문을 포함하지 않는 CLI 실패 구분
 public enum ClaudeQuotaError: Error, LocalizedError, Equatable {
@@ -21,7 +22,7 @@ public enum ClaudeQuotaError: Error, LocalizedError, Equatable {
         case .liveQueryFailed: return "Claude - /usage query failed"
         case .cliMissing: return "Claude - Claude cli not found"
         case .loginRequired: return "Claude - Login Required"
-        case .unsupportedAccount: return "Claude - Pro·Max·Ultra subscription required"
+        case .unsupportedAccount: return "Claude · claude.ai 로그인이 필요합니다."
         case .timeout: return "Claude - CLI timed out"
         case .invalidData: return "Claude - Invalid quota data"
         case .settingsChanged: return "Claude - Settings changed"
@@ -63,7 +64,7 @@ public struct ClaudeAuthentication: Decodable, Sendable {
     }
 
     public var supportsQuota: Bool {
-        authMethod == "claude.ai" && ["pro", "max", "ultra"].contains(subscriptionType?.lowercased() ?? "")
+        loggedIn && authMethod == "claude.ai"
     }
 }
 
@@ -133,26 +134,26 @@ public struct ClaudeCLI: Sendable {
         process.executableURL = executable
         process.arguments = arguments
         process.environment = Self.environment(home: home, executable: executable)
-        process.currentDirectoryURL = home
+        let workspace = try AppPaths.temporaryWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        process.currentDirectoryURL = workspace
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let output = workspace.appendingPathComponent("stdout")
         FileManager.default.createFile(atPath: output.path, contents: nil, attributes: [.posixPermissions: 0o600])
         defer { try? FileManager.default.removeItem(at: output) }
         let handle = try FileHandle(forWritingTo: output)
         defer { try? handle.close() }
         process.standardOutput = handle
+        try Task.checkCancellation()
         try process.run()
+        let group = ProcessGroupTermination.group(of: process)
+        defer { ProcessGroupTermination.terminate(process, group: group, until: Date().addingTimeInterval(0.4)) }
         let deadline = Date().addingTimeInterval(limit)
         while process.isRunning && Date() < deadline && !Task.isCancelled {
             Thread.sleep(forTimeInterval: 0.02)
         }
         if process.isRunning {
-            process.terminate()
-            let grace = Date().addingTimeInterval(0.25)
-            while process.isRunning && Date() < grace { Thread.sleep(forTimeInterval: 0.01) }
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-            process.waitUntilExit()
             if Task.isCancelled { throw CancellationError() }
             throw ClaudeQuotaError.timeout
         }

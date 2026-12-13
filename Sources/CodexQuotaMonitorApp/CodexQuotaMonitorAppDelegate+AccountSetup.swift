@@ -17,7 +17,7 @@ extension CodexQuotaMonitorAppDelegate: NSWindowDelegate {
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let model = AccountSetupModel(isRecovery: preferences.needsAccountRecovery)
+        let model = AccountSetupModel(isRecovery: preferences.needsAccountRecovery, excluding: preferences.accountPaths)
         let window = AccountSetupWindow.make(
             model: model,
             onComplete: { [weak self] path in self?.registerConnectedAccount(path: path) },
@@ -33,7 +33,7 @@ extension CodexQuotaMonitorAppDelegate: NSWindowDelegate {
 
     /// 확인된 한 계정 경로 저장과 해당 슬롯 표시 활성화
     private func registerConnectedAccount(path: String) {
-        guard preferences.registerAccount(path: path) != nil else {
+        guard preferences.registerAccount(path: path, provider: accountSetupModel?.verifiedProvider) != nil else {
             accountSetupModel?.reportRegistrationFailure(preferences.persistenceError ?? "설정을 반영하지 못했습니다. 다시 시도해 주세요.")
             return
         }

@@ -2,6 +2,7 @@ import CoreFoundation
 import Darwin
 import Dispatch
 import Foundation
+import ProviderCodex
 
 /// A parser summary that contains only structured, non-sensitive facts about
 /// the bounded JSONL stream.
@@ -558,7 +559,7 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
     private func prepareCatalog(command: UsageWindowProbeCommand,
                                 isolation: UsageWindowProbeExecutionIsolation,
                                 cancellation: ProcessCancellation,
-                                timeout: TimeInterval) throws -> URL {
+                                timeout: TimeInterval) throws -> (URL, String) {
         let started = ProcessInfo.processInfo.systemUptime
         var succeeded = false
         DiagnosticLogContext.record(.catalogStarted)
@@ -567,6 +568,31 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
                                         fields: [.applied: .boolean(succeeded),
                                                  .durationMS: DiagnosticLogContext.elapsedMS(since: started)])
         }
+        guard !cancellation.isCancelled else { throw UsageWindowProbeProcessError.cancelled }
+        var catalog = try ModelCatalogCache.shared.models(for: command.executableURL)
+            ?? fetchCatalog(command: command, isolation: isolation, cancellation: cancellation, timeout: timeout)
+        guard let models = catalog["models"] as? [[String: Any]] else { throw UsageWindowProbeProcessError.configurationFailure }
+        let slugs = models.compactMap { $0["slug"] as? String }
+        guard let slug = PingModelResolver.resolve(.init(identifier: command.modelIdentifier), catalog: slugs),
+              var model = models.first(where: { $0["slug"] as? String == slug })
+        else { throw UsageWindowProbeProcessError.modelUnavailable }
+        model["tool_mode"] = "direct"
+        model["apply_patch_tool_type"] = NSNull()
+        model["use_responses_lite"] = false
+        catalog["models"] = [model]
+        let url = isolation.rootURL.appendingPathComponent("catalog.json")
+        do {
+            try JSONSerialization.data(withJSONObject: catalog).write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch { throw UsageWindowProbeProcessError.configurationFailure }
+        succeeded = true
+        return (url, slug)
+    }
+
+    private func fetchCatalog(command: UsageWindowProbeCommand,
+                              isolation: UsageWindowProbeExecutionIsolation,
+                              cancellation: ProcessCancellation,
+                              timeout: TimeInterval) throws -> [String: Any] {
         let process = Process()
         let output = Pipe()
         let errors = Pipe()
@@ -616,23 +642,11 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
         drain(errors.fileHandleForReading, into: errorCollector)
         guard !cancellation.isCancelled else { throw UsageWindowProbeProcessError.cancelled }
         guard process.terminationStatus == 0, !collector.exceededLimit,
-              var catalog = try? JSONSerialization.jsonObject(with: collector.value) as? [String: Any],
-              let models = catalog["models"] as? [[String: Any]],
-              var model = models.first(where: { $0["slug"] as? String == command.modelIdentifier }),
-              model["tool_mode"] != nil, model["apply_patch_tool_type"] != nil,
-              model["use_responses_lite"] != nil
+              let catalog = try? JSONSerialization.jsonObject(with: collector.value) as? [String: Any],
+              catalog["models"] is [[String: Any]]
         else { throw UsageWindowProbeProcessError.configurationFailure }
-        model["tool_mode"] = "direct"
-        model["apply_patch_tool_type"] = NSNull()
-        model["use_responses_lite"] = false
-        catalog["models"] = [model]
-        let url = isolation.rootURL.appendingPathComponent("catalog.json")
-        do {
-            try JSONSerialization.data(withJSONObject: catalog).write(to: url, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        } catch { throw UsageWindowProbeProcessError.configurationFailure }
-        succeeded = true
-        return url
+        ModelCatalogCache.shared.save(collector.value, executable: command.executableURL)
+        return catalog
     }
 
     private func runSynchronously(
@@ -665,7 +679,7 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
         }
 
         let started = ProcessInfo.processInfo.systemUptime
-        let catalogURL = try prepareCatalog(command: command, isolation: isolation, cancellation: cancellation, timeout: timeout)
+        let (catalogURL, slug) = try prepareCatalog(command: command, isolation: isolation, cancellation: cancellation, timeout: timeout)
         let remainingTimeout = timeout - (ProcessInfo.processInfo.systemUptime - started)
         guard remainingTimeout > 0 else { throw UsageWindowProbeProcessError.timeout }
         let process = Process()
@@ -679,6 +693,9 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
         var processArguments = command.arguments
+        guard let modelIndex = processArguments.firstIndex(of: "--model"),
+              processArguments.indices.contains(modelIndex + 1) else { throw UsageWindowProbeProcessError.configurationFailure }
+        processArguments[modelIndex + 1] = slug
         let prompt = processArguments.removeLast()
         processArguments.append(contentsOf: [
             "-c",
@@ -790,7 +807,7 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
         return UsageWindowProbeProcessResult(
             exitStatus: status,
             stdout: outputCollector.value,
-            stderr: errorCollector.value
+            stderr: errorCollector.value, resolvedModel: slug
         )
     }
 
@@ -913,10 +930,11 @@ public actor UsageWindowProbeService {
     }
 
     /// 설정 계정의 Ping 실행과 단계별 진단 기록; 한도 재조회·초기화 시각 해석은 호출자 책임
-    public func probe(_ config: AccountConfig) async -> UsageWindowProbeResult {
+    public func probe(_ config: AccountConfig, selection: PingModelSelection? = nil) async -> UsageWindowProbeResult {
         let startedAt = clock()
         let startedUptime = ProcessInfo.processInfo.systemUptime
-        let commandMetadata = commandBuilder.metadata
+        let builder = selection.map { UsageWindowProbeCommandBuilder(metadata: .init(modelIdentifier: $0.identifier)) } ?? commandBuilder
+        let commandMetadata = builder.metadata
         if activeAccountIDs.contains(config.id) {
             DiagnosticLogContext.record(.probeRejected, accountID: config.id,
                                         fields: [.reason: .identifier("already_running")])
@@ -941,7 +959,7 @@ public actor UsageWindowProbeService {
             commandMetadata: commandMetadata
         )
 
-        let result = await execute(config: config, startedAt: startedAt)
+        let result = await execute(config: config, startedAt: startedAt, commandBuilder: builder)
         var fields: [DiagnosticField: DiagnosticValue] = [
             .status: .identifier(result.status.rawValue),
             .durationMS: DiagnosticLogContext.elapsedMS(since: startedUptime),
@@ -970,7 +988,7 @@ public actor UsageWindowProbeService {
     /// 사전 점검부터 runner 완료까지 취소 상태를 유지
     private func execute(
         config: AccountConfig,
-        startedAt: Date
+        startedAt: Date, commandBuilder: UsageWindowProbeCommandBuilder
     ) async -> UsageWindowProbeResult {
         let metadata = commandBuilder.metadata
         if Task.isCancelled {
@@ -1066,7 +1084,7 @@ public actor UsageWindowProbeService {
                 startedAt: startedAt,
                 completedAt: clock(),
                 usage: parsed.usage,
-                commandMetadata: command.metadata
+                commandMetadata: processResult.resolvedModel.map { .init(modelIdentifier: $0) } ?? command.metadata
             )
         } catch let error as UsageWindowProbeProcessError {
             if Task.isCancelled {
@@ -1078,6 +1096,8 @@ public actor UsageWindowProbeService {
                 return cancelled(accountID: config.id, startedAt: startedAt, metadata: command.metadata)
             case .timeout:
                 category = .timeout
+            case .modelUnavailable:
+                category = .modelUnavailable
             case .configurationFailure:
                 category = .configurationFailure
             case .launchFailure:

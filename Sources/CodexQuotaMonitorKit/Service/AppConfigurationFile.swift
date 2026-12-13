@@ -2,6 +2,8 @@
 // 이용처: 앱 시작과 최초 계정 등록·기존 설정 이관
 // 사용방법: PreferencesStore에 이관 원본 경로 전달
 import Foundation
+import QuotaCore
+import ProviderCodex
 
 /// 인증 정보 없이 저장 가능한 앱 설정의 명시적 허용 목록
 public struct AppPreferencesPayload: Codable, Equatable, Sendable {
@@ -22,6 +24,7 @@ public struct AppPreferencesPayload: Codable, Equatable, Sendable {
     public var automaticRefreshEnabled: Bool? = nil
     /// 누락·알 수 없는 스타일의 링 기본값 호환을 위한 원시 문자열
     public var notchDisplayStyle: String? = nil
+    public var pingModel: PingModelSelection? = nil
 
     /// 기존 정규화 경로와 동일한 키를 사용하는 설정 로드 어댑터
     @MainActor var preferenceValues: [String: Any] {
@@ -48,6 +51,8 @@ public struct AppConfigurationDocument: Codable, Equatable, Sendable {
     public var schemaVersion = 2
     public var installation: InstallationHistory?
     public var settings: AppPreferencesPayload?
+    public var slots: [Slot]? = nil
+    public var accountPathsWereRemoved: Bool? = nil
 }
 
 /// 최초 실행 표식·등록 이력과 이전 설정 이관의 파일 경계
@@ -102,6 +107,9 @@ public final class AppConfigurationFile {
             }
             return AppConfigurationDocument(installation: history)
         }
+        if header.schemaVersion == 3 {
+            return try decoder.decode(SettingsRecord.self, from: data).document()
+        }
         guard header.schemaVersion == 2 else { throw CocoaError(.fileReadCorruptFile) }
         let document = try decoder.decode(AppConfigurationDocument.self, from: data)
         if let history = document.installation, history.schemaVersion != 1 || (!history.hasRegisteredAccount && history.firstAccountRegisteredAt != nil) {
@@ -110,10 +118,28 @@ public final class AppConfigurationFile {
         return document
     }
 
+    func saveV3(settings: AppPreferencesPayload, history: InstallationHistory, removed: Bool, slots: [Slot]) throws {
+        let existing = try read()
+        let document = AppConfigurationDocument(schemaVersion: 3, installation: history, settings: settings,
+                                                slots: slots, accountPathsWereRemoved: removed)
+        if existing == document { return }
+        if exists, existing?.schemaVersion != 3 {
+            let backup = fileURL.deletingLastPathComponent().appendingPathComponent("config.v2.backup.json")
+            if !FileManager.default.fileExists(atPath: backup.path) {
+                try FileManager.default.copyItem(at: fileURL, to: backup)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
+            }
+        }
+        try write(document)
+    }
+
     /// 앱 설정 변경 시 실행 이력의 최신 파일 값 보존
     public func saveSettings(_ settings: AppPreferencesPayload) throws {
         var document = try read() ?? AppConfigurationDocument()
         guard document.settings != settings else { return }
+        if document.schemaVersion == 3 {
+            document.slots = SettingsMigrator.slots(for: settings, previous: document.slots ?? [])
+        }
         document.settings = settings
         try write(document)
     }
@@ -145,6 +171,17 @@ public final class AppConfigurationFile {
             try container.encode(Self.registrationDateText(date))
         }
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if document.schemaVersion == 3 {
+            guard let settings = document.settings, let history = document.installation, let slots = document.slots else {
+                throw CocoaError(.coderInvalidValue)
+            }
+            let record = SettingsRecord(settings: settings, history: history,
+                                        removed: document.accountPathsWereRemoved == true, slots: slots)
+            _ = try record.document()
+            try encoder.encode(record).write(to: fileURL, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+            return
+        }
         let record = RegistrationRecord(
             hasRegisteredAccount: document.installation?.hasRegisteredAccount ?? false,
             firstAccountRegisteredAt: document.installation?.firstAccountRegisteredAt,

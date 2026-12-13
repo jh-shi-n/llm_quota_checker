@@ -13,7 +13,7 @@ public enum SharedCodexSessionActivity {
         let signature = resolver.signature(for: account, accounts: accounts)
         let homes = resolver.homes(for: account, accounts: accounts)
         var snapshots: [SessionActivitySnapshot] = []
-        for home in homes { snapshots.append(await provider.snapshot(accountID: account.id, home: home)) }
+        for home in homes { snapshots.append(await provider.snapshot(accountID: account.id, home: home, provider: account.provider)) }
         guard signature == resolver.signature(for: account, accounts: accounts) else { return .unavailable(accountID: account.id) }
         if snapshots.count == 1 { return snapshots[0] }
         var sessions: [String: SessionActivityMainSession] = [:]

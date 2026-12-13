@@ -8,9 +8,11 @@ import Foundation
 /// 네트워크·토큰 노출 없이 두 가지 식별자의 유일한 일치만 허용하는 경계
 public struct SharedCodexHomeResolver: Sendable {
     public let sharedHome: URL
+    private let includeSharedHome: Bool
 
     /// 기존 경로 정규화 도우미를 통한 기본 홈 또는 테스트 홈 설정
-    public init(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    public init(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser, includeSharedHome: Bool = false) {
+        self.includeSharedHome = includeSharedHome
         sharedHome = URL(fileURLWithPath: AccountConfig.normalizedPath("~/.codex", homeDirectory: homeDirectory))
     }
 
@@ -18,7 +20,7 @@ public struct SharedCodexHomeResolver: Sendable {
     public func homes(for account: AccountConfig, accounts: [AccountConfig]) -> [URL] {
         guard let home = account.configuredHome else { return [] }
         let own = [home]
-        guard account.provider == .codex, identity(home: home) != nil,
+        guard includeSharedHome, account.provider == .codex, identity(home: home) != nil,
               !accounts.contains(where: { $0.configuredHome?.resolvingSymlinksInPath() == sharedHome.resolvingSymlinksInPath() }),
               let shared = identity(home: sharedHome) else { return own }
         let matches = accounts.filter {

@@ -3,12 +3,21 @@
 // 사용방법: state(for:) 호출
 // 실행 예시: await AccountQuotaService.state(for: account)
 import Foundation
+import QuotaCore
+
+extension CodexQuotaService: ProviderAdapter {}
+extension ClaudeQuotaService: ProviderAdapter {}
+
+private func load<A: ProviderAdapter>(_ adapter: A, _ config: AccountConfig) async -> AccountState
+where A.Configuration == AccountConfig, A.Snapshot == AccountState {
+    await adapter.state(for: config)
+}
 
 /// 기존 Codex 서비스의 동작을 보존하는 제공자 분기
 public enum AccountQuotaService {
     /// 실제 폴더의 제공자에 따라 독립 서비스 호출
     public static func state(for config: AccountConfig, claude: ClaudeQuotaService = ClaudeQuotaService()) async -> AccountState {
-        if config.provider == .claude { return await claude.state(for: config) }
-        return await CodexQuotaService().state(for: config)
+        if config.provider == .claude { return await load(claude, config) }
+        return await load(CodexQuotaService(), config)
     }
 }

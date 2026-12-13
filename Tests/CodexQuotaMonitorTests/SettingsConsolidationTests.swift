@@ -13,10 +13,10 @@ import XCTest
 final class SettingsConsolidationTests: XCTestCase {
     /// 탭 제목·순서와 전용 SVG 이름의 고정 계약 검증
     func testSettingsTabsKeepApprovedOrderAndTitles() {
-        XCTAssertEqual(SettingsTab.allCases, [.general, .accounts, .display, .notifications])
-        XCTAssertEqual(SettingsTab.allCases.map(\.title), ["일반", "계정", "표시", "알림"])
+        XCTAssertEqual(SettingsTab.allCases, [.general, .accounts, .quota, .display, .notifications])
+        XCTAssertEqual(SettingsTab.allCases.map(\.title), ["일반", "계정", "할당량", "표시", "알림"])
         XCTAssertEqual(SettingsTab.allCases.map(\.resourceName), [
-            "settings-tab-general", "settings-tab-accounts", "settings-tab-display", "settings-tab-notifications"
+            "settings-tab-general", "settings-tab-accounts", "settings-tab-quota", "settings-tab-display", "settings-tab-notifications"
         ])
         for tab in SettingsTab.allCases {
             XCTAssertEqual(SettingsTab.loadIcon(named: tab.resourceName)?.isTemplate, true)

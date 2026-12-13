@@ -12,20 +12,9 @@ public struct ClaudeSessionMetadata: Codable, Equatable, Sendable {
     public let observedAt: Date
 
     /// UUID 세션만 파일명으로 허용하는 모델 스냅샷 경로
-    private static func file(home: URL, sessionID: String) -> URL? {
+    static func file(home: URL, sessionID: String) -> URL? {
         guard UUID(uuidString: sessionID) != nil else { return nil }
         return ClaudeQuotaSnapshot.directory(home: home).appendingPathComponent("model-" + sessionID + ".json")
-    }
-
-    /// 공식 model.id와 effort.level의 허용 문자열만 원자적으로 저장
-    static func write(payload: [String: Any], identity: String, sessionID: String, home: URL, now: Date) throws {
-        guard let raw = (payload["model"] as? [String: Any])?["id"] as? String,
-              SessionActivityMetadataSanitizer.modelIdentifier(raw) != nil,
-              let file = file(home: home, sessionID: sessionID) else { return }
-        let effort = SessionActivityMetadataSanitizer.reasoningEffort((payload["effort"] as? [String: Any])?["level"] as? String)
-        let value = Self(identity: identity, model: raw, effort: effort, observedAt: now)
-        try JSONEncoder().encode(value).write(to: file, options: [.atomic])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 
     /// 미래 시각·계정 바인딩 불일치·잘못된 모델 식별자 제외

@@ -9,8 +9,8 @@ import XCTest
 /// 인증정보를 제외한 이관 경계와 손상 원본 보존 검증
 @MainActor
 final class AppConfigurationFileTests: XCTestCase {
-    /// 이전 개별 설정의 허용 필드 이관과 등록 이력 전용 JSON 생성 검증
-    func testLegacyPreferencesMigrateToBundleAndRegistrationOnlyJSON() throws {
+    /// 이전 개별 설정의 허용 필드만 v3 파일로 이관
+    func testLegacyPreferencesMigrateToV3WithoutSecrets() throws {
         try withFixture { file, defaults, root in
             defaults.set([root.path, "", "", ""], forKey: PreferencesStore.Keys.accountPaths)
             defaults.set(7, forKey: PreferencesStore.Keys.refreshIntervalMinutes)
@@ -20,17 +20,17 @@ final class AppConfigurationFileTests: XCTestCase {
             XCTAssertEqual(store.accountPaths, [root.path, "", "", ""])
             XCTAssertEqual(store.refreshIntervalMinutes, 7)
             XCTAssertNil(store.persistenceError)
-            let data = try XCTUnwrap(defaults.data(forKey: PreferencesStore.Keys.settingsBundle))
+            let data = try Data(contentsOf: file.fileURL)
             let text = String(decoding: data, as: UTF8.self)
             XCTAssertFalse(text.contains("SECRET-MUST-NOT-BE-COPIED"))
             XCTAssertFalse(text.contains("accessToken"))
             XCTAssertFalse(text.contains("AUTH-FILE-SECRET"))
             let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            XCTAssertEqual(Set(object.keys), ["schemaVersion", "settings", "hasRegisteredAccount"])
-            let settings = try XCTUnwrap(object["settings"] as? [String: Any])
-            XCTAssertEqual(Set(settings.keys), allowedSettingFields)
+            XCTAssertEqual(object["schemaVersion"] as? Int, 3)
+            XCTAssertEqual((object["slots"] as? [Any])?.count, 4)
+            XCTAssertNil(object["settings"])
             let document = try XCTUnwrap(file.read())
-            XCTAssertNil(document.settings)
+            XCTAssertEqual(document.settings?.accountPaths, store.accountPaths)
             XCTAssertEqual(document.installation?.hasRegisteredAccount, true)
             XCTAssertNil(document.installation?.firstAccountRegisteredAt)
             XCTAssertFalse(try String(contentsOf: file.fileURL, encoding: .utf8).contains("AUTH-FILE-SECRET"))
@@ -44,7 +44,7 @@ final class AppConfigurationFileTests: XCTestCase {
     }
 
     /// 버전 2 JSON의 설정·등록일 이관과 원본 파일 불변 검증
-    func testVersionTwoConfigMigratesSettingsAndRegistrationWithoutRewritingSource() throws {
+    func testLegacyConfigBacksUpSettingsAndRegistrationBeforeMigration() throws {
         try withFixture { file, defaults, root in
             let date = Date(timeIntervalSince1970: 1_800_000_000)
             var settings = payload(paths: [root.path, "", "", ""])
@@ -72,28 +72,25 @@ final class AppConfigurationFileTests: XCTestCase {
             XCTAssertTrue(store.launchAtLogin)
             XCTAssertTrue(store.hasRegisteredAccount)
             XCTAssertEqual(store.firstAccountRegisteredAt, date)
-            XCTAssertNotNil(defaults.data(forKey: PreferencesStore.Keys.settingsBundle))
-            XCTAssertEqual(try Data(contentsOf: file.fileURL), original)
+            XCTAssertNil(defaults.data(forKey: PreferencesStore.Keys.settingsBundle))
+            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("config.v2.backup.json")), original)
             store.updateRefreshInterval(minutes: 17)
             let restored = PreferencesStore(userDefaults: defaults, configurationFile: file, quotaDatabaseURL: database)
             XCTAssertEqual(restored.refreshIntervalMinutes, 17)
             XCTAssertEqual(restored.accountDisplayNames, settings.accountDisplayNames)
             XCTAssertEqual(restored.firstAccountRegisteredAt, date)
-            XCTAssertEqual(try Data(contentsOf: file.fileURL), original)
+            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("config.v2.backup.json")), original)
         }
     }
 
-    /// 이관 완료 묶음의 외부 JSON·개별 키보다 높은 우선순위와 삭제 상태 보존 검증
-    func testBundleRemainsAuthoritativeAfterLegacyFileChangesOrCorruption() throws {
+    /// v3 우선순위 및 파일 손상 시 원본 보존 검증
+    func testV3IgnoresStaleDefaultsAndPreservesCorruptFile() throws {
         try withFixture { file, defaults, root in
             try file.saveSettings(payload(paths: [root.path, "", "", ""]))
             let database = root.appendingPathComponent("quota.sqlite")
             let store = PreferencesStore(userDefaults: defaults, configurationFile: file, quotaDatabaseURL: database)
             XCTAssertTrue(store.updateAccountPaths(["", "", "", ""]))
             store.updateRefreshInterval(minutes: 11)
-            var staleSettings = payload(paths: [root.path, "", "", ""])
-            staleSettings.refreshIntervalMinutes = 99
-            try file.saveSettings(staleSettings)
             defaults.set(99, forKey: PreferencesStore.Keys.refreshIntervalMinutes)
             defaults.set([root.path, "", "", ""], forKey: PreferencesStore.Keys.accountPaths)
             let restored = PreferencesStore(userDefaults: defaults, configurationFile: file, quotaDatabaseURL: database)
@@ -104,7 +101,7 @@ final class AppConfigurationFileTests: XCTestCase {
             try corrupt.write(to: file.fileURL)
             let next = PreferencesStore(userDefaults: defaults, configurationFile: file, quotaDatabaseURL: database)
             XCTAssertEqual(next.accountPaths, ["", "", "", ""])
-            XCTAssertEqual(next.refreshIntervalMinutes, 11)
+            XCTAssertEqual(next.refreshIntervalMinutes, 5)
             XCTAssertNotNil(next.persistenceError)
             next.updateShowAccountLabels(true)
             XCTAssertFalse(next.showAccountLabels)
@@ -149,7 +146,7 @@ final class AppConfigurationFileTests: XCTestCase {
             XCTAssertTrue(store.registerAccountPaths([root.path, "", "", ""], now: Date()))
             XCTAssertNil(store.firstAccountRegisteredAt)
             XCTAssertEqual(try file.read()?.installation?.hasRegisteredAccount, true)
-            XCTAssertEqual(try file.read()?.schemaVersion, 2)
+            XCTAssertEqual(try file.read()?.schemaVersion, 3)
         }
     }
 
@@ -271,14 +268,14 @@ final class AppConfigurationFileTests: XCTestCase {
             let expected = ["C1": "Café", "C3": String(repeating: "가", count: 14)]
             XCTAssertNil(store.persistenceError)
             XCTAssertEqual(store.accountDisplayNames, expected)
-            XCTAssertEqual(try file.read()?.settings?.accountDisplayNames, settings.accountDisplayNames)
+            XCTAssertEqual(try file.read()?.settings?.accountDisplayNames, expected)
             store.updateShowAccountLabels(true)
             XCTAssertTrue(store.registerAccountPaths([root.path, "", "", ""]))
             let restored = PreferencesStore(userDefaults: defaults, configurationFile: file)
             XCTAssertEqual(restored.accountDisplayNames, expected)
             XCTAssertEqual(restored.displayName(for: "C2"), "C2")
             XCTAssertTrue(restored.showAccountLabels)
-            XCTAssertEqual(try file.read()?.settings?.accountDisplayNames, settings.accountDisplayNames)
+            XCTAssertEqual(try file.read()?.settings?.accountDisplayNames, expected)
         }
     }
 
@@ -287,7 +284,7 @@ final class AppConfigurationFileTests: XCTestCase {
         try withFixture { file, defaults, _ in
             let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
             store.updateAccountDisplayNames(["C1": "기존"])
-            let committed = try XCTUnwrap(defaults.data(forKey: PreferencesStore.Keys.settingsBundle))
+            let committed = defaults.data(forKey: PreferencesStore.Keys.settingsBundle)
             let marker = try Data(contentsOf: file.fileURL)
             let corrupt = Data("invalid marker".utf8)
             try corrupt.write(to: file.fileURL)
@@ -348,26 +345,21 @@ final class AppConfigurationFileTests: XCTestCase {
         }
     }
 
-    /// 등록 완료 값의 동일 저장·전체 삭제 후 유지·파일 유실 시 복원 검증
-    func testRegistrationMirrorAndDeletedMarkerPreserveExistingHistory() throws {
+    /// 설정과 등록 이력은 v3 파일 하나에서 복원하며 할당량 캐시는 파일을 변경하지 않음
+    func testRegistrationSurvivesRemovalAndCacheUpdates() throws {
         try withFixture { file, defaults, root in
             let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
             let date = Date(timeIntervalSince1970: 1_800_000_000)
             XCTAssertTrue(store.registerAccountPaths([root.path, "", "", ""], now: date))
-            XCTAssertEqual(try file.read()?.installation?.firstAccountRegisteredAt, date)
             XCTAssertTrue(store.updateAccountPaths(["", "", "", ""]))
-            let original = try Data(contentsOf: file.fileURL)
             store.updateRefreshInterval(minutes: 17)
+            let original = try Data(contentsOf: file.fileURL)
             store.updateQuotaSnapshot(for: root, snapshot: .init(usedPercent: 12, lastUpdated: Date()))
             XCTAssertEqual(try Data(contentsOf: file.fileURL), original)
-            try FileManager.default.removeItem(at: file.fileURL)
             let next = PreferencesStore(userDefaults: defaults, configurationFile: file)
-            XCTAssertFalse(next.configurationFileWasPresentAtLaunch)
-            XCTAssertFalse(next.isFirstLaunch)
             XCTAssertFalse(next.requiresAccountSetup)
-            XCTAssertTrue(next.hasRegisteredAccount)
             XCTAssertEqual(next.firstAccountRegisteredAt, date)
-            XCTAssertEqual(try file.read()?.installation?.firstAccountRegisteredAt, date)
+            XCTAssertEqual(next.refreshIntervalMinutes, 17)
         }
     }
 
@@ -397,23 +389,25 @@ final class AppConfigurationFileTests: XCTestCase {
             XCTAssertTrue(recovered.requiresAccountSetup)
             XCTAssertTrue(recovered.needsAccountRecovery)
             XCTAssertEqual(try file.read()?.installation?.firstAccountRegisteredAt, date)
-            let restored = PreferencesStore(userDefaults: defaults)
+            let restored = PreferencesStore(userDefaults: defaults, configurationFile: file)
             XCTAssertTrue(restored.hasRegisteredAccount)
             XCTAssertEqual(restored.firstAccountRegisteredAt, date)
         }
     }
 
-    /// 실제 등록일의 최상위 저장·날짜 미상의 명시적 null·이전 버전 제거 검증
-    func testRegistrationJSONContainsDateInsteadOfSchemaVersion() throws {
+    /// v3 등록일의 최상위 저장 및 미등록 시 날짜 생략 검증
+    func testV3RegistrationDateAndSchemaVersion() throws {
         try withFixture { file, defaults, root in
             let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
             var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file.fileURL)) as? [String: Any])
-            XCTAssertEqual(Set(object.keys), ["hasRegisteredAccount", "firstAccountRegisteredAt"])
-            XCTAssertTrue(object["firstAccountRegisteredAt"] is NSNull)
+            XCTAssertEqual(object["schemaVersion"] as? Int, 3)
+            XCTAssertEqual((object["slots"] as? [Any])?.count, 4)
+            XCTAssertNil(object["firstAccountRegisteredAt"])
             let date = Date(timeIntervalSinceReferenceDate: 814_000_000.1234567)
             XCTAssertTrue(store.registerAccountPaths([root.path, "", "", ""], now: date))
             object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file.fileURL)) as? [String: Any])
-            XCTAssertEqual(Set(object.keys), ["hasRegisteredAccount", "firstAccountRegisteredAt"])
+            XCTAssertEqual(object["schemaVersion"] as? Int, 3)
+            XCTAssertEqual((object["slots"] as? [Any])?.count, 4)
             XCTAssertEqual(object["hasRegisteredAccount"] as? Bool, true)
             XCTAssertTrue((object["firstAccountRegisteredAt"] as? String)?.hasSuffix("Z") == true)
             XCTAssertEqual(try file.read()?.installation?.firstAccountRegisteredAt, date)
@@ -428,7 +422,8 @@ final class AppConfigurationFileTests: XCTestCase {
             let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
             XCTAssertTrue(store.hasRegisteredAccount)
             let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file.fileURL)) as? [String: Any])
-            XCTAssertEqual(Set(object.keys), ["hasRegisteredAccount", "firstAccountRegisteredAt"])
+            XCTAssertEqual(object["schemaVersion"] as? Int, 3)
+            XCTAssertEqual((object["slots"] as? [Any])?.count, 4)
             XCTAssertEqual(object["firstAccountRegisteredAt"] as? String, "2026-01-01T01:00:00.000000000Z")
             XCTAssertTrue(store.requiresAccountSetup)
             XCTAssertTrue(store.needsAccountRecovery)
@@ -456,6 +451,7 @@ final class AppConfigurationFileTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: root.appendingPathComponent("auth.json"))
         defer { try? FileManager.default.removeItem(at: root) }
         try body(AppConfigurationFile(fileURL: root.appendingPathComponent("config.json")), defaults, root)
     }

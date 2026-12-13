@@ -90,7 +90,11 @@ public struct ProviderSessionActivityProvider: SessionActivityProvider {
 
     /// 선택 폴더의 제공자에 맞는 로컬 세션 조회
     public func snapshot(accountID: String, home: URL) async -> SessionActivitySnapshot {
-        if AccountProvider.detect(home: home) == .claude {
+        await snapshot(accountID: accountID, home: home, provider: .detect(home: home))
+    }
+
+    public func snapshot(accountID: String, home: URL, provider: AccountProvider) async -> SessionActivitySnapshot {
+        if provider.capabilities.sessionActivity == .liveProcess {
             return await claude.snapshot(accountID: accountID, home: home)
         }
         return await codex.snapshot(accountID: accountID, home: home)

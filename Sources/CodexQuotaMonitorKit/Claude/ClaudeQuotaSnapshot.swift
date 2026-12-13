@@ -1,10 +1,7 @@
-// 목적: Claude 공식 statusline 할당량의 계정별 안전한 스냅샷 보관
-// 이용처: statusline 수집기와 앱의 제공자별 조회
-// 사용방법: capture(input:home:cli:) 또는 state(for:)
-// 실행 예시: await ClaudeQuotaService().state(for: account)
+// Claude /usage 결과를 메모리에서 변환하고 이전 버전 스냅샷은 이관 시에만 읽습니다.
 import Foundation
+import QuotaCore
 import CoreFoundation
-import Darwin
 
 /// 구간별 관측 시각·초기화 시각·사용률
 public struct ClaudeQuotaWindow: Codable, Equatable, Sendable {
@@ -41,7 +38,8 @@ public struct ClaudeQuotaSnapshot: Codable, Equatable, Sendable {
         var snapshot = Self(identity: identity, windows: previous?.identity == identity ? previous!.windows : [:])
         snapshot.windows = snapshot.windows.filter { $0.key == "five_hour" || $0.value.resetsAt > now }
         var received = false
-        for key in ["five_hour", "seven_day"] {
+        let models = rates.keys.filter { $0.hasPrefix("model:") && $0.count <= 54 }.sorted().prefix(8)
+        for key in ["five_hour", "seven_day"] + models {
             guard let value = rates[key] as? [String: Any] else { continue }
             guard let percent = value["used_percentage"] as? NSNumber,
                   CFGetTypeID(percent) != CFBooleanGetTypeID(),
@@ -57,45 +55,6 @@ public struct ClaudeQuotaSnapshot: Codable, Equatable, Sendable {
         }
         return received ? snapshot : nil
     }
-
-    /// 파이프의 부분 읽기와 최대 크기를 처리하는 표준입력 수신
-    public static func readInput(_ handle: FileHandle) throws -> Data {
-        var data = Data()
-        while let chunk = try handle.read(upToCount: 65_536), !chunk.isEmpty {
-            data.append(chunk)
-            guard data.count <= 1_048_576 else { throw ClaudeQuotaError.invalidData }
-        }
-        return data
-    }
-
-    /// 인증을 확인한 수집값만 0600·원자적 교체로 저장, 빈 초기 응답은 쓰기 생략
-    public static func capture(input: Data, home: URL, cli: ClaudeCLI = ClaudeCLI(), now: Date = Date()) throws {
-        guard input.count <= 1_048_576, let payload = try JSONSerialization.jsonObject(with: input) as? [String: Any],
-              ((payload["rate_limits"] as? [String: Any])?.isEmpty == false || payload["model"] is [String: Any]) else { return }
-        let directory = directory(home: home)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let lock = Darwin.open(directory.appendingPathComponent("capture.lock").path, O_CREAT | O_RDWR, 0o600)
-        guard lock >= 0 else { throw ClaudeQuotaError.invalidData }
-        defer { Darwin.close(lock) }
-        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { return }
-        defer { flock(lock, LOCK_UN) }
-        let authentication = try cli.authentication(home: home)
-        guard authentication.supportsQuota else { throw ClaudeQuotaError.unsupportedAccount }
-        guard let sessionID = payload["session_id"] as? String, UUID(uuidString: sessionID) != nil else { throw ClaudeQuotaError.invalidData }
-        let binding = directory.appendingPathComponent("session-" + sessionID + ".json")
-        if FileManager.default.fileExists(atPath: binding.path) {
-            guard let bound = try? JSONDecoder().decode(String.self, from: Data(contentsOf: binding)), bound == authentication.identity else { return }
-        } else {
-            try JSONEncoder().encode(authentication.identity).write(to: binding, options: [.atomic])
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: binding.path)
-        }
-        try ClaudeSessionMetadata.write(payload: payload, identity: authentication.identity, sessionID: sessionID, home: home, now: now)
-        let previous = try? read(home: home)
-        guard let snapshot = try merging(input: input, identity: authentication.identity, previous: previous, now: now) else { return }
-        let data = try JSONEncoder().encode(snapshot)
-        try data.write(to: file(home: home), options: [.atomic])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file(home: home).path)
-    }
 }
 
 /// 공식 CLI 사용량 조회와 계정별 스냅샷 표시 서비스
@@ -109,10 +68,14 @@ public struct ClaudeQuotaService: Sendable {
     public func state(for config: AccountConfig) async -> AccountState {
         guard config.isConfigured else { return .notConfigured(id: config.id) }
         do {
-            try await ClaudeUsageQuery.shared.refresh(home: config.home, cli: cli)
-            return await Task.detached { stateSync(for: config) }.value
+            let snapshot = try await ClaudeUsageQuery.shared.refresh(home: config.home, cli: cli)
+            try Task.checkCancellation()
+            return await Task.detached { stateSync(for: config, live: snapshot) }.value
         } catch {
-            var state = await Task.detached { stateSync(for: config) }.value
+            if Task.isCancelled || error is CancellationError {
+                return AccountState(id: config.id, status: .loading, provider: .claude)
+            }
+            var state = await Task.detached { stateSync(for: config, readLegacy: false) }.value
             if state.status == .normal {
                 switch error as? ClaudeQuotaError {
                 case .loginRequired: state.status = .loginRequired
@@ -127,7 +90,7 @@ public struct ClaudeQuotaService: Sendable {
     }
 
     /// 계정 지문이 일치하는 유효 구간과 만료된 5시간 한도의 초기화 상태 표시
-    public func stateSync(for config: AccountConfig, now: Date = Date()) -> AccountState {
+    public func stateSync(for config: AccountConfig, now: Date = Date(), live: ClaudeQuotaSnapshot? = nil, readLegacy: Bool = true) -> AccountState {
         guard config.isConfigured else { return .notConfigured(id: config.id) }
         var state = AccountState(id: config.id, status: .normal, provider: .claude)
         do {
@@ -136,7 +99,9 @@ public struct ClaudeQuotaService: Sendable {
             state.planType = authentication.subscriptionType
             state.loginExpiresAt = authentication.loginExpiresAt
             guard authentication.supportsQuota else { throw ClaudeQuotaError.unsupportedAccount }
-            guard let snapshot = try ClaudeQuotaSnapshot.read(home: config.home), snapshot.identity == authentication.identity else {
+            if let live, live.identity != authentication.identity { throw ClaudeQuotaError.loginRequired }
+            guard let snapshot = try live ?? (readLegacy ? ClaudeQuotaSnapshot.read(home: config.home) : nil),
+                  snapshot.identity == authentication.identity else {
                 state.errorMessage = "Claude - Usage not queried"
                 return state
             }
@@ -145,6 +110,11 @@ public struct ClaudeQuotaService: Sendable {
                 && $0.value.usedPercentage.isFinite && (0...100).contains($0.value.usedPercentage)
             }
             let active = windows.filter { $0.value.resetsAt > now }
+            state.additionalWindows = active.keys.filter { $0.hasPrefix("model:") }.sorted().compactMap { key in
+                guard let window = active[key] else { return nil }
+                return QuotaWindow(id: key, kind: .model, remaining: 100 - window.usedPercentage,
+                                   resetAt: window.resetsAt, minutes: 10080)
+            }
             let primary = active["five_hour"]
             let secondary = active["seven_day"]
             let primaryReset = windows["five_hour"].map { $0.resetsAt <= now } == true
@@ -153,7 +123,9 @@ public struct ClaudeQuotaService: Sendable {
             state.secondaryUsedPercent = secondary?.usedPercentage
             state.secondaryResetAt = secondary?.resetsAt
             state.lastUpdated = active.values.map(\.observedAt).min()
-            if active.isEmpty && !primaryReset {
+            if live?.windows.isEmpty == true {
+                state.errorMessage = "Claude · 한도 정보 없음"
+            } else if active.isEmpty && !primaryReset {
                 state.errorMessage = "Claude - Usage not refreshed after reset"
             }
             state.primaryResetObservation = primary == nil ? .checking : .stableObserved

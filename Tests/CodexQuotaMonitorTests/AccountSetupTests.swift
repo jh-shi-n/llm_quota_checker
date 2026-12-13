@@ -86,7 +86,7 @@ final class AccountSetupTests: XCTestCase {
         let model = AccountSetupModel(validator: validValidator(), checker: { config in
             AccountState(id: config.id, status: .normal)
         })
-        model.path = "/fixture/account"
+        model.path = "/fixture/.codex-account"
         await model.checkConnection()
         XCTAssertNotNil(model.beginRegistration())
         XCTAssertTrue(model.isRegistering)
@@ -148,17 +148,17 @@ final class AccountSetupTests: XCTestCase {
         XCTAssertNil(model.registrationPath())
     }
 
-    /// 조회 실패 종류별 안내와 등록 금지 검증
-    func testFailedChecksNeverEnableRegistration() async {
+    /// 조회 실패 종류별 안내와 폴더 등록 허용 검증
+    func testFailedChecksAllowSavingRecognizedFolder() async {
         for status: AccountStatus in [.loginRequired, .codexNotFound, .timeout, .error] {
             let model = AccountSetupModel(validator: validValidator(), checker: { config in
                 AccountState(id: config.id, status: status)
             })
-            model.path = "/fixture/account"
+            model.path = "/fixture/.codex-account"
             await model.checkConnection()
             XCTAssertEqual(model.phase, .failed)
             XCTAssertNotNil(model.message)
-            XCTAssertNil(model.registrationPath())
+            XCTAssertEqual(model.registrationPath(), model.path)
         }
     }
 
@@ -170,7 +170,7 @@ final class AccountSetupTests: XCTestCase {
                 await gate.wait()
                 return AccountState(id: config.id, status: .normal)
             })
-            model.path = "/fixture/account"
+            model.path = "/fixture/.codex-account"
             let check = Task { await model.checkConnection() }
             await gate.waitUntilStarted()
             if editPath { model.path = "/fixture/other" } else { model.cancelCheck() }
@@ -185,6 +185,7 @@ final class AccountSetupTests: XCTestCase {
     func testRemovedDirectoryCannotBeRegistered() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
         defer { try? FileManager.default.removeItem(at: directory) }
         let model = AccountSetupModel(checker: { AccountState(id: $0.id, status: .normal) })
         model.path = directory.path
@@ -196,7 +197,7 @@ final class AccountSetupTests: XCTestCase {
     }
 
     /// 빈 시작 시 조회·표시 제외 및 한 계정 등록·마지막 삭제 조건 검증
-    func testEmptyStartAndSingleAccountPersistence() async {
+    func testEmptyStartAndSingleAccountPersistence() async throws {
         let suite = "AccountSetupTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -208,7 +209,10 @@ final class AccountSetupTests: XCTestCase {
         }
         await store.refreshAll()
         XCTAssertTrue(preferences.visibleAccounts(store.states).isEmpty)
-        let path = FileManager.default.temporaryDirectory.path
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(".codex-" + suite)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let path = home.path
         preferences.updateAccountPaths([path, "", "", ""])
         XCTAssertTrue(preferences.hasRegisteredAccounts)
         let reloaded = PreferencesStore(userDefaults: defaults)

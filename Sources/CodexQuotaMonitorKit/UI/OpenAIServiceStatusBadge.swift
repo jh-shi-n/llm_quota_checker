@@ -2,6 +2,7 @@
 // 이용처: 계정 상세의 구독 뱃지 옆 공용 서비스 상태 안내
 // 사용방법: 앱 전체에서 공유하는 OpenAIServiceStatusStore 전달
 import SwiftUI
+import QuotaCore
 
 /// 노치 화면과 별도 팝오버 사이의 공용 상태 저장소 전달 경계
 private struct OpenAIServiceStatusEnvironmentKey: EnvironmentKey {
@@ -179,7 +180,7 @@ public struct OpenAIServiceStatusDetails: View {
                 }
                 .frame(height: min(CGFloat(snapshot?.components.count ?? 0) * 27 + CGFloat(statusGroups.count) * 42, 320))
             }
-            Link("공식 상태 페이지 열기", destination: URL(string: provider == .claude ? "https://status.claude.com/" : "https://status.openai.com/")!)
+            Link("공식 상태 페이지 열기", destination: provider.capabilities.serviceStatusURL)
                 .font(.caption)
         }
         .padding(16)

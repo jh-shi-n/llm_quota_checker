@@ -97,6 +97,10 @@ public struct UsageWindowProbeSection: View {
                 }
             }
 
+            if let result = probe?.result, result.isSuccess {
+                Text("사용 모델 · " + result.commandMetadata.modelIdentifier)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
             if let automaticResetPingError {
                 Text(automaticResetPingError)
                     .font(.caption)
