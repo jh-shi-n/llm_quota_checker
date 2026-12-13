@@ -65,7 +65,8 @@ struct ResetObservationTracker {
                 current.trackers = current.trackers.filter { state.observations[$0.key] != nil }
                 for (id, var window) in state.observations {
                     let valid = window.resetAt.map { $0.timeIntervalSince1970.isFinite && $0 > now } == true
-                    if id != "primary", id != "secondary", state.provider.capabilities.resetClock == .fixed {
+                    let direct = state.provider.capabilities.usesCurrentLogin || (id != "primary" && id != "secondary")
+                    if direct, state.provider.capabilities.resetClock == .fixed {
                         window.resetObservation = valid ? .stableObserved : .checking
                     } else {
                         var tracker = current.trackers[id] ?? ResetTimeTracker()

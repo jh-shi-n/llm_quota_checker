@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if grep -rnE --include='*.swift' '[Pp]rovider[[:space:]]*(==|!=)[[:space:]]*\.[a-zA-Z]|^import (ProviderCodex|ProviderClaude|QuotaInfrastructure)' Sources/QuotaUI Sources/QuotaFeatures; then
+if grep -rnE --include='*.swift' '[Pp]rovider[[:space:]]*(==|!=)[[:space:]]*\.[a-zA-Z]|^import (ProviderCodex|ProviderClaude|ProviderAntigravity|QuotaInfrastructure)' Sources/QuotaUI Sources/QuotaFeatures; then
   echo 'Resolve provider behavior through capabilities and dependency injection.' >&2
   exit 1
 fi

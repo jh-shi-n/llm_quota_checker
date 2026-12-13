@@ -636,6 +636,25 @@ final class UsageWindowProbeTests: XCTestCase {
         }
     }
 
+    func testCatalogFinalBytesAtExitAndLargeStandardError() async throws {
+        let script = """
+        if [ "$1" = "debug" ]; then
+          printf '%s' '{"models":['
+          /usr/bin/head -c 131072 /dev/zero >&2
+          printf '%131072s' ' '
+          printf '%s' '{"slug":"gpt-6-luna"}]}'
+          exit 0
+        fi
+        exit 0
+        """
+        try await withCatalogExecutable(body: script) { command in
+            let runner = UsageWindowProbeLiveProcessRunner()
+            let result = try await runner.run(command: command, timeout: 5)
+            XCTAssertEqual(result.exitStatus, 0)
+            XCTAssertEqual(result.resolvedModel, "gpt-6-luna")
+        }
+    }
+
     func testUnsupportedCatalogFailsWithoutExecutingProbe() async throws {
         try await withCatalogExecutable(body: "printf '%s\\n' '{\"models\":[]}'") { command in
             let runner = UsageWindowProbeLiveProcessRunner()

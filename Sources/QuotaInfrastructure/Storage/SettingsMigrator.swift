@@ -19,6 +19,7 @@ struct SettingsRecord: Codable, Equatable {
     let refreshIntervalMinutes: Int
     let resetReminderMinutes: Int
     let activityNotificationDurationSeconds: Int
+    let linkedSessions: Bool?
     let showAccountLabels: Bool
     let launchAtLogin: Bool
     let tokenUsageOptions: TokenUsageOptions?
@@ -41,6 +42,7 @@ struct SettingsRecord: Codable, Equatable {
         refreshIntervalMinutes = settings.refreshIntervalMinutes
         resetReminderMinutes = settings.resetReminderMinutes
         activityNotificationDurationSeconds = settings.activityNotificationDurationSeconds
+        linkedSessions = settings.linkedSessions
         showAccountLabels = settings.showAccountLabels
         launchAtLogin = settings.launchAtLogin
         tokenUsageOptions = settings.tokenUsageOptions
@@ -56,6 +58,7 @@ struct SettingsRecord: Codable, Equatable {
         struct Reset: Codable { let reminderMinutes: Int; let autoPing: Bool?; let pingModel: PingModelSelection? }
         struct Display: Codable {
             let notchStyle: String?
+            let linkedSessions: Bool?
             let showNames: Bool
             let tokenChart: String?
             let tokenRangeMonths: Int?
@@ -106,6 +109,7 @@ struct SettingsRecord: Codable, Equatable {
         resetReminderMinutes = record.resetTime.reminderMinutes
         pingModel = record.resetTime.pingModel
         notchDisplayStyle = record.display.notchStyle
+        linkedSessions = record.display.linkedSessions
         showAccountLabels = record.display.showNames
         launchAtLogin = record.app.launchAtLogin
         activityNotificationDurationSeconds = record.notifications.activityToastSeconds
@@ -122,7 +126,7 @@ struct SettingsRecord: Codable, Equatable {
             schemaVersion: schemaVersion, slots: slots,
             refresh: .init(automatic: automaticRefreshEnabled, intervalMinutes: refreshIntervalMinutes),
             resetTime: .init(reminderMinutes: resetReminderMinutes, autoPing: automaticResetPingEnabled, pingModel: pingModel),
-            display: .init(notchStyle: notchDisplayStyle, showNames: showAccountLabels,
+            display: .init(notchStyle: notchDisplayStyle, linkedSessions: linkedSessions, showNames: showAccountLabels,
                            tokenChart: tokenUsageOptions?.displayMode.rawValue,
                            tokenRangeMonths: tokenUsageOptions?.displayRangeMonths, weeklyStyle: tokenUsageOptions?.chartStyle),
             notifications: .init(activityToastSeconds: activityNotificationDurationSeconds),
@@ -149,7 +153,7 @@ struct SettingsRecord: Codable, Equatable {
             enabledAccountIDs: ordered.filter { $0.connection?.isVisible ?? $0.emptyVisible ?? true }.map { "C\($0.index)" },
             accountDisplayOrder: slots.map { "C\($0.index)" }, refreshIntervalMinutes: refreshIntervalMinutes,
             resetReminderMinutes: resetReminderMinutes, activityNotificationDurationSeconds: activityNotificationDurationSeconds,
-            showAccountLabels: showAccountLabels, launchAtLogin: launchAtLogin, accountDisplayNames: names,
+            linkedSessions: linkedSessions, showAccountLabels: showAccountLabels, launchAtLogin: launchAtLogin, accountDisplayNames: names,
             tokenUsageOptions: tokenUsageOptions, automaticResetPingEnabled: automaticResetPingEnabled,
             automaticRefreshEnabled: automaticRefreshEnabled, notchDisplayStyle: notchDisplayStyle, pingModel: pingModel)
         return AppConfigurationDocument(schemaVersion: 3,

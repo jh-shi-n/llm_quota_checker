@@ -62,13 +62,41 @@ public struct ClaudeSessionActivityProvider: SessionActivityProvider {
         } catch { return .unavailable(accountID: accountID) }
     }
 
+    package static func matches(_ executable: String) -> Bool {
+        executable.hasSuffix("/claude") || executable.contains("/claude/versions/")
+    }
+
+    package static func roots(home: URL, visible: Set<String>) -> [String: SessionProcess] {
+        let directory = home.appendingPathComponent("sessions")
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return [:] }
+        var candidates = [String: [SessionProcess]]()
+        let active = files.filter { file in
+            guard file.pathExtension == "json", let pid = Int32(file.deletingPathExtension().lastPathComponent),
+                  pid > 1, String(pid) == file.deletingPathExtension().lastPathComponent else { return false }
+            return kill(pid, 0) == 0
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        guard active.count <= 256 else { return [:] }
+        for file in active {
+            guard let pid = Int32(file.deletingPathExtension().lastPathComponent),
+                  let process = SessionProcess.read(pid), matches(process.executable),
+                  let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey, .fileSizeKey, .isRegularFileKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? 65537) <= 65536,
+                  let object = try? JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any],
+                  object["pid"] as? Int32 == pid, object["kind"] as? String == "interactive",
+                  object["entrypoint"] as? String == "cli", let id = object["sessionId"] as? String,
+                  visible.contains(id), isClaudeProcess(pid, object["procStart"] as? String) else { continue }
+            candidates[id, default: []].append(process)
+        }
+        return candidates.compactMapValues { $0.count == 1 ? $0.first : nil }
+    }
+
     /// PID 재사용·타 프로그램 혼입을 실행 경로와 시작 시각으로 차단
     public static func isClaudeProcess(_ pid: Int32, _ recordedStart: String?) -> Bool {
         guard kill(pid, 0) == 0 else { return false }
         var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return false }
         let executable = String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-        guard executable.hasSuffix("/claude") || executable.contains("/claude/versions/") else { return false }
+        guard matches(executable) else { return false }
         guard let recordedStart else { return false }
         var info = proc_bsdinfo()
         let count = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size))

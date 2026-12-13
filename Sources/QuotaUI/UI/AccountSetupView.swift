@@ -33,7 +33,7 @@ public struct AccountSetupView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("1. CLI 로그인 준비")
                             .font(.headline)
-                        Text("Codex 또는 Claude CLI에서 사용하려는 계정에 먼저 로그인해 주세요.")
+                        Text("Codex, Claude 또는 Antigravity CLI에서 먼저 로그인해 주세요.")
                             .font(.callout)
                         Link("설치·로그인 안내", destination: URL(string: "https://developers.openai.com/codex/cli")!)
                             .font(.caption)
@@ -68,6 +68,17 @@ public struct AccountSetupView: View {
                                 Button(path) { model.path = path }
                             }
                         }.fixedSize().disabled(model.isRegistering || model.suggestions.isEmpty)
+                        ForEach(model.currentLoginOptions, id: \.id) { option in
+                            Button("\(option.displayName) · 현재 agy 로그인 연결") {
+                                model.selectCurrentLogin(option)
+                                checkConnection()
+                            }
+                            .disabled(model.isRegistering || model.phase == .checking)
+                        }
+                        if model.detectedProvider?.capabilities.usesCurrentLogin == true {
+                            Text("agy login으로 로그인한 계정을 사용합니다. 로그인 변경 시 다음 조회에 반영됩니다.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         let matches = model.matches
                         if matches.count > 1 {
                             ProviderChoice(selection: $model.selectedProvider, providers: matches, name: { $0.displayName })

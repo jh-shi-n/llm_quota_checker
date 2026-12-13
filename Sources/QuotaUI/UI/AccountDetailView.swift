@@ -11,6 +11,7 @@ public struct AccountDetailView: View {
     public let account: AccountSnapshot
     public let onRefresh: () -> Void
     public let onSettings: () -> Void
+    private let linkedSessionLoader: LinkedSessionLoader?
     public let loadSessionActivity: SessionActivityLoader
     public let loadCachedTokenUsage: TokenUsageSnapshotLookup
     public let refreshTokenUsage: TokenUsageSnapshotRefresh
@@ -45,6 +46,7 @@ public struct AccountDetailView: View {
         self.account = account
         self.onRefresh = onRefresh
         self.onSettings = onSettings
+        self.linkedSessionLoader = services.linkedSessionLoader
         self.loadSessionActivity = loadSessionActivity
         self.loadCachedTokenUsage = loadCachedTokenUsage
         self.refreshTokenUsage = refreshTokenUsage
@@ -55,7 +57,7 @@ public struct AccountDetailView: View {
         self.accountTokenUsageStore = services.tokens
         self.manualRequestGate = services.manualGate
         self.redemption = services.redemption
-        self.serviceStatus = services.statuses[account.provider] ?? serviceStatus
+        self.serviceStatus = account.provider.capabilities.serviceStatusURL == nil ? nil : services.statuses[account.provider] ?? serviceStatus
         self.tokenUsagePreferences = tokenUsagePreferences
     }
 
@@ -71,12 +73,14 @@ public struct AccountDetailView: View {
 
                 AccountQuotaSection(account: displayedAccount)
 
-                if let tokenUsagePreferences {
-                    AccountTokenUsagePreferencesView(account: account, preferences: tokenUsagePreferences)
-                } else {
-                    AccountTokenUsageView(account: account, store: accountTokenUsageStore)
+                if account.provider.capabilities.tokenUsage != nil {
+                    if let tokenUsagePreferences {
+                        AccountTokenUsagePreferencesView(account: account, preferences: tokenUsagePreferences)
+                    } else {
+                        AccountTokenUsageView(account: account, store: accountTokenUsageStore)
+                    }
                 }
-                accountActivity
+                if account.provider.capabilities.sessionActivity != nil { accountActivity }
 
                 if account.provider.capabilities.windowAnchorPing { usageWindowProbeSection }
 
@@ -256,11 +260,16 @@ public struct AccountDetailView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if let preferences = tokenUsagePreferences {
+                SettingsPreferencesHost(preferences: preferences) { store in
+                    CLIActivitySection(
+                        account: account,
+                        linkedSessionLoader: store.linkedSessions ? linkedSessionLoader : nil,
+                        loadSessionActivity: loadSessionActivity
+                    )
+                }
             } else {
-                CLIActivitySection(
-                    account: account,
-                    loadSessionActivity: loadSessionActivity
-                )
+                CLIActivitySection(account: account, loadSessionActivity: loadSessionActivity)
             }
         }
     }
@@ -310,6 +319,9 @@ public struct AccountDetailView: View {
     /// 계정 조회 상태의 상세 화면 표시명 변환
     public static func statusText(for account: AccountSnapshot) -> String {
         if account.codexUsageAccess?.isBlocked == true { return "사용 제한" }
+        if account.status == .codexNotFound && account.provider.capabilities.usesCurrentLogin {
+            return "\(account.provider.capabilities.serviceName) CLI를 찾을 수 없습니다."
+        }
         if account.provider.capabilities.loginExpiry {
             if account.status == .codexNotFound { return "Claude Cli를 찾을 수 없습니다." }
             if account.status == .normal && account.lastUpdated == nil { return "사용량 대기" }

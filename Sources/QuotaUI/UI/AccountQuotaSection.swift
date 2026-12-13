@@ -80,6 +80,19 @@ public struct AccountQuotaSection: View {
                         }
                     }
                 }
+                if !account.detailWindows.isEmpty {
+                    Text("Claude · GPT 공동 한도").font(.subheadline.weight(.semibold))
+                    ForEach(account.detailWindows) { window in
+                        HStack {
+                            Text(AccountDashboardFormatting.quotaWindowTitle(minutes: window.minutes, primary: window.kind == .primary))
+                            Spacer()
+                            Text(window.remaining.map { "\(Int($0.rounded()))% 남음" } ?? "—")
+                            Text(window.resetAt == nil ? "초기화 시각 미제공" :
+                                AccountDashboardFormatting.remainingTimeText(until: window.resetAt, now: context.date))
+                                .foregroundStyle(.secondary)
+                        }.font(.caption)
+                    }
+                }
                 switch account.quotaReport {
                 case .windows(let windows):
                     ForEach(windows.filter { $0.kind == .model }) { window in
@@ -94,7 +107,7 @@ public struct AccountQuotaSection: View {
                 case .unlimited:
                     Text("고정 한도 없음 · 크레딧 차감").font(.callout)
                 case .unavailable:
-                    if standard.isEmpty || account.status != .normal {
+                    if account.detailWindows.isEmpty && (standard.isEmpty || account.status != .normal) {
                         Text(Self.unavailableText(for: account))
                             .font(.callout).foregroundStyle(.secondary)
                     }
@@ -145,9 +158,18 @@ public struct AccountQuotaSection: View {
                         Text("초기화")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                        Text(AccountDashboardFormatting.dateText(displayedReset))
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
+                        ViewThatFits(in: .horizontal) {
+                            Text(AccountDashboardFormatting.dateText(displayedReset))
+                                .fixedSize()
+                            if let displayedReset {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(displayedReset, format: .dateTime.month(.twoDigits).day(.twoDigits))
+                                    Text(displayedReset, style: .time)
+                                }
+                            }
+                        }
+                        .font(.caption.weight(.medium))
+                        .accessibilityLabel(AccountDashboardFormatting.dateText(displayedReset))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
