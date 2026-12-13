@@ -7,7 +7,11 @@
 - Connect up to four Codex and Claude accounts in total, in any combination
 - View connected accounts' quotas, session activity, and token usage in the macOS menu bar and notch
 - An unofficial, independent app built with Codex/Claude
-- App version **0.7.0** · Build **42** · [Latest stable release](https://github.com/jh-shi-n/llm_quota_checker/releases/latest) · [All releases](https://github.com/jh-shi-n/llm_quota_checker/releases)
+- App version **0.7.1** · Build **43** · [Latest stable release](https://github.com/jh-shi-n/llm_quota_checker/releases/latest) · [All releases](https://github.com/jh-shi-n/llm_quota_checker/releases)
+
+## Claude usage fix in 0.7.1
+
+The app now reads the elapsed time and day counters in Claude Code 2.1.346 `/usage` responses without rejecting valid quotas. Earlier formats still work. If a refresh fails, the account details show the reason near the top.
 
 ## What's new in 0.7.0
 

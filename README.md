@@ -7,7 +7,11 @@
 - Codex·Claude 계정 합산 최대 4개 연결 지원 (제공자 구분 없이 조합 가능)
 - macOS 메뉴 막대·노치에서 연결 계정의 할당량, 세션 실행 기록, 토큰 사용량 확인
 - Codex/Claude로 제작한 비공식 독립 앱
-- 앱 버전 **0.7.0** · 빌드 **42** · [최신 정식 릴리스](https://github.com/jh-shi-n/llm_quota_checker/releases/latest) · [모든 버전](https://github.com/jh-shi-n/llm_quota_checker/releases)
+- 앱 버전 **0.7.1** · 빌드 **43** · [최신 정식 릴리스](https://github.com/jh-shi-n/llm_quota_checker/releases/latest) · [모든 버전](https://github.com/jh-shi-n/llm_quota_checker/releases)
+
+## 0.7.1 Claude 사용량 조회 수정
+
+Claude Code 2.1.346의 `/usage` 응답에 경과 시간과 주간 진행 일수가 추가되면서 정상 응답도 ‘에러’로 표시되던 문제를 수정했습니다. 기존 형식도 계속 지원합니다. 조회에 실패하면 계정 상세 상단에서 원인을 확인할 수 있습니다.
 
 ## 0.7.0에서 달라진 점
 
