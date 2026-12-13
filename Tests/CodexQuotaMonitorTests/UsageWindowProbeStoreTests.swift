@@ -48,6 +48,14 @@ final class UsageWindowProbeStoreTests: XCTestCase {
             AccountDashboardDefaults.unavailableProbe(accountID: account.id)
         }!.value
         XCTAssertNotNil(store.presentation(for: original))
+        var gemini = original
+        gemini.provider = .antigravity
+        XCTAssertNil(store.presentation(for: gemini))
+        XCTAssertNil(store.lastStartedAt(for: gemini))
+        var replacement = original
+        replacement.connectionID = UUID()
+        XCTAssertNil(store.presentation(for: replacement))
+        XCTAssertNil(store.lastStartedAt(for: replacement))
         for emailChanged in [false, true] {
             var changed = original
             if emailChanged { changed.email = "second@example.invalid" }

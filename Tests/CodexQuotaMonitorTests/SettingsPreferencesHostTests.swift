@@ -86,7 +86,9 @@ final class SettingsPreferencesHostTests: XCTestCase {
         try await press("account-visible-C1", in: host)
         try await assertValue("1", identifier: "account-visible-C1", in: host)
         XCTAssertEqual(preferences.enabledAccountIDs, ["C1"])
-        XCTAssertEqual(PreferencesStore(userDefaults: defaults).enabledAccountIDs, ["C1"])
+        XCTAssertEqual(try file.read()?.settings?.enabledAccountIDs, ["C1"])
+        XCTAssertNil(defaults.data(forKey: PreferencesStore.Keys.settingsBundle))
+        XCTAssertEqual(PreferencesStore(userDefaults: defaults, configurationFile: file).enabledAccountIDs, ["C1"])
     }
 
     /// 기본 탭 버튼을 눌러 실제 탭 이동과 초안 수명 검증

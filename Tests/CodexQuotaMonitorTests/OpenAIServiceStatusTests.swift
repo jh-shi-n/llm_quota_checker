@@ -88,6 +88,27 @@ final class OpenAIServiceStatusTests: XCTestCase {
         }
     }
 
+    /// 알 수 없는 원격 상태와 빈 목록의 정상 오인 방지
+    func testRemoteStatusDoesNotInheritDashboardOnlyPresentation() async throws {
+        let raw = #"{"components":[{"id":"x","name":"CLI","status":"impact_unconfirmed"}]}"#
+        let components = try OpenAIServiceStatusClient.decode(Data(raw.utf8))
+        let snapshot = OpenAIServiceStatusSnapshot(checkedAt: now, components: components)
+        XCTAssertTrue(snapshot.hasIssues)
+        XCTAssertEqual(snapshot.affectedComponents, components)
+        let details = OpenAIServiceStatusDetails(snapshot: snapshot, provider: .claude)
+        XCTAssertEqual(details.statusGroups.first?.rows.count, 1)
+        XCTAssertTrue(details.statusGroups.last?.rows.isEmpty == true)
+        let empty = OpenAIServiceStatusSnapshot(checkedAt: now, serviceNames: [], overallStatus: "operational")
+        let store = OpenAIServiceStatusStore(snapshot: snapshot, fetchSnapshot: { empty })
+        await store.refresh().value
+        XCTAssertTrue(store.refreshFailed)
+        XCTAssertEqual(store.snapshot, snapshot)
+        let alert = OpenAIServiceStatusSnapshot(checkedAt: now, serviceNames: [], overallStatus: "partial_outage")
+        let missing = OpenAIServiceStatusDetails(snapshot: alert, provider: .antigravity)
+        XCTAssertTrue(missing.statusGroups.isEmpty)
+        XCTAssertTrue(missing.statusHeadline.isEmpty)
+    }
+
     /// 네 계정의 동시 갱신 요청을 단일 공개 조회로 합치는지 검증
     func testFourConcurrentRequestsShareOneFetchAndCheckedTime() async {
         let source = ServiceStatusTestSource(results: [[affected]])
@@ -115,6 +136,36 @@ final class OpenAIServiceStatusTests: XCTestCase {
         await store.refresh().value
         XCTAssertTrue(store.snapshot?.affectedComponents.isEmpty == true)
         XCTAssertFalse(store.refreshFailed)
+    }
+
+    func testDashboardRetryAfterFailureIsImmediateAndSuccessIsThrottled() async {
+        let source = ServiceStatusTestSource(results: [nil, [normal], [affected]])
+        let date = now
+        let store = OpenAIServiceStatusStore(fetch: { try await source.fetch() },
+                                             minimumRefreshInterval: 300, now: { date })
+        await store.refresh().value
+        XCTAssertTrue(store.refreshFailed)
+        await store.refresh().value
+        XCTAssertFalse(store.refreshFailed)
+        await store.refresh().value
+        let count = await source.callCount
+        XCTAssertEqual(count, 2)
+        XCTAssertEqual(store.snapshot?.components, [normal])
+    }
+
+    func testCancelledDashboardTaskDoesNotThrottleOrClearItsReplacement() async {
+        let source = ServiceStatusTestSource(results: [[normal]])
+        let store = OpenAIServiceStatusStore(fetch: { try await source.fetch() }, minimumRefreshInterval: 300)
+        let cancelled = store.refresh()
+        cancelled.cancel()
+        let replacement = store.refresh()
+        await cancelled.value
+        await replacement.value
+        XCTAssertFalse(store.isLoading)
+        XCTAssertFalse(store.refreshFailed)
+        XCTAssertEqual(store.snapshot?.components, [normal])
+        let count = await source.callCount
+        XCTAssertEqual(count, 1)
     }
 
     /// 최초 조회 실패를 전체 서비스 장애로 꾸미지 않는지 검증

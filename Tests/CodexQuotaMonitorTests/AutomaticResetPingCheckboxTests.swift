@@ -41,6 +41,25 @@ final class AutomaticResetPingCheckboxTests: XCTestCase {
         }
     }
 
+    func testGeminiAutomaticResetIsIndependentOfCodexInBothViews() async throws {
+        try await withFixture { defaults, file, preferences in
+            let codex = makeWindow(preferences)
+            let gemini = makeWindow(preferences, provider: .antigravity)
+            defer { codex.close(); gemini.close() }
+            try await assertValue(0, in: gemini)
+            try press(try await checkbox(in: gemini))
+            try await assertValue(1, in: gemini)
+            try await assertValue(0, in: codex)
+            let restored = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertTrue(restored.automaticPingEnabled(for: .antigravity))
+            XCTAssertFalse(restored.automaticResetPingEnabled)
+            try press(try await checkbox(in: codex))
+            try press(try await checkbox(in: gemini))
+            try await assertValue(1, in: codex)
+            try await assertValue(0, in: gemini)
+        }
+    }
+
     /// 저장 실패 시 표시·설정 복원 및 전송 콜백 차단 후 재시도 검증
     func testFailedSaveRestoresCheckboxAndDoesNotEnableAutomaticPing() async throws {
         try await withFixture { _, file, preferences in
@@ -64,10 +83,10 @@ final class AutomaticResetPingCheckboxTests: XCTestCase {
     }
 
     /// 네트워크·실제 사용자 설정을 사용하지 않는 실제 상세 섹션 호스트 생성
-    private func makeWindow(_ preferences: PreferencesStore) -> NSWindow {
+    private func makeWindow(_ preferences: PreferencesStore, provider: ProviderID = .codex) -> NSWindow {
         makeWindow(content: UsageWindowProbePreferencesView(
             preferences: preferences,
-            section: UsageWindowProbeSection(account: AccountState(id: "C1", status: .normal))
+            section: UsageWindowProbeSection(account: AccountState(id: "C1", status: .normal, provider: provider))
         ).padding(16))
     }
 

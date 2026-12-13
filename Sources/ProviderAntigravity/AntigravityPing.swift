@@ -1,0 +1,88 @@
+import Foundation
+import QuotaCore
+
+extension AntigravityAdapter: WindowAnchorCapability {
+    public var windowAnchor: (any WindowAnchorCapability)? { isCurrentHome ? self : nil }
+
+    /// The Codex model preference is deliberately ignored. Resolve a Gemini model from this CLI.
+    public func ping(selection: PingModelSelection, expected: AccountSnapshot) async -> UsageWindowProbeResult {
+        let worker = Task.detached(priority: .utility) { sendPing(expected: expected) }
+        return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+    }
+
+    private func sendPing(expected: AccountSnapshot) -> UsageWindowProbeResult {
+        let started = Date()
+        var model = "Gemini"
+        func result(_ status: UsageWindowProbeResultStatus, _ failure: UsageWindowProbeFailureCategory? = nil,
+                    _ message: String? = nil, usage: UsageWindowProbeTokenUsage? = nil) -> UsageWindowProbeResult {
+            UsageWindowProbeResult(accountID: config.id, status: status, startedAt: started, completedAt: Date(),
+                usage: usage, failureCategory: failure, userMessage: message,
+                commandMetadata: .init(displayName: "Gemini", modelIdentifier: model, sandbox: "plan",
+                                       isEphemeral: false, skipsGitRepositoryCheck: false, ignoresRules: false))
+        }
+        guard isCurrentHome, expected.provider == config.provider, expected.id == config.id,
+              config.connectionID == expected.connectionID, expected.status == .normal,
+              let email = expected.email, !email.isEmpty else {
+            return result(.failure, .notConfigured, "Gemini 로그인을 먼저 확인해 주세요.")
+        }
+        guard let short = expected.primaryRemainingPercent, let weekly = expected.secondaryRemainingPercent,
+              short > 0, weekly > 0 else {
+            return result(.failure, .rateLimited, "Gemini 잔량을 확인할 수 없거나 모두 소진했습니다.")
+        }
+        do {
+            try Task.checkCancellation()
+            guard let selected = Self.pingModel(try run(["models"])) else {
+                return result(.failure, .modelUnavailable, "사용 가능한 경량 Gemini 모델을 찾지 못했습니다.")
+            }
+            model = selected
+            guard try login() == email else { throw AntigravityCLI.Failure.login }
+            try Task.checkCancellation()
+            let data = try run(["--sandbox", "--mode", "plan", "--disable-slash-commands", "--model", selected,
+                                "--output-format", "json", "--print-timeout", "40s", "--print",
+                                "Reply with OK only. Do not use tools."])
+            try Task.checkCancellation()
+            guard try login() == email else { throw AntigravityCLI.Failure.login }
+            guard let response = try? JSONDecoder().decode(PingResponse.self, from: data),
+                  response.status == "SUCCESS", response.num_turns > 0 else {
+                return result(.failure, .malformedOutput, "Gemini 전송 결과를 확인하지 못했습니다.")
+            }
+            return result(.success, usage: response.usage?.counts)
+        } catch is CancellationError {
+            return result(.cancelled)
+        } catch AntigravityCLI.Failure.login {
+            local.signedOut(matching: email)
+            return result(.failure, .authenticationFailure, "Gemini 로그인 계정이 변경되었거나 로그인이 필요합니다.")
+        } catch AntigravityCLI.Failure.missing {
+            return result(.failure, .executableUnavailable, "Antigravity CLI(agy)를 찾을 수 없습니다.")
+        } catch AntigravityCLI.Failure.timeout {
+            return result(.failure, .timeout, "Gemini 응답 시간이 초과되었습니다. 다음 조회에서 잔량을 확인해 주세요.")
+        } catch {
+            return result(.failure, .commandFailure, "Gemini 요청을 완료하지 못했습니다. agy 로그인과 모델을 확인해 주세요.")
+        }
+    }
+
+    static func pingModel(_ data: Data) -> String? {
+        let slugs = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
+            .compactMap { $0.split(whereSeparator: \.isWhitespace).first.map(String.init) }
+            .filter { $0.hasPrefix("gemini-") && PingModelSelection.isValid($0) && !$0.contains("orchestrator") }
+        return slugs.first { $0.contains("flash-lite") && !$0.hasSuffix("-high") }
+            ?? slugs.first { $0.contains("flash") && ($0.hasSuffix("-low") || $0.hasSuffix("-flash")) }
+            ?? slugs.first { $0.hasSuffix("-hydrogen-low") }
+            ?? slugs.first { $0.hasSuffix("-low") }
+    }
+
+    private struct PingResponse: Decodable {
+        let status: String
+        let num_turns: Int
+        let usage: Usage?
+        struct Usage: Decodable {
+            let input_tokens: Int?
+            let output_tokens: Int?
+            let total_tokens: Int?
+            var counts: UsageWindowProbeTokenUsage? {
+                guard [input_tokens, output_tokens, total_tokens].compactMap({ $0 }).allSatisfy({ $0 >= 0 }) else { return nil }
+                return UsageWindowProbeTokenUsage(inputTokens: input_tokens, outputTokens: output_tokens, totalTokens: total_tokens)
+            }
+        }
+    }
+}

@@ -3,7 +3,7 @@ import Foundation
 extension ProviderDescriptor {
     public static let claude = ProviderDescriptor(.claude, name: "Claude", folder: ".claude", environmentKey: "CLAUDE_CONFIG_DIR",
         capabilities: .init(resetCredits: false, windowAnchorPing: false, loginExpiry: true,
-                            sessionActivity: .liveProcess, tokenUsage: .localFolder,
+                            sessionActivity: .liveProcess, tokenSource: .claudeLocal,
                             serviceStatusURL: URL(string: "https://status.claude.com/"), legacyCleanup: true,
                             resetClock: .fixed, badgeTint: .orange, serviceName: "Claude"), plan: ClaudePlanCatalog.lookup) { home in
         home.contains(".credentials.json") || (home.contains("settings.json") && home.contains("projects", directory: true))

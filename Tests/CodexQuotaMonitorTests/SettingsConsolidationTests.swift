@@ -99,9 +99,9 @@ final class SettingsConsolidationTests: XCTestCase {
         XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.path), "Codex")
     }
 
-    /// 두 제공자와 독립·비공식 관계를 포함한 앱 정보 검증
-    func testSettingsFooterCoversBothProviders() {
-        XCTAssertEqual(SettingsView.footerText, "OpenAI 및 Anthropic과 제휴 관계가 없는 비공식 독립 프로젝트입니다.")
+    /// 세 제공자와 독립·비공식 관계를 포함한 앱 정보 검증
+    func testSettingsFooterCoversAllThreeProviders() {
+        XCTAssertEqual(SettingsView.footerText, "OpenAI, Anthropic 및 Google과 제휴 관계가 없는 비공식 독립 프로젝트입니다.")
     }
 
     /// 이전 옵션 복원과 표시 방식 변경에서 형태·날짜 범위 유지 검증

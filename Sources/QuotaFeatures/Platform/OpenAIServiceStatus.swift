@@ -28,6 +28,7 @@ public struct OpenAIServiceComponent: Decodable, Equatable, Identifiable, Sendab
         case "partial_outage": return "부분 장애"
         case "major_outage": return "서비스 장애"
         case "under_maintenance": return "점검 중"
+        case "incident_reported": return "이슈 보고됨"
         default: return "상태 확인 필요 (\(status))"
         }
     }
@@ -37,12 +38,27 @@ public struct OpenAIServiceComponent: Decodable, Equatable, Identifiable, Sendab
 public struct OpenAIServiceStatusSnapshot: Equatable, Sendable {
     public let checkedAt: Date
     public let components: [OpenAIServiceComponent]
-    public var affectedComponents: [OpenAIServiceComponent] { components.filter(\.isAffected) }
+    public let unattributedIssue: OpenAIServiceComponent?
+    public var affectedComponents: [OpenAIServiceComponent] {
+        unattributedIssue == nil ? components.filter(\.isAffected) : []
+    }
+    public var hasIssues: Bool { unattributedIssue != nil || !affectedComponents.isEmpty }
 
     /// 성공적으로 수신한 서비스 목록과 클라이언트 확인 시각 결합
     public init(checkedAt: Date, components: [OpenAIServiceComponent]) {
         self.checkedAt = checkedAt
         self.components = components
+        self.unattributedIssue = nil
+    }
+
+    /// 전체 정상은 개별 기능에 반영하고 영향 범위가 없는 장애는 개별 상태와 분리
+    public init(checkedAt: Date, serviceNames: [String], overallStatus: String) {
+        self.checkedAt = checkedAt
+        let healthy = overallStatus == "operational"
+        self.unattributedIssue = healthy ? nil : .init(id: "overall", name: "서비스 전체", status: overallStatus)
+        self.components = serviceNames.map {
+            .init(id: $0, name: $0, status: healthy ? "operational" : "impact_unconfirmed")
+        }
     }
 }
 
@@ -84,38 +100,65 @@ public final class OpenAIServiceStatusStore: ObservableObject {
     @Published public private(set) var isLoading = false
     @Published public private(set) var refreshFailed = false
 
-    private let fetch: OpenAIServiceStatusFetch
+    private let fetchSnapshot: @Sendable () async throws -> OpenAIServiceStatusSnapshot
     private let now: @Sendable () -> Date
+    private let minimumRefreshInterval: TimeInterval
+    private var requestID: UUID?
     private var inFlight: Task<Void, Never>?
 
     /// 공개 클라이언트 또는 격리된 테스트 제공자·시계 연결
-    public init(
+    public convenience init(
         snapshot: OpenAIServiceStatusSnapshot? = nil,
         fetch: @escaping OpenAIServiceStatusFetch = OpenAIServiceStatusClient.fetch,
+        minimumRefreshInterval: TimeInterval = 0,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.init(snapshot: snapshot, fetchSnapshot: {
+            let components = try await fetch()
+            return .init(checkedAt: now(), components: components)
+        }, minimumRefreshInterval: minimumRefreshInterval, now: now)
+    }
+
+    public init(
+        snapshot: OpenAIServiceStatusSnapshot? = nil,
+        fetchSnapshot: @escaping @Sendable () async throws -> OpenAIServiceStatusSnapshot,
+        minimumRefreshInterval: TimeInterval = 0,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.snapshot = snapshot
-        self.fetch = fetch
+        self.fetchSnapshot = fetchSnapshot
+        self.minimumRefreshInterval = minimumRefreshInterval
         self.now = now
     }
 
     /// 할당량 조회에 동반되는 공용 갱신; 진행 중 요청 공유 및 실패 시 이전 성공 결과 보존
     @discardableResult
     public func refresh() -> Task<Void, Never> {
-        if let inFlight { return inFlight }
+        if let inFlight, !inFlight.isCancelled { return inFlight }
+        if minimumRefreshInterval > 0, !refreshFailed, let checkedAt = snapshot?.checkedAt,
+           (0..<minimumRefreshInterval).contains(now().timeIntervalSince(checkedAt)) { return Task {} }
+        let id = UUID()
+        requestID = id
         isLoading = true
-        let task = Task { [weak self, fetch, now] in
+        let task = Task { [weak self, fetchSnapshot] in
+            defer {
+                if self?.requestID == id {
+                    self?.isLoading = false
+                    self?.requestID = nil
+                    self?.inFlight = nil
+                }
+            }
+            guard !Task.isCancelled else { return }
             do {
-                let components = try await fetch()
-                guard !Task.isCancelled else { return }
-                self?.snapshot = OpenAIServiceStatusSnapshot(checkedAt: now(), components: components)
+                let snapshot = try await fetchSnapshot()
+                guard !snapshot.components.isEmpty else { throw URLError(.cannotParseResponse) }
+                guard !Task.isCancelled, self?.requestID == id else { return }
+                self?.snapshot = snapshot
                 self?.refreshFailed = false
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self?.requestID == id else { return }
                 self?.refreshFailed = true
             }
-            self?.isLoading = false
-            self?.inFlight = nil
         }
         inFlight = task
         return task
@@ -125,6 +168,7 @@ public final class OpenAIServiceStatusStore: ObservableObject {
     public func cancel() {
         inFlight?.cancel()
         inFlight = nil
+        requestID = nil
         isLoading = false
     }
 }
