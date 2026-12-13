@@ -51,7 +51,7 @@ final class UsageWindowProbeTests: XCTestCase {
             "--sandbox",
             "read-only",
             "--model",
-            "gpt-5.6-luna",
+            "auto-luna",
             "-c",
             "model_reasoning_effort=\"none\"",
             "-c", "skills.include_instructions=false",
@@ -71,7 +71,7 @@ final class UsageWindowProbeTests: XCTestCase {
         ])
         XCTAssertNil(command.currentDirectoryURL)
         XCTAssertEqual(command.metadata.displayName, "Luna Light")
-        XCTAssertEqual(command.metadata.modelIdentifier, "gpt-5.6-luna")
+        XCTAssertEqual(command.metadata.modelIdentifier, "auto-luna")
         XCTAssertEqual(command.metadata.sandbox, "read-only")
         XCTAssertTrue(command.metadata.isEphemeral)
         XCTAssertTrue(command.metadata.skipsGitRepositoryCheck)
@@ -506,7 +506,7 @@ final class UsageWindowProbeTests: XCTestCase {
         #!/bin/sh
         shift
         if [ "$1" = "debug" ]; then
-          printf '%s\\n' '{"models":[{"slug":"gpt-5.6-luna","tool_mode":"code_mode_only","apply_patch_tool_type":"freeform","use_responses_lite":true}]}'
+          printf '%s\\n' '{"models":[{"slug":"gpt-6-luna"},{"slug":"gpt-5.6-luna","tool_mode":"code_mode_only","apply_patch_tool_type":"freeform","use_responses_lite":true}]}'
           exit 0
         fi
         printf '%s\\n' "$PATH"
@@ -534,6 +534,8 @@ final class UsageWindowProbeTests: XCTestCase {
 
         XCTAssertEqual(result.exitStatus, 0)
         let childPath = String(decoding: result.stdout, as: UTF8.self)
+        XCTAssertEqual(result.resolvedModel, "gpt-6-luna")
+        XCTAssertTrue(childPath.contains("--model\ngpt-6-luna\n"))
         XCTAssertTrue(childPath.hasPrefix(bin.path + ":"))
         XCTAssertTrue(childPath.contains("/usr/bin:/bin"))
         XCTAssertTrue(childPath.contains("model_instructions_file=\""))
@@ -603,7 +605,7 @@ final class UsageWindowProbeTests: XCTestCase {
                 _ = try await runner.run(command: command, timeout: 2)
                 XCTFail("구성 실패 필요")
             } catch {
-                XCTAssertEqual(error as? UsageWindowProbeProcessError, .configurationFailure)
+                XCTAssertEqual(error as? UsageWindowProbeProcessError, .modelUnavailable)
             }
         }
     }

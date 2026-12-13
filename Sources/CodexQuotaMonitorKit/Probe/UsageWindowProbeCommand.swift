@@ -38,7 +38,7 @@ public struct UsageWindowProbeCommand: Equatable, Sendable {
 /// usage-window check.
 public struct UsageWindowProbeCommandBuilder: Sendable {
     public static let executableName = "codex"
-    public static let modelIdentifier = "gpt-5.6-luna"
+    public static let modelIdentifier = UsageWindowProbeCommandMetadata.modelIdentifier
     public static let displayName = "Luna Light"
     public static let minimalPrompt = "."
     public static let minimalInstructions = "Silence"
@@ -59,7 +59,7 @@ public struct UsageWindowProbeCommandBuilder: Sendable {
         UsageWindowProbeCommand(
             executableURL: executable,
             configuredAccountHome: configuredAccountHome,
-            arguments: Self.arguments,
+            arguments: Self.arguments.map { $0 == Self.modelIdentifier ? metadata.modelIdentifier : $0 },
             environmentOverrides: [
                 "CODEX_HOME": configuredAccountHome.standardizedFileURL.path,
             ],

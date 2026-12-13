@@ -213,7 +213,7 @@ public final class AutomaticResetPingCoordinator {
                     return
                 }
                 if let category = presentation.result.failureCategory,
-                   [.notConfigured, .missingAuthentication, .executableUnavailable, .configurationFailure,
+                   [.notConfigured, .missingAuthentication, .executableUnavailable, .configurationFailure, .modelUnavailable,
                     .unsupportedModel, .authenticationFailure].contains(category) { break }
             }
         }

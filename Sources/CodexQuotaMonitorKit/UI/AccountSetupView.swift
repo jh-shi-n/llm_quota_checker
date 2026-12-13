@@ -2,6 +2,7 @@
 // 이용처: 최초 계정 등록 완료 전의 연결 창
 // 사용방법: 비영속 연결 모델과 등록·나중에 동작 전달
 import SwiftUI
+import QuotaUI
 
 /// 폴더 선택과 실제 연결 확인 후 한 계정부터 등록하는 초기 가이드
 public struct AccountSetupView: View {
@@ -61,6 +62,14 @@ public struct AccountSetupView: View {
                         Text("숨김 폴더도 선택할 수 있습니다. 경로를 직접 입력해도 됩니다.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        Menu("추천 폴더") {
+                            ForEach(model.suggestions, id: \.self) { path in
+                                Button(path) { model.path = path }
+                            }
+                        }.fixedSize().disabled(model.isRegistering)
+                        if model.matches.count > 1 {
+                            ProviderChoice(selection: $model.selectedProvider).disabled(model.isRegistering)
+                        }
                         AccountPathHelpView()
                         if model.detectedProvider == .claude {
                             Text("계정을 연결하면 우상단 새로고침으로 할당량과 토큰 사용량을 조회합니다. 별도 수집 연결은 필요하지 않습니다.")
@@ -105,7 +114,7 @@ public struct AccountSetupView: View {
                 Spacer()
                 Button("연결 확인", action: checkConnection)
                     .disabled(!model.canCheck)
-                Button(model.isRegistering ? "연결 적용 중…" : "이 계정 연결") {
+                Button(model.isRegistering ? "연결 적용 중…" : (model.phase == .failed && model.canFinish ? "폴더 저장" : "이 계정 연결")) {
                     if let path = model.beginRegistration() { onComplete(path) }
                 }
                 .buttonStyle(.appPrimary)

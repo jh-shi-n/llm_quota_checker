@@ -13,8 +13,9 @@ final class AccountStoreTests: XCTestCase {
         allowed.codexUsageAccess = CodexUsageAccess(ordinaryUsageAllowed: true)
         let loader = RestrictionSequenceLoader(states: [blocked, AccountState(id: "C1", status: .timeout), unknown, allowed])
         let store = AccountStore(configs: [makeConfigs()[0]]) { _ in await loader.next() }
-        for _ in 0..<3 {
+        for step in 0..<3 {
             _ = await store.refresh(accountID: "C1", forceFresh: true)
+            if step == 1 { XCTAssertNil(store.state(for: "C1")?.email) }
             XCTAssertEqual(store.state(for: "C1")?.codexUsageAccess?.isBlocked, true)
             XCTAssertEqual(store.state(for: "C1")?.status, .error)
         }
@@ -737,7 +738,7 @@ private actor RestrictionSequenceLoader {
 }
 
 private actor ReturnedStateLoader {
-    static let resetDate = Date(timeIntervalSince1970: 1_700_000_000)
+    static let resetDate = Date().addingTimeInterval(3600)
     static let updatedDate = Date(timeIntervalSince1970: 1_700_000_100)
 
     private var statuses: [String: AccountStatus] = [:]
@@ -762,7 +763,8 @@ private actor ReturnedStateLoader {
             default:
                 errorMessage = "returned error"
             }
-            return AccountState(id: config.id, status: status, errorMessage: errorMessage)
+            let verifiedEmail = status == .timeout || status == .error ? "\(config.id)@example.com" : nil
+            return AccountState(id: config.id, email: verifiedEmail, status: status, errorMessage: errorMessage)
         }
 
         return AccountState(

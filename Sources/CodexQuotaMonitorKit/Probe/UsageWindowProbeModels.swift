@@ -10,6 +10,7 @@ public enum UsageWindowProbeFailureCategory: String, Codable, Equatable, Sendabl
     case alreadyRunning
     case timeout
     case configurationFailure
+    case modelUnavailable
     case launchFailure
     case processFailure
     case nonZeroExit
@@ -46,6 +47,8 @@ public enum UsageWindowProbeFailureCategory: String, Codable, Equatable, Sendabl
             return "이 계정의 사용량 확인이 이미 실행 중입니다."
         case .timeout:
             return "사용량 확인 시간이 초과되었습니다."
+        case .modelUnavailable:
+            return "설치된 CLI 카탈로그에 선택한 Ping 모델이 없습니다."
         case .configurationFailure:
             return "설치된 CLI의 최소 Ping 구성을 만들지 못했습니다. CLI와 모델 카탈로그 지원을 확인해 주세요."
         case .launchFailure:
@@ -55,7 +58,7 @@ public enum UsageWindowProbeFailureCategory: String, Codable, Equatable, Sendabl
         case .nonZeroExit:
             return "Codex 사용량 확인이 완료되지 않았습니다."
         case .unsupportedModel:
-            return "현재 Codex에서 Luna Light 모델을 사용할 수 없습니다."
+            return "현재 Codex에서 선택한 Ping 모델을 사용할 수 없습니다."
         case .authenticationFailure:
             return "Codex 인증에 실패했습니다. 로그인 상태를 확인해 주세요."
         case .rateLimited:
@@ -113,7 +116,7 @@ public struct UsageWindowProbeTokenUsage: Codable, Equatable, Sendable {
 /// path, authentication information, prompt, or process output.
 public struct UsageWindowProbeCommandMetadata: Codable, Equatable, Sendable {
     public static let displayName = "Luna Light"
-    public static let modelIdentifier = "gpt-5.6-luna"
+    public static let modelIdentifier = "auto-luna"
 
     public let displayName: String
     public let modelIdentifier: String
@@ -279,6 +282,7 @@ public struct UsageWindowProbeFileSystem: Sendable {
 public enum UsageWindowProbeProcessError: Error, Equatable, Sendable {
     case timeout
     case configurationFailure
+    case modelUnavailable
     case launchFailure
     case processFailure
     case cancelled
@@ -292,13 +296,16 @@ public struct UsageWindowProbeProcessResult: Equatable, Sendable {
 
     public let exitStatus: Int32?
     public let stdout: Data
+    public let resolvedModel: String?
     public let stderr: Data
 
     public init(
         exitStatus: Int32?,
         stdout: Data = Data(),
-        stderr: Data = Data()
+        stderr: Data = Data(),
+        resolvedModel: String? = nil
     ) {
+        self.resolvedModel = resolvedModel
         self.exitStatus = exitStatus
         self.stdout = Data(stdout.prefix(Self.maximumStandardOutputBytes))
         self.stderr = Data(stderr.prefix(Self.maximumStandardErrorBytes))

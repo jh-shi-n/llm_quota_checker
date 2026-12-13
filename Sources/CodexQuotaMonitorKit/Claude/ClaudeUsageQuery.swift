@@ -7,10 +7,15 @@ import Foundation
 /// 같은 폴더의 동시 조회를 합치는 공식 CLI 조회 경계
 public actor ClaudeUsageQuery {
     public static let shared = ClaudeUsageQuery()
-    private var requests: [String: Task<Void, Error>] = [:]
+    private var requests: [String: Task<ClaudeQuotaSnapshot, Error>] = [:]
+
+    public func cancelAll() {
+        for request in requests.values { request.cancel() }
+    }
 
     /// 폴더별 요청 공유와 지연 결과 정리
-    public func refresh(home: URL, cli: ClaudeCLI) async throws {
+    @discardableResult public func refresh(home: URL, cli: ClaudeCLI) async throws -> ClaudeQuotaSnapshot {
+        try Task.checkCancellation()
         let key = home.resolvingSymlinksInPath().path
         if let request = requests[key] { return try await request.value }
         let logger = DiagnosticLogContext.logger
@@ -19,8 +24,9 @@ public actor ClaudeUsageQuery {
             try DiagnosticLogContext.$logger.withValue(logger) {
                 try DiagnosticLogContext.$operationID.withValue(operationID) {
                     do {
-                        try Self.run(home: home, cli: cli)
+                        let snapshot = try Self.run(home: home, cli: cli)
                         DiagnosticLogContext.record(.claudeUsageQueryFinished, fields: [.status: .identifier("normal")])
+                        return snapshot
                     } catch {
                         let reason = (error as? ClaudeQuotaError).map { String(describing: $0) } ?? "unexpected"
                         DiagnosticLogContext.record(.claudeUsageQueryFinished, level: .error,
@@ -32,11 +38,11 @@ public actor ClaudeUsageQuery {
         }
         requests[key] = request
         defer { requests[key] = nil }
-        try await request.value
+        return try await request.value
     }
 
-    /// 0턴·비용 0과 계정 일치 확인 후 신규 조회값 보관·이전 수집 설정 복원
-    static func run(home: URL, cli: ClaudeCLI, timeout: TimeInterval = 18) throws {
+    /// 0턴·비용 0과 계정 일치 확인 후 앱 저장소에 전달할 스냅샷 반환
+    static func run(home: URL, cli: ClaudeCLI, timeout: TimeInterval = 18) throws -> ClaudeQuotaSnapshot {
         let authentication = try cli.authentication(home: home)
         guard authentication.supportsQuota else { throw ClaudeQuotaError.unsupportedAccount }
         let data = try cli.run(arguments: ["--print", "/usage", "--output-format", "json", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--setting-sources", "user"], home: home, limit: timeout)
@@ -48,13 +54,10 @@ public actor ClaudeUsageQuery {
         let now = Date()
         let rates = try decode(text: text, now: now)
         guard try cli.authentication(home: home).identity == authentication.identity else { throw ClaudeQuotaError.loginRequired }
-        let previous = try? ClaudeQuotaSnapshot.read(home: home)
+        if rates.isEmpty { return ClaudeQuotaSnapshot(identity: authentication.identity, windows: [:]) }
         let payload = try JSONSerialization.data(withJSONObject: ["rate_limits": rates])
-        guard let snapshot = try ClaudeQuotaSnapshot.merging(input: payload, identity: authentication.identity, previous: previous, now: now) else { throw ClaudeQuotaError.invalidData }
-        try FileManager.default.createDirectory(at: ClaudeQuotaSnapshot.directory(home: home), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try JSONEncoder().encode(snapshot).write(to: ClaudeQuotaSnapshot.file(home: home), options: [.atomic])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: ClaudeQuotaSnapshot.file(home: home).path)
-        ClaudeCollectionMigration.restoreLegacySettings(home: home)
+        guard let snapshot = try ClaudeQuotaSnapshot.merging(input: payload, identity: authentication.identity, previous: nil, now: now) else { throw ClaudeQuotaError.invalidData }
+        return snapshot
     }
 
     /// 공식 명령의 알려진 표시 형식만 파싱하고 제한·오래된 값·형식 변경 거절
@@ -64,14 +67,19 @@ public actor ClaudeUsageQuery {
         if normalized.contains("last-known") || normalized.contains("last known") || normalized.range(of: #"\bas\s+of\b"#, options: .regularExpression) != nil {
             throw ClaudeQuotaError.staleUsage
         }
-        let pattern = #"(?im)^\s*(Current session|Current week \(all models\)):\s*([0-9]+(?:\.[0-9]+)?)% used\s*[·•-]\s*resets\s+([^\n]+?)\s*\(([^)]+)\)\s*$"#
+        let pattern = #"(?im)^\s*(Current session|Current week \((?:all models|[A-Za-z0-9 ._-]{1,48})\)):\s*([0-9]+(?:\.[0-9]+)?)% used\s*[·•-]\s*resets\s+([^\n]+?)\s*\(([^)]+)\)\s*$"#
         let expression = try NSRegularExpression(pattern: pattern)
         let string = text as NSString
         var result: [String: [String: Double]] = [:]
         var expired = false
         for match in expression.matches(in: text, range: NSRange(location: 0, length: string.length)) {
             let title = string.substring(with: match.range(at: 1))
-            let key = title.lowercased() == "current session" ? "five_hour" : "seven_day"
+            let key: String
+            switch title.lowercased() {
+            case "current session": key = "five_hour"
+            case "current week (all models)": key = "seven_day"
+            default: key = "model:" + String(title.dropFirst("Current week (".count).dropLast())
+            }
             guard result[key] == nil,
                   let percent = Double(string.substring(with: match.range(at: 2))), (0...100).contains(percent),
                   let zone = TimeZone(identifier: string.substring(with: match.range(at: 4))),
@@ -79,6 +87,9 @@ public actor ClaudeUsageQuery {
                   reset.timeIntervalSince(now) <= (key == "five_hour" ? 6 * 3600 : 8 * 86400) else { throw ClaudeQuotaError.invalidData }
             if reset <= now { expired = true; continue }
             result[key] = ["used_percentage": percent, "resets_at": reset.timeIntervalSince1970]
+        }
+        if result.isEmpty && !expired && ["no usage limits", "no limits", "unlimited"].contains(normalized.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return [:]
         }
         guard !result.isEmpty else { throw expired ? ClaudeQuotaError.staleUsage : ClaudeQuotaError.liveQueryFailed }
         return result

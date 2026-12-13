@@ -1,3 +1,4 @@
+import QuotaCore
 import Foundation
 
 /// The callback contracts used by the account dashboard.  The closures are
@@ -144,7 +145,7 @@ public enum AccountDashboardFormatting {
 
     /// 10일 이내 만료되는 Claude 로그인에 대한 재로그인 안내
     public static func loginExpirationNotice(for account: AccountState, now: Date = Date()) -> String? {
-        guard account.provider == .claude, let expiration = account.loginExpiresAt,
+        guard account.provider.capabilities.loginExpiry, let expiration = account.loginExpiresAt,
               expiration.timeIntervalSince1970.isFinite,
               expiration.timeIntervalSince(now) <= 10 * 86400 else { return nil }
         guard expiration > now else { return "로그인이 만료되었습니다. 다시 로그인해 주세요." }

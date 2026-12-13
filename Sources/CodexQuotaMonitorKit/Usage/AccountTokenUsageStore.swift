@@ -3,11 +3,12 @@
 // 사용방법: 앱에서 loader 연결 후 계정 세대별 refresh 호출
 import Combine
 import Foundation
+import QuotaInfrastructure
 
 /// 슬롯·설정 세대·로그인 표시 계정별 단일 요청과 마지막 정상값 영속 캐시
 @MainActor
 public final class AccountTokenUsageStore: ObservableObject {
-    public static let shared = AccountTokenUsageStore(databaseURL: TokenUsageSnapshotCache.defaultDatabaseURL)
+    public static let shared = AccountTokenUsageStore(databaseURL: AppPaths.defaultDatabaseURL)
     public typealias Loader = @MainActor (AccountState) async -> Result<AccountTokenUsage, CodexQuotaServiceError>
     public var loader: Loader = { _ in .failure(.notConfigured) }
     public typealias LocalTodayLoader = @MainActor (AccountState) async -> TokenUsageSnapshot?

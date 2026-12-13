@@ -523,6 +523,13 @@ public struct SessionActivitySnapshot: Equatable, Sendable {
     }
 }
 
+extension SessionActivityProvider {
+    public func snapshot(accountID: String, home: URL, provider: AccountProvider) async -> SessionActivitySnapshot {
+        await snapshot(accountID: accountID, home: home)
+    }
+}
+
 public protocol SessionActivityProvider: Sendable {
+    func snapshot(accountID: String, home: URL, provider: AccountProvider) async -> SessionActivitySnapshot
     func snapshot(accountID: String, home: URL) async -> SessionActivitySnapshot
 }

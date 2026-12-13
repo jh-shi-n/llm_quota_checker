@@ -127,7 +127,10 @@ public struct AccountConfig: Identifiable, Codable, Equatable, Hashable, Sendabl
     /// callers must use `configuredHome` when accessing the filesystem.
     public let isConfigured: Bool
 
-    public init(id: String, home: URL, position: AccountPosition) {
+    public let provider: AccountProvider
+
+    public init(id: String, home: URL, position: AccountPosition, provider: AccountProvider? = nil) {
+        self.provider = provider ?? .detect(home: home)
         self.id = id
         self.home = home.standardizedFileURL
         self.position = position
@@ -139,6 +142,7 @@ public struct AccountConfig: Identifiable, Codable, Equatable, Hashable, Sendabl
         self.home = Self.unconfiguredHomeURL(for: id)
         self.position = position
         self.isConfigured = false
+        self.provider = .codex
     }
 
     /// Creates a stable account slot with no CODEX_HOME configured.
@@ -169,8 +173,6 @@ public struct AccountConfig: Identifiable, Codable, Equatable, Hashable, Sendabl
         isConfigured ? home : nil
     }
 
-    /// 선택 폴더의 메타데이터에 따른 제공자 판별
-    public var provider: AccountProvider { isConfigured ? .detect(home: home) : .codex }
 
     public var authFile: URL {
         home.appendingPathComponent("auth.json", isDirectory: false)
@@ -188,7 +190,7 @@ public struct AccountConfig: Identifiable, Codable, Equatable, Hashable, Sendabl
         case id
         case home
         case position
-        case isConfigured
+        case isConfigured, provider
     }
 
     public init(from decoder: Decoder) throws {
@@ -214,7 +216,7 @@ public struct AccountConfig: Identifiable, Codable, Equatable, Hashable, Sendabl
         }
 
         if configuredFlag == true {
-            self.init(id: id, home: decodedHome, position: position)
+            self.init(id: id, home: decodedHome, position: position, provider: try container.decodeIfPresent(AccountProvider.self, forKey: .provider))
             return
         }
 
@@ -224,13 +226,14 @@ public struct AccountConfig: Identifiable, Codable, Equatable, Hashable, Sendabl
         if legacyPath.isEmpty || decodedHome.scheme == "codex-unconfigured" {
             self.init(id: id, unconfiguredPosition: position)
         } else {
-            self.init(id: id, home: decodedHome, position: position)
+            self.init(id: id, home: decodedHome, position: position, provider: try container.decodeIfPresent(AccountProvider.self, forKey: .provider))
         }
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
+        try container.encode(provider, forKey: .provider)
         try container.encode(position, forKey: .position)
         try container.encode(isConfigured, forKey: .isConfigured)
         // Keep a home key for old decoders while ensuring an unconfigured
@@ -300,10 +303,10 @@ public struct AccountConfig: Identifiable, Codable, Equatable, Hashable, Sendabl
     /// The four accounts used by the monitor by default.
     public static func defaultAccounts(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) -> [AccountConfig] {
         [
-            AccountConfig(id: "C1", home: homeDirectory.appendingPathComponent(".codex-1"), position: .left),
-            AccountConfig(id: "C2", home: homeDirectory.appendingPathComponent(".codex-2"), position: .left),
-            AccountConfig(id: "C3", home: homeDirectory.appendingPathComponent(".codex-3"), position: .right),
-            AccountConfig(id: "C4", home: homeDirectory.appendingPathComponent(".codex-4"), position: .right),
+            AccountConfig(id: "C1", home: homeDirectory.appendingPathComponent(".codex-1"), position: .left, provider: .codex),
+            AccountConfig(id: "C2", home: homeDirectory.appendingPathComponent(".codex-2"), position: .left, provider: .codex),
+            AccountConfig(id: "C3", home: homeDirectory.appendingPathComponent(".codex-3"), position: .right, provider: .codex),
+            AccountConfig(id: "C4", home: homeDirectory.appendingPathComponent(".codex-4"), position: .right, provider: .codex),
         ]
     }
 }

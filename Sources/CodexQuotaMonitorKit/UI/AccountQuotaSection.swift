@@ -3,6 +3,7 @@
 // 사용방법: AccountQuotaSection(account:) 구성
 // 실행 예시: AccountQuotaSection(account: state)
 import SwiftUI
+import QuotaCore
 
 /// 제공자별 예정 시각 표시 기준을 적용한 두 할당량 카드
 public struct AccountQuotaSection: View {
@@ -31,25 +32,33 @@ public struct AccountQuotaSection: View {
                 if !account.supportsStandardQuotaWindows {
                     Text("이 시간 구간의 자동 초기화 알림은 지원하지 않습니다.").font(.caption).foregroundStyle(.secondary)
                 }
-                HStack(alignment: .top, spacing: 8) {
-                    quotaCard(
-                        title: AccountDashboardFormatting.quotaWindowTitle(minutes: account.primaryWindowMinutes, primary: true),
-                        subtitle: AccountDashboardFormatting.quotaWindowTitle(minutes: account.primaryWindowMinutes, primary: true),
-                        remaining: account.fiveHourRemainingPercent,
-                        resetAt: account.primaryResetAt,
-                        observation: account.primaryResetObservation,
-                        isVerificationPending: account.isPrimaryResetVerificationPending,
-                        now: context.date
-                    )
-                    quotaCard(
-                        title: AccountDashboardFormatting.quotaWindowTitle(minutes: account.secondaryWindowMinutes, primary: false),
-                        subtitle: AccountDashboardFormatting.quotaWindowTitle(minutes: account.secondaryWindowMinutes, primary: false),
-                        remaining: account.overallRemainingPercent,
-                        resetAt: account.secondaryResetAt,
-                        observation: account.secondaryResetObservation,
-                        isVerificationPending: account.isSecondaryResetVerificationPending,
-                        now: context.date
-                    )
+                switch account.quotaReport {
+                case .windows(let windows):
+                    let standard = windows.filter { $0.kind != .model }
+                    HStack(alignment: .top, spacing: 8) {
+                        ForEach(standard) { window in
+                            let primary = window.kind == .primary
+                            let title = AccountDashboardFormatting.quotaWindowTitle(minutes: window.minutes, primary: primary)
+                            quotaCard(title: title, subtitle: title, remaining: window.remaining, resetAt: window.resetAt,
+                                      observation: primary ? account.primaryResetObservation : account.secondaryResetObservation,
+                                      isVerificationPending: primary ? account.isPrimaryResetVerificationPending : account.isSecondaryResetVerificationPending,
+                                      now: context.date)
+                        }
+                    }
+                    ForEach(windows.filter { $0.kind == .model }) { window in
+                        HStack {
+                            Text(String(window.id.dropFirst("model:".count)) + " · 주간").lineLimit(1)
+                            Spacer()
+                            Text("\(Int((window.remaining ?? 0).rounded()))% 남음")
+                            Text(AccountDashboardFormatting.remainingTimeText(until: window.resetAt, now: context.date))
+                                .foregroundStyle(.secondary)
+                        }.font(.caption)
+                    }
+                case .unlimited:
+                    Text("고정 한도 없음 · 크레딧 차감").font(.callout)
+                case .unavailable:
+                    Text(account.status == .loading ? "할당량 조회 중…" : "한도 정보 없음")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
             }
         }

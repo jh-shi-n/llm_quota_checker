@@ -111,6 +111,22 @@ final class CodexQuotaServiceTests: XCTestCase {
         }
     }
 
+    func testResetCreditStopsBeforeConsumeOnLoginChange() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data("{}".utf8).write(to: directory.appendingPathComponent("auth.json"))
+        let transport = RecordingTransport(responses: [
+            0: CodexMessage(id: 0, result: .object([:])),
+            1: CodexMessage(id: 1, result: .object(["account": .object(["email": .string("new@example.org")])]))
+        ])
+        let service = CodexQuotaService(locator: FixedCodexLocator(url: directory.appendingPathComponent("codex")),
+                                        processFactory: { transport })
+        let result = service.consumeResetCreditSync(for: AccountConfig(id: "C1", home: directory, position: .left),
+            creditID: "credit", idempotencyKey: "key", expectedEmail: "old@example.org")
+        if case .success = result { XCTFail("계정 변경 후 사용 차단 필요") }
+        XCTAssertEqual(transport.sentRequests.map(\.method), ["initialize", "initialized", "account/read"])
+    }
+
     /// 선택 리셋권·재시도 키 전송 및 서버 결과 4종 구분 검증
     func testResetCreditConsumptionUsesSelectedIDAndIdempotencyKey() throws {
         let directory = try makeTemporaryDirectory()
@@ -119,6 +135,7 @@ final class CodexQuotaServiceTests: XCTestCase {
         for outcome in [ResetCreditOutcome.reset, .nothingToReset, .noCredit, .alreadyRedeemed] {
             let transport = RecordingTransport(responses: [
                 0: CodexMessage(id: 0, result: .object([:])),
+                1: CodexMessage(id: 1, result: .object(["account": .object(["email": .string("a@example.org")])])),
                 3: CodexMessage(id: 3, result: .object(["outcome": .string(outcome.rawValue)])),
             ])
             let service = CodexQuotaService(
@@ -127,15 +144,15 @@ final class CodexQuotaServiceTests: XCTestCase {
             )
             XCTAssertEqual(service.consumeResetCreditSync(
                 for: AccountConfig(id: "C1", home: directory, position: .left),
-                creditID: "selected-credit", idempotencyKey: "same-attempt"
+                creditID: "selected-credit", idempotencyKey: "same-attempt", expectedEmail: "a@example.org"
             ), .success(outcome))
             XCTAssertEqual(transport.sentRequests.map(\.method), [
-                "initialize", "initialized", "account/rateLimitResetCredit/consume",
+                "initialize", "initialized", "account/read", "account/rateLimitResetCredit/consume",
             ])
             XCTAssertEqual(transport.sentRequests.last?.params, .object([
                 "creditId": .string("selected-credit"), "idempotencyKey": .string("same-attempt"),
             ]))
-            XCTAssertEqual(transport.readIDs, [[0], [3]])
+            XCTAssertEqual(transport.readIDs, [[0], [1], [3]])
         }
     }
 
@@ -150,6 +167,7 @@ final class CodexQuotaServiceTests: XCTestCase {
         ] {
             let transport = RecordingTransport(responses: [
                 0: CodexMessage(id: 0, result: .object([:])), 3: response,
+                1: CodexMessage(id: 1, result: .object(["account": .object(["email": .string("a@example.org")])])),
             ])
             let service = CodexQuotaService(
                 locator: FixedCodexLocator(url: directory.appendingPathComponent("codex")),
@@ -157,7 +175,7 @@ final class CodexQuotaServiceTests: XCTestCase {
             )
             if case .success = service.consumeResetCreditSync(
                 for: AccountConfig(id: "C1", home: directory, position: .left),
-                creditID: "selected-credit", idempotencyKey: "same-attempt"
+                creditID: "selected-credit", idempotencyKey: "same-attempt", expectedEmail: "a@example.org"
             ) { XCTFail("실패 또는 미확인 응답의 성공 처리") }
             XCTAssertEqual(transport.sentRequests.filter { $0.method.hasSuffix("/consume") }.count, 1)
         }

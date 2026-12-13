@@ -13,7 +13,7 @@ struct TokenUsageSettingsSection: View {
                 ForEach(TokenUsageDisplayMode.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             .accessibilityIdentifier("token-usage-display-mode")
-            Picker("날짜 표시 범위", selection: $options.retentionMonths) {
+            Picker("날짜 표시 범위", selection: $options.displayRangeMonths) {
                 Text("3개월").tag(3)
                 Text("6개월").tag(6)
                 Text("1년").tag(12)

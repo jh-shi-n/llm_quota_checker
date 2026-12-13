@@ -211,7 +211,7 @@ final class ResetTimeObservationTests: XCTestCase {
         XCTAssertEqual(store.state(for: "C1")?.secondaryResetObservation, .movingObserved)
         XCTAssertEqual(store.state(for: "C2")?.primaryResetObservation, .checking)
 
-        await source.set(AccountState(id: "C1", status: .timeout))
+        await source.set(AccountState(id: "C1", email: "first@example.test", status: .timeout))
         await store.refresh(accountID: "C1")
         XCTAssertEqual(store.state(for: "C1")?.primaryResetObservation, .stableObserved)
         XCTAssertEqual(store.state(for: "C1")?.lastUpdated, clock.now)

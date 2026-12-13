@@ -139,7 +139,7 @@ final class NotchDisplayStyleTests: XCTestCase {
         store.updateNotchDisplayStyle(.stackedNumbers)
         XCTAssertEqual(store.notchDisplayStyle, .horizontalBars)
         XCTAssertNotNil(store.persistenceError)
-        XCTAssertEqual(PreferencesStore(userDefaults: defaults).notchDisplayStyle, .horizontalBars)
+        XCTAssertEqual(try Data(contentsOf: config.fileURL), Data("broken".utf8))
     }
 
     /// 실제 고정폭 글꼴의 100·두 자리 숫자·상태 기호가 숫자 영역에 포함되는지 검증

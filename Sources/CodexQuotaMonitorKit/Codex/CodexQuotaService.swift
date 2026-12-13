@@ -136,16 +136,16 @@ public struct CodexQuotaService: Sendable {
 
     /// 확인된 단일 사용 시도 실행; 응답 유실 시 동일 키로만 재시도
     public func consumeResetCredit(
-        for config: AccountConfig, creditID: String, idempotencyKey: String
+        for config: AccountConfig, creditID: String, idempotencyKey: String, expectedEmail: String?
     ) async -> Result<ResetCreditOutcome, CodexQuotaServiceError> {
         await Task.detached {
-            self.consumeResetCreditSync(for: config, creditID: creditID, idempotencyKey: idempotencyKey)
+            self.consumeResetCreditSync(for: config, creditID: creditID, idempotencyKey: idempotencyKey, expectedEmail: expectedEmail)
         }.value
     }
 
     /// 계정별 app-server 초기화 후 선택 리셋권 사용 요청 1회 전송
     func consumeResetCreditSync(
-        for config: AccountConfig, creditID: String, idempotencyKey: String
+        for config: AccountConfig, creditID: String, idempotencyKey: String, expectedEmail: String?
     ) -> Result<ResetCreditOutcome, CodexQuotaServiceError> {
         guard config.isConfigured else { return .failure(.notConfigured) }
         guard !creditID.isEmpty, !idempotencyKey.isEmpty else {
@@ -164,6 +164,14 @@ public struct CodexQuotaService: Sendable {
             }
             try validateResponse(response, requestName: "initialize")
             try process.send(CodexRequest(method: "initialized", params: .object([:])))
+            try process.send(CodexRequest(id: 1, method: "account/read", params: .object(["refreshToken": .bool(false)])))
+            guard let identity = try process.readResponses(for: [1], until: deadline)[1] else {
+                throw CodexQuotaServiceError.timeout
+            }
+            try validateResponse(identity, requestName: "account/read")
+            guard let expectedEmail, !expectedEmail.isEmpty,
+                  identity.result?.objectValue?["account"]?.objectValue?["email"]?.stringValue?.lowercased() == expectedEmail.lowercased()
+            else { throw CodexQuotaServiceError.protocolError("로그인 계정이 변경되었습니다. 새로고침 후 다시 시도해 주세요.") }
             try process.send(CodexRequest(id: 3, method: "account/rateLimitResetCredit/consume", params: .object([
                 "creditId": .string(creditID), "idempotencyKey": .string(idempotencyKey),
             ])))
@@ -366,6 +374,7 @@ public struct CodexQuotaService: Sendable {
                 status: quota.usageAccess?.isBlocked == true ? .error : .normal,
                 errorMessage: quota.usageAccess?.message
             )
+            state.hasNoFixedLimit = !quota.hasQuotaWindows && quota.usageAccess?.isBlocked != true
             state.codexUsageAccess = quota.usageAccess
             return state
         case let .failure(error):
@@ -447,7 +456,10 @@ public struct CodexQuotaService: Sendable {
         let secondary = selectLimit(candidates, window: .overall)
         guard let selected = primary ?? secondary,
               let selectedUsedPercent = finiteUsedPercent(in: selected.values) else {
-            if access.isBlocked {
+            // Only explicit empty windows on flexible plans represent a valid no-limit response.
+            let flexible = ["enterprise", "ent26", "edu", "enterprise_cbp_usage_based", "self_serve_business_usage_based"]
+            let empty = limits["primary"] == .null && limits["secondary"] == .null
+            if access.isBlocked || (empty && flexible.contains(planType?.lowercased() ?? "")) {
                 var blocked = CodexQuota(email: email, planType: planType, primaryUsedPercent: 0,
                     resetCredits: RateLimitResetCredits.parse(result["rateLimitResetCredits"]))
                 blocked.hasQuotaWindows = false

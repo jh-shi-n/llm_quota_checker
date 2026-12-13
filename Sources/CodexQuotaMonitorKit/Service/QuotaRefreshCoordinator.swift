@@ -9,7 +9,11 @@ public final class QuotaRefreshCoordinator {
     private let store: AccountStore
     private let now: () -> Date
     private let sleep: (TimeInterval) async throws -> Void
-    private var running: Set<String> = []
+    private struct Request: Hashable {
+        let id: String
+        let generation: Int
+    }
+    private var running: Set<Request> = []
 
     /// 실제 저장소와 테스트 가능한 시계·대기 연결
     public init(store: AccountStore, now: @escaping () -> Date = { Date() },
@@ -31,13 +35,15 @@ public final class QuotaRefreshCoordinator {
 
     /// 캐시 없음·만료는 두 번, 유효 캐시는 한 번 비교, 큰 변경은 추가 확인
     public func refresh(accountID: String, startup: Bool = false) async {
-        guard !Task.isCancelled, running.insert(accountID).inserted else { return }
-        defer { running.remove(accountID) }
+        guard let generation = store.state(for: accountID)?.configurationGeneration else { return }
+        let request = Request(id: accountID, generation: generation)
+        guard !Task.isCancelled, running.insert(request).inserted else { return }
+        defer { running.remove(request) }
         await store.waitForInitialCache()
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, store.state(for: accountID)?.configurationGeneration == generation else { return }
         let previous = store.state(for: accountID)
         await store.refresh(accountID: accountID, forceFresh: true)
-        guard !Task.isCancelled, var first = store.state(for: accountID) else { return }
+        guard !Task.isCancelled, var first = store.state(for: accountID), first.configurationGeneration == generation else { return }
         if first.provider == .claude, let previous, previous.acceptsIdentity(of: first),
            [.normal, .error, .timeout].contains(first.status),
            Self.hasMissingExpiredWindow(previous: previous, current: first, now: now()) {

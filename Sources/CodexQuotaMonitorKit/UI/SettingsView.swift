@@ -1,5 +1,6 @@
 // 목적: 설정 창 라우팅과 계정 표시·앱 설정 편집 UI 제공
 import SwiftUI
+import ProviderCodex
 
 public enum SettingsWindowPresentationRoute: Equatable, Sendable {
     case focusSettingsScene
@@ -142,12 +143,16 @@ public struct SettingsView: View {
     private let onSendNotificationTest: () -> Void
     private let onOpenNotificationSettings: () -> Void
     private let onConnectAccount: () -> Void
+    private var connectionPreferences: PreferencesStore?
+    @State private var modelDraft = ""
+    @State private var modelSlugs = [String]()
     private let appUpdateStore: AppUpdateStore?
 
     /// 목적: 배열형 경로와 설정 바인딩을 사용하는 화면 초기화
     /// 호환성: 새 계정 표시 바인딩은 기본값 제공
     @MainActor
     public init(
+        connectionPreferences: PreferencesStore? = nil,
         refreshIntervalMinutes: Binding<Int>,
         accountPaths: Binding<[String]>,
         launchAtLogin: Binding<Bool>,
@@ -176,6 +181,7 @@ public struct SettingsView: View {
         self._refreshIntervalMinutes = refreshIntervalMinutes
         self._automaticRefreshEnabled = automaticRefreshEnabled
         self._resetReminderMinutes = resetReminderMinutes
+        self.connectionPreferences = connectionPreferences
         self._accountPaths = accountPaths
         self._launchAtLogin = launchAtLogin
         self.launchAtLoginService = launchAtLoginService
@@ -290,6 +296,7 @@ public struct SettingsView: View {
             ZStack {
                 settingsTabPage(.general) { generalSections }
                 settingsTabPage(.accounts) { accountSections }
+                settingsTabPage(.quota) { quotaSections }
                 settingsTabPage(.display) { displaySections }
                 settingsTabPage(.notifications) { notificationSections }
             }
@@ -382,12 +389,22 @@ public struct SettingsView: View {
     @ViewBuilder private var accountSections: some View {
         Section(Self.accountPathSectionTitle) {
             Button("계정 연결 가이드", action: onConnectAccount)
+            if let configs = connectionPreferences?.accountConfigs {
+                ForEach(configs.filter { $0.isConfigured && $0.provider == .claude }) { config in
+                    Button("\(config.id) 이전 버전 파일 정리") { cleanLegacyFiles(home: config.home) }
+                }
+                if Set(configs.filter(\.isConfigured).map(\.provider)).count < configs.filter(\.isConfigured).count {
+                    Text("한 기기에서 같은 서비스의 유료 계정을 여러 개 사용할 때는 서비스 이용 규정을 확인해 주세요.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             ForEach(0..<Self.accountPathCount, id: \.self) { index in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text(SettingsAccountLabel.slot("C\(index + 1)"))
                             .font(.caption.weight(.semibold)).frame(width: 36)
-                        Text(SettingsAccountLabel.providerBadge(path: Self.paddedAccountPaths(accountPaths)[index]))
+                        Text(connectionPreferences?.slots.first { $0.index == index + 1 }?.connection?.provider.displayName
+                             ?? SettingsAccountLabel.providerBadge(path: Self.paddedAccountPaths(accountPaths)[index]))
                             .font(.caption2)
                             .padding(.horizontal, 6).padding(.vertical, 3)
                             .background(.quaternary, in: Capsule())
@@ -452,12 +469,26 @@ public struct SettingsView: View {
         TokenUsageSettingsSection(options: $tokenUsageOptions)
     }
 
-    /// 조회 주기·활동 알림·할당량 알림 구성
     @ViewBuilder private var notificationSections: some View {
         notificationPermissionSection
+        Section(Self.activitySectionTitle) {
+            Picker(Self.activityNotificationDurationLabel, selection: activityNotificationDurationBinding) {
+                ForEach(Self.minimumActivityNotificationDurationSeconds...Self.maximumActivityNotificationDurationSeconds, id: \.self) { seconds in
+                    Text("\(seconds)초").tag(seconds)
+                }
+            }
+            .pickerStyle(.menu)
+            Text("선택한 시간은 다음 활동 알림부터 적용됩니다. 1~10초를 선택할 수 있으며 기본값은 3초입니다.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+
+    }
+
+    @ViewBuilder private var quotaSections: some View {
         Section(Self.refreshSectionTitle) {
             Toggle("주기 조회", isOn: $automaticRefreshEnabled)
-            Text("주기 조회를 꺼도 앱 시작 시 조회와 수동 새로고침은 실행됩니다.")
+            Text("주기 조회를 꺼도 시작·잠자기 해제·초기화 시 조회와 알림은 유지됩니다.")
                 .font(.caption).foregroundStyle(.secondary)
             Picker("새로고침 간격", selection: refreshIntervalBinding) {
                 if !Self.refreshIntervalOptions.contains(refreshIntervalMinutes) {
@@ -484,18 +515,6 @@ public struct SettingsView: View {
                 .foregroundStyle(.secondary)
         }
 
-        Section(Self.activitySectionTitle) {
-            Picker(Self.activityNotificationDurationLabel, selection: activityNotificationDurationBinding) {
-                ForEach(Self.minimumActivityNotificationDurationSeconds...Self.maximumActivityNotificationDurationSeconds, id: \.self) { seconds in
-                    Text("\(seconds)초").tag(seconds)
-                }
-            }
-            .pickerStyle(.menu)
-            Text("선택한 시간은 다음 활동 알림부터 적용됩니다. 1~10초를 선택할 수 있으며 기본값은 3초입니다.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-
         Section(Self.quotaResetNotificationSectionTitle) {
             Picker("초기화 사전 알림", selection: $resetReminderMinutes) {
                 Text("끔").tag(0)
@@ -506,6 +525,43 @@ public struct SettingsView: View {
             Text("초기화 시각이 확정되면 해당 시각에 다시 조회하고 도달 알림을 보냅니다. 사전 알림을 꺼도 도달 알림은 보냅니다.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+        if let preferences = connectionPreferences,
+           preferences.slots.contains(where: { $0.connection?.provider.capabilities.windowAnchorPing == true }) {
+            Section("Codex 초기화 시간 설정") {
+                Toggle("초기화 후 자동 Ping", isOn: Binding(
+                    get: { preferences.automaticResetPingEnabled },
+                    set: { preferences.updateAutomaticResetPing($0) }
+                ))
+                Text("모든 Codex 계정에 적용되며 실제 사용량이 발생합니다.").font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    TextField("최신 Luna 자동 선택", text: $modelDraft)
+                    if !modelSlugs.isEmpty {
+                        Menu("Luna 목록") {
+                            ForEach(modelSlugs.filter { $0.lowercased().contains("luna") }, id: \.self) { slug in
+                                Button(slug) { modelDraft = slug }
+                            }
+                        }.fixedSize()
+                    }
+                    Button("적용") { preferences.updatePingModel(modelDraft) }
+                        .disabled(!modelDraft.isEmpty && !PingModelResolver.isValid(modelDraft))
+                    Button("자동") { modelDraft = ""; preferences.updatePingModel("") }
+                }
+                .onAppear { if case .fixed(let slug) = preferences.pingModel { modelDraft = slug } }
+                .task {
+                    modelSlugs = await Task.detached(priority: .utility) {
+                        guard let executable = CodexLocator().locate(),
+                              let models = ModelCatalogCache.shared.models(for: executable)?["models"] as? [[String: Any]]
+                        else { return [String]() }
+                        return models.compactMap { $0["slug"] as? String }.filter(PingModelResolver.isValid)
+                    }.value
+                }
+                if !modelDraft.isEmpty && !modelSlugs.isEmpty && !modelSlugs.contains(modelDraft) {
+                    Text("최근 CLI 카탈로그에 없는 모델입니다.").font(.caption).foregroundStyle(.orange)
+                }
+                Text("직접 입력한 모델이 CLI 카탈로그에 없으면 Ping을 보내지 않습니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -716,6 +772,22 @@ public struct SettingsView: View {
     }
 
     /// 전체 검증 성공 시에만 실제 계정 경로 일괄 저장
+    private func cleanLegacyFiles(home: URL) {
+        let alert = NSAlert()
+        guard let cleanup = LegacyCleanup(home: home) else {
+            alert.messageText = "정리할 수 있는 이전 버전 파일이 없습니다."
+            alert.runModal()
+            return
+        }
+        alert.messageText = "이전 버전 파일을 정리할까요?"
+        alert.informativeText = ([home.path, "목록에 있는 settings.json은 기존 설정으로 복원하고 나머지 파일은 삭제합니다."]
+            + cleanup.affectedFiles).joined(separator: "\n")
+        alert.addButton(withTitle: "취소")
+        alert.addButton(withTitle: "정리")
+        do { try cleanup.apply(approved: alert.runModal() == .alertSecondButtonReturn) }
+        catch { AppErrorPresenter.present(title: "정리를 완료하지 못했습니다", message: "파일과 설정 변경 여부를 확인해 주세요.") }
+    }
+
     private func commitAccountPathsDraft() {
         guard let paths = accountPathsDraft.commit(validator: accountPathValidator),
               paths != Self.paddedAccountPaths(accountPaths) else { return }

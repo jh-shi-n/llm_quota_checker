@@ -31,7 +31,7 @@ struct AccountTokenUsageView: View {
 
     /// 집계 기준과 하단에서 분리한 조회 상태·오류 안내 구성
     private var usageHelp: String {
-        if account.provider == .claude {
+        if account.provider.capabilities.tokenUsage == .localFolder {
             return "당일 / 이전 사용량 : 로컬 내 저장된 토큰사용량을 기반으로 표기합니다.\n해당 앱과 연결된 계정의 기록만 이용합니다.\n연결된 Claude 폴더의 로컬 기록 기준이며, 웹·다른 기기의 사용량과 계정 전체 서버 통계는 제외합니다. 폴더에서 계정을 변경한 경우 이전 계정 기록이 포함될 수 있습니다."
                 + (store.hasFailed(for: account) ? "\n로컬 집계 실패 · 마지막 정상 결과가 있으면 유지합니다." : "")
         }
@@ -90,12 +90,12 @@ struct AccountTokenUsageView: View {
             if snapshot != nil || localToday != nil {
                 if options.weeklyChartEnabled { weeklyChart } else { heatmap }
                 HStack(spacing: 18) {
-                    metric(account.provider == .claude ? "기록 합계 토큰" : "누적 토큰", snapshot?.lifetimeTokens)
-                    metric(account.provider == .claude ? "기록 일 최대 토큰" : "일 최대 토큰", snapshot?.peakDailyTokens)
+                    metric(account.provider.capabilities.tokenUsage == .localFolder ? "기록 합계 토큰" : "누적 토큰", snapshot?.lifetimeTokens)
+                    metric(account.provider.capabilities.tokenUsage == .localFolder ? "기록 일 최대 토큰" : "일 최대 토큰", snapshot?.peakDailyTokens)
                 }
-                if account.provider == .claude && snapshot?.days?.isEmpty != false {
+                if account.provider.capabilities.tokenUsage == .localFolder && snapshot?.days?.isEmpty != false {
                     Text("로컬 토큰 기록 없음").font(.caption2).foregroundStyle(.secondary)
-                } else if account.provider == .claude, let snapshot {
+                } else if account.provider.capabilities.tokenUsage == .localFolder, let snapshot {
                     Text("로컬 집계 \(AccountDashboardFormatting.dateText(snapshot.fetchedAt, dateStyle: .short, timeStyle: .short))")
                     .font(.caption2).foregroundStyle(.secondary)
                 }
@@ -279,7 +279,7 @@ struct AccountTokenUsageView: View {
             Text(AccountUsageCalendar.label(day.date)).font(.caption.weight(.semibold))
             Text("사용 토큰 합계").font(.caption).foregroundStyle(.secondary)
             Text(value(day)).font(.callout.monospacedDigit())
-            Text(account.provider == .claude
+            Text(account.provider.capabilities.tokenUsage == .localFolder
                  ? (day.tokens == nil ? "저장된 기록 없음." : "사용량 (로컬 기록)")
                  : (day.isLocal ? "사용량 (로컬 기록)" : (day.tokens == nil ? "저장된 기록 없음" : "사용량 (서버 제공)")))
                 .font(.caption2).foregroundStyle(.secondary)

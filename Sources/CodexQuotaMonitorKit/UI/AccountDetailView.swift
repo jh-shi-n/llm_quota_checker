@@ -69,7 +69,7 @@ public struct AccountDetailView: View {
                 }
                 accountActivity
 
-                if account.provider == .codex { usageWindowProbeSection }
+                if account.provider.capabilities.windowAnchorPing { usageWindowProbeSection }
 
                 if let errorMessage = account.errorMessage, !errorMessage.isEmpty {
                     Text(errorMessage)
@@ -174,7 +174,7 @@ public struct AccountDetailView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    if account.provider == .codex {
+                    if account.provider.capabilities.resetCredits {
                         ResetCreditsBadge(account: displayedAccount, consume: consumeResetCredit).fixedSize()
                     }
                 }
@@ -210,7 +210,7 @@ public struct AccountDetailView: View {
                 .buttonStyle(.appAction)
                 .disabled(account.status == .notConfigured || account.isRefreshing || account.isResetVerificationPending || accountTokenUsageStore.isLoading(for: account))
                 .keyboardShortcut("r", modifiers: [.command])
-                .help(account.provider == .claude ? "이 계정의 할당량 새로고침" : "이 계정의 할당량과 토큰 사용량 새로고침")
+                .help("이 계정의 할당량과 토큰 사용량 새로고침")
                 .accessibilityLabel("계정 새로고침")
             }
 
@@ -232,7 +232,7 @@ public struct AccountDetailView: View {
                     .font(.headline.weight(.semibold))
             }
 
-            Text(account.provider == .claude
+            Text(account.provider.capabilities.sessionActivity == .liveProcess
                  ? "선택한 Claude 폴더의 실행 중 CLI 세션을 표시합니다. 대화 내용은 읽지 않습니다."
                  : "해당 계정의 최근 15분 CLI 활동을 표시합니다. Codex Desktop 앱 활동은 표시되지 않을 수 있습니다.")
                 .font(.caption)
@@ -301,7 +301,7 @@ public struct AccountDetailView: View {
         if account.provider == .claude {
             if account.status == .codexNotFound { return "Claude Cli를 찾을 수 없습니다." }
             if account.status == .normal && account.lastUpdated == nil { return "사용량 대기" }
-            if account.status == .normal, let updated = account.lastUpdated, Date().timeIntervalSince(updated) > 900 { return "마지막 수신값" }
+            if account.status == .normal, let updated = account.lastUpdated, Date().timeIntervalSince(updated) > 900 { return "마지막 조회값" }
         }
         return account.status == .loading && account.isWaitingForRefresh ? "조회 대기" : statusText(for: account.status)
     }

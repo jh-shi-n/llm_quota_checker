@@ -4,6 +4,7 @@
 // 실행 예시: 앱 시작 이벤트 이후 비동기 버전 확인
 import Darwin
 import Foundation
+import ProviderCodex
 
 extension DiagnosticLogContext {
     /// 원문 출력·경로 저장 없이 최대 2초 동안 CLI 버전 확인
@@ -72,6 +73,7 @@ extension DiagnosticLogContext {
             logger.record(.cliDetected, level: .error, fields: [.provider: .identifier(provider.rawValue), .reason: .identifier("unrecognized_version")])
             return
         }
+        if provider == .codex { ModelCatalogCache.shared.register(executable, version: version) }
         logger.record(.cliDetected, fields: [.provider: .identifier(provider.rawValue), .cliVersion: .identifier(version)])
     }
 
