@@ -1,3 +1,8 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderClaude
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 폴더별 연결·계정 저장소·활성 세션·화면 통합 검증
 // 이용처: Claude 제공자 통합과 실제 폴더 연결 검증
 // 사용방법: swift test --filter ClaudeIntegrationTests
@@ -6,7 +11,6 @@ import AppKit
 import Foundation
 import SwiftUI
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 사용자 설정과 분리한 통합 검증
 @MainActor
@@ -200,7 +204,7 @@ final class ClaudeIntegrationTests: XCTestCase {
             throw XCTSkip("실계정 폴더를 명시한 경우에만 실행")
         }
         let home = URL(fileURLWithPath: path)
-        let model = AccountSetupModel()
+        let model = AccountSetupModel(checker: ClaudeQuotaService().state)
         model.path = home.path
         await model.checkConnection()
         XCTAssertEqual(model.connectedAccount?.provider, .claude)
@@ -224,10 +228,10 @@ final class ClaudeIntegrationTests: XCTestCase {
         XCTAssertNotNil(account.primaryUsedPercent)
         XCTAssertNotNil(account.secondaryUsedPercent)
         let modelDeadline = Date().addingTimeInterval(5)
-        var sessions = await ProviderSessionActivityProvider().snapshot(accountID: "C1", home: home)
+        var sessions = await ClaudeSessionActivityProvider().snapshot(accountID: "C1", home: home)
         while !sessions.sessions.contains(where: { $0.model != nil }) && Date() < modelDeadline {
             try await Task.sleep(for: .milliseconds(100))
-            sessions = await ProviderSessionActivityProvider().snapshot(accountID: "C1", home: home)
+            sessions = await ClaudeSessionActivityProvider().snapshot(accountID: "C1", home: home)
         }
         XCTAssertTrue(sessions.sessions.contains(where: { $0.model != nil }))
         XCTAssertEqual(sessions.state, .available)
@@ -238,20 +242,18 @@ final class ClaudeIntegrationTests: XCTestCase {
             "setup_can_finish": model.canFinish, "registered_slot": "C1", "codex_cache_written": preferences.quotaSnapshot(for: home) != nil]
         try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: "/private/tmp/claude-quota-live-result.json"))
         let currentSessions = sessions
-        ClaudeTelemetryServer.shared.configure(store.configs)
-        let previousLoader = AccountTokenUsageStore.shared.loader
-        AccountTokenUsageStore.shared.loader = { current in
+        let tokens = AccountTokenUsageStore()
+        tokens.loader = { current in
             await ClaudeTokenUsageProvider().fetch(for: AccountConfig(id: current.id, home: home, position: .left), expectedEmail: current.email)
         }
         defer {
-            AccountTokenUsageStore.shared.invalidateAll()
-            AccountTokenUsageStore.shared.loader = previousLoader
+            tokens.invalidateAll()
         }
-        await AccountTokenUsageStore.shared.refresh(for: account, force: true)?.value
+        await tokens.refresh(for: account, force: true)?.value
         if ProcessInfo.processInfo.environment["CLAUDE_TELEMETRY_EXPECT_DATA"] == "1" {
-            XCTAssertGreaterThan(AccountTokenUsageStore.shared.snapshot(for: account)?.lifetimeTokens ?? 0, 0)
+            XCTAssertGreaterThan(tokens.snapshot(for: account)?.lifetimeTokens ?? 0, 0)
         }
-        let view = AccountDetailView(account: account, loadSessionActivity: { _ in currentSessions })
+        let view = AccountDetailView(services: DashboardServices(),account: account, loadSessionActivity: { _ in currentSessions })
         let hosting = NSHostingView(rootView: view.environment(\.colorScheme, .dark))
         hosting.frame = NSRect(x: 0, y: 0, width: 720, height: 620)
         hosting.layoutSubtreeIfNeeded()

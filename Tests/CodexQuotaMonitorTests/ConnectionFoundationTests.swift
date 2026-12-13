@@ -1,0 +1,424 @@
+import SQLite3
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderCodex
+@testable import ProviderClaude
+@testable import QuotaFeatures
+@testable import QuotaUI
+import Foundation
+import XCTest
+
+@MainActor
+final class ConnectionFoundationTests: XCTestCase {
+    private func fixture(_ body: @MainActor (URL, UserDefaults, AppConfigurationFile) async throws -> Void) async throws {
+        let suite = "ConnectionTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try await body(root, defaults, AppConfigurationFile(fileURL: root.appendingPathComponent("config.json")))
+    }
+
+    private func execute(_ url: URL, _ sql: String) throws -> Int {
+        var handle: OpaquePointer?
+        defer { sqlite3_close(handle) }
+        guard sqlite3_open(url.path, &handle) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let result = sqlite3_step(statement)
+        guard result == SQLITE_ROW || result == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
+        return Int(sqlite3_column_int64(statement, 0))
+    }
+
+    func testRegisteredCachesMigrateOnceAndCannotReturnAfterReconnection() async throws {
+        try await fixture { root, defaults, file in
+            let home = root.appendingPathComponent("account")
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            try Data().write(to: home.appendingPathComponent("auth.json"))
+            let previous = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertEqual(previous.registerAccount(path: home.path), "C1")
+            let id = try XCTUnwrap(previous.connectionIDs["C1"])
+            let old = root.appendingPathComponent("token-usage.sqlite")
+            let url = root.appendingPathComponent("app.sqlite")
+            let legacy = SQLiteQuotaSnapshotStore(databaseURL: old)
+            try legacy.save([home.path: StoredQuota(usedPercent: 18, lastUpdated: Date()),
+                             "/unregistered": StoredQuota(usedPercent: 92, lastUpdated: Date())])
+            let usage = try AccountTokenUsage(result: .object(["summary": .object(["lifetimeTokens": .number(42)])]))
+            try SQLiteAccountTokenUsageStore(databaseURL: old).save(usage, home: home.path)
+            for table in ["quota_snapshots", "token_usage"] {
+                _ = try execute(old, "ALTER TABLE \(table) RENAME COLUMN connection_id TO home_identity")
+                _ = try execute(old, "ALTER TABLE \(table) RENAME COLUMN observed_at TO updated_at")
+            }
+            _ = try execute(old, "ALTER TABLE token_usage RENAME TO account_token_usage_snapshots")
+            let database = AppDatabase(url: url)
+            let quota = SQLiteQuotaSnapshotStore(database: database)
+            let tokens = SQLiteAccountTokenUsageStore(database: database)
+            let store = PreferencesStore(userDefaults: defaults, configurationFile: file, quotaStore: quota)
+            let checkFolder = try checkAccountFolder(home)
+            defer { checkFolder() }
+            await store.waitForCacheIO()
+            XCTAssertNil(store.cacheError)
+            XCTAssertEqual(store.quotaSnapshot(for: home)?.usedPercent, 18)
+            XCTAssertEqual(try quota.load().keys.sorted(), [id])
+            XCTAssertEqual(try tokens.load(home: id)?.lifetimeTokens, 42)
+            XCTAssertEqual(try execute(old, "SELECT count(*) FROM quota_snapshots"), 2)
+            let record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file.fileURL)) as? [String: Any])
+            for group in ["refresh", "display", "resetTime", "notifications", "installation", "app"] {
+                XCTAssertNotNil(record[group] as? [String: Any])
+            }
+            XCTAssertTrue(store.updateAccountPaths(["", "", "", ""]))
+            await store.waitForCacheIO()
+            try tokens.cleanup(homes: [])
+            XCTAssertEqual(store.registerAccount(path: home.path), "C1")
+            XCTAssertNotEqual(store.connectionIDs["C1"], id)
+            await store.waitForCacheIO()
+            let reopened = AppDatabase(url: url)
+            reopened.configure(slots: store.slots)
+            XCTAssertTrue(try SQLiteQuotaSnapshotStore(database: reopened).load().isEmpty)
+            XCTAssertNil(try SQLiteAccountTokenUsageStore(database: reopened).load(home: id))
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), ["auth.json"])
+        }
+    }
+
+    func testEvidenceAndScanOffsetsExpireWithTheirConnections() async throws {
+        try await fixture { root, _, _ in
+            let database = AppDatabase(url: root.appendingPathComponent("app.sqlite"))
+            let connection = Connection(folderPath: root.path, provider: .claude)
+            database.configure(slots: [Slot(index: 1, connection: connection)])
+            let key = connection.id.uuidString
+            let quota = SQLiteQuotaSnapshotStore(database: database)
+            let tokens = SQLiteAccountTokenUsageStore(database: database)
+            let now = Date()
+            let evidence = ResetTimeEvidence(resetAt: now.addingTimeInterval(120), observedAt: now)
+            let model = QuotaWindow(id: "model:test", kind: .model, remaining: 7, resetAt: evidence.resetAt, minutes: 10080)
+            try quota.save([key: StoredQuota(usedPercent: 10, resetAt: evidence.resetAt, lastUpdated: now,
+                                            primaryResetEvidence: evidence, additionalWindows: [model], provider: .claude)])
+            XCTAssertEqual(try quota.load()[key]?.additionalWindows, [model])
+            XCTAssertEqual(try execute(database.url, "SELECT count(*) FROM reset_evidence"), 2)
+            let restored = try XCTUnwrap(quota.load()[key])
+            XCTAssertTrue(restored.primaryResetEvidence?.matches(evidence.resetAt) == true)
+            XCTAssertTrue(restored.modelResetEvidence?[model.id]?.matches(model.resetAt) == true)
+            XCTAssertEqual(try execute(database.url, "SELECT instr(CAST(snapshot AS TEXT), 'ResetEvidence') FROM quota_snapshots"), 0)
+            try quota.cleanup(registeredPaths: [key], now: evidence.resetAt)
+            XCTAssertNil(try quota.load()[key]?.primaryResetEvidence)
+            XCTAssertNil(try quota.load()[key]?.modelResetEvidence)
+            let value = StoredQuota(lastUpdated: now, modelResetEvidence: [model.id: evidence], additionalWindows: [model])
+            try quota.save([key: value])
+            XCTAssertTrue(try quota.load()[key]?.modelResetEvidence?[model.id]?.matches(model.resetAt) == true)
+            try quota.remove(path: key)
+            XCTAssertEqual(try execute(database.url, "SELECT count(*) FROM reset_evidence"), 0)
+            try quota.save([key: value])
+            try quota.cleanup(registeredPaths: [])
+            XCTAssertEqual(try execute(database.url, "SELECT count(*) FROM reset_evidence"), 0)
+            var usage = try AccountTokenUsage(result: .object(["summary": .object([:])]), source: .claudeLocal)
+            usage.scanOffsets = ["42-123": 741, "42-124": 9]
+            try tokens.save(usage, home: key)
+            XCTAssertEqual(try execute(database.url, "SELECT sum(offset) FROM scan_cursors"), 750)
+            usage.scanOffsets["42-124"] = nil
+            try tokens.save(usage, home: key)
+            XCTAssertEqual(try execute(database.url, "SELECT count(*) FROM scan_cursors"), 1)
+            try tokens.remove(home: key)
+            XCTAssertEqual(try execute(database.url, "SELECT count(*) FROM scan_cursors"), 0)
+        }
+    }
+
+    func testDifferentConnectionWithSameEmailAndSlotCannotReuseResults() {
+        var current = AccountState(id: "C2", email: "test@example.test", status: .normal)
+        current.connectionID = UUID()
+        var stale = current
+        stale.connectionID = UUID()
+        XCTAssertFalse(current.acceptsIdentity(of: stale))
+        XCTAssertTrue(current.acceptsIdentity(of: current))
+    }
+
+    func testNotchUsesMostConsumedModelAndPreservesRawNewTier() {
+        var state = AccountState(id: "C1", planType: "Example-Tier", primaryUsedPercent: 10,
+                                 secondaryUsedPercent: 45, status: .normal, provider: .claude)
+        state.additionalWindows = [.init(id: "model:Fable", kind: .model, remaining: 12, resetAt: nil, minutes: 10080)]
+        XCTAssertEqual(QuotaDonutPresentation(account: state).centerPercent, 90)
+        XCTAssertEqual(QuotaDonutPresentation(account: state).ringPercent, 12)
+        state.primaryUsedPercent = nil
+        XCTAssertEqual(QuotaDonutPresentation(account: state).centerPercent, 55)
+        XCTAssertEqual(QuotaDonutPresentation(account: state).ringPercent, 12)
+        XCTAssertEqual(state.planTier.displayName, "Example-Tier")
+        XCTAssertEqual(state.planTier.rank, .unknown)
+    }
+
+    func testMigrationPinsProviderAndPreservesOrderWithoutRewritingBackup() async throws {
+        try await fixture { root, defaults, file in
+            let home = root.appendingPathComponent("work")
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            try Data().write(to: home.appendingPathComponent(".credentials.json"))
+            let legacy = AppPreferencesPayload(accountPaths: ["", home.path, "", ""], enabledAccountIDs: ["C2"],
+                accountDisplayOrder: ["C3", "C2", "C4", "C1"], refreshIntervalMinutes: 7, resetReminderMinutes: 5,
+                activityNotificationDurationSeconds: 3, showAccountLabels: true, launchAtLogin: false,
+                accountDisplayNames: ["C2": "업무"])
+            let old = try JSONEncoder().encode(AppConfigurationDocument(schemaVersion: 2, settings: legacy))
+            try old.write(to: file.fileURL)
+            let checkMigration = try checkAccountFolder(home)
+            let first = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            let connection = try XCTUnwrap(first.slots[1].connection)
+            XCTAssertEqual(connection.provider, .claude)
+            XCTAssertEqual(connection.displayName, "업무")
+            XCTAssertTrue(connection.isVisible)
+            XCTAssertEqual(first.accountDisplayOrder, legacy.accountDisplayOrder)
+            XCTAssertEqual(try file.read()?.schemaVersion, 3)
+            checkMigration()
+            try Data().write(to: home.appendingPathComponent("auth.json"))
+            let checkFolder = try checkAccountFolder(home)
+            defer { checkFolder() }
+            first.updatePingModel("gpt-6-luna")
+            let next = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertEqual(next.slots[1].connection, connection)
+            XCTAssertEqual(next.accountConfigs[1].provider, .claude)
+            XCTAssertEqual(next.pingModel, .fixed(slug: "gpt-6-luna"))
+            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("config.v2.backup.json")), old)
+        }
+    }
+
+    func testAmbiguousUnknownAndDuplicateFoldersAreAtomic() async throws {
+        try await fixture { root, defaults, file in
+            let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            let folder = root.appendingPathComponent("documents")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let paths = [folder.path, "", "", ""]
+            XCTAssertFalse(store.updateAccountPaths(paths))
+            try Data().write(to: folder.appendingPathComponent("auth.json"))
+            try Data().write(to: folder.appendingPathComponent(".credentials.json"))
+            let checkFolder = try checkAccountFolder(folder)
+            defer { checkFolder() }
+            XCTAssertFalse(store.updateAccountPaths(paths))
+            XCTAssertTrue(store.registerAccountPaths(paths, choices: [folder.path: .claude]))
+            let saved = try Data(contentsOf: file.fileURL)
+            let link = root.appendingPathComponent("alias")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+            XCTAssertFalse(store.updateAccountPaths([folder.path, link.path, "", ""]))
+            XCTAssertNotNil(store.accountPathError)
+            XCTAssertNil(store.persistenceError)
+            XCTAssertNil(store.registerAccount(path: link.path, provider: .codex))
+            XCTAssertNil(store.persistenceError)
+            XCTAssertNotNil(store.accountPathError)
+            XCTAssertEqual(try Data(contentsOf: file.fileURL), saved)
+            XCTAssertEqual(store.accountConfigs[0].provider, .claude)
+            XCTAssertEqual(store.accountPaths, paths)
+        }
+    }
+
+    func testVisibilityPlacementAndReplacementInvalidateOnlyChangedConnection() async throws {
+        try await fixture { root, defaults, file in
+            let homes = [".codex", ".claude", ".codex-work"].map { root.appendingPathComponent($0) }
+            for home in homes { try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true) }
+            let checks = try homes.map { try checkAccountFolder($0) }
+            defer { checks.forEach { $0() } }
+            let store = PreferencesStore(userDefaults: defaults, configurationFile: file,
+                                         quotaDatabaseURL: root.appendingPathComponent("quota.sqlite"))
+            XCTAssertTrue(store.updateAccountPaths(["", homes[0].path, homes[1].path, ""]))
+            let previous = store.slots
+            let states = AccountStore(configs: store.accountConfigs, preferencesStore: store).states
+            XCTAssertEqual(QuotaClusterView.splitVisibleAccounts(store.visibleAccounts(states), side: .left).map(\.id), ["C2", "C3"])
+            XCTAssertTrue(store.accountConfigs[1].provider.capabilities.windowAnchorPing)
+            XCTAssertFalse(store.accountConfigs[2].provider.capabilities.resetCredits)
+            XCTAssertTrue(store.accountConfigs[2].provider.capabilities.loginExpiry)
+            store.updateEnabledAccountIDs(["C2"])
+            XCTAssertEqual(store.monitoredAccounts.map(\.id), ["C2"])
+            store.updateAccountDisplayNames(["C2": "업무"])
+            store.updateQuotaSnapshot(for: homes[0], snapshot: .init(usedPercent: 15, lastUpdated: Date()))
+            XCTAssertTrue(store.updateAccountPaths(["", homes[2].path, homes[1].path, ""]))
+            await store.waitForCacheIO()
+            XCTAssertNil(store.quotaSnapshot(for: homes[0]))
+            XCTAssertNotEqual(previous[1].connection?.id, store.slots[1].connection?.id)
+            XCTAssertEqual(previous[2].connection?.id, store.slots[2].connection?.id)
+            XCTAssertNil(store.accountDisplayNames["C2"])
+            XCTAssertEqual(store.accountConfigs.filter(\.isConfigured).count, 2)
+        }
+    }
+
+    func testMissingCLIAllowsSavingAndRefreshRecoversWithCorrectSlot() async throws {
+        try await fixture { root, defaults, file in
+            let home = root.appendingPathComponent(".claude")
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            let model = AccountSetupModel { AccountState(id: $0.id, status: .codexNotFound, provider: .claude) }
+            let checkFolder = try checkAccountFolder(home)
+            defer { checkFolder() }
+            model.path = home.path
+            await model.checkConnection()
+            XCTAssertTrue(model.canFinish)
+            let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertEqual(store.registerAccount(path: try XCTUnwrap(model.registrationPath())), "C1")
+            let expiry = Date().addingTimeInterval(8000)
+            let accounts = AccountStore(configs: store.accountConfigs, preferencesStore: store) { _ in
+                var state = AccountState(id: "other", status: .normal, provider: .claude)
+                state.loginExpiresAt = expiry
+                return state
+            }
+            await accounts.refreshAll()
+            XCTAssertEqual(accounts.state(for: "C1")?.loginExpiresAt, expiry)
+            XCTAssertEqual(accounts.state(for: "C1")?.status, .normal)
+        }
+    }
+
+    func testUnknownIdentityDoesNotInheritCachedQuota() async throws {
+        try await fixture { root, defaults, file in
+            try Data().write(to: root.appendingPathComponent("auth.json"))
+            let preferences = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertTrue(preferences.updateAccountPaths([root.path, "", "", ""]))
+            preferences.updateQuotaSnapshot(for: root, snapshot: .init(usedPercent: 90,
+                resetAt: Date().addingTimeInterval(800), lastUpdated: Date(), email: "old@example.org"))
+            let accounts = AccountStore(configs: preferences.accountConfigs, preferencesStore: preferences) {
+                AccountState(id: $0.id, status: .timeout)
+            }
+            await accounts.refreshAll()
+            XCTAssertNil(accounts.state(for: "C1")?.email)
+            XCTAssertNil(accounts.state(for: "C1")?.primaryUsedPercent)
+        }
+    }
+
+    func testSettingsReadsBundledModelsOnceWithoutAccountOrPing() async throws {
+        try await fixture { root, _, _ in
+            let executable = root.appendingPathComponent("codex")
+            let log = root.appendingPathComponent("commands")
+            let script = """
+            #!/bin/sh
+            echo "$*" >> "\(log.path)"
+            if [ "$1" = "--version" ]; then echo 'codex-cli 1.2.3'; exit 0; fi
+            [ "$*" = "debug models --bundled" ] && [ ! -e "$CODEX_HOME/auth.json" ] || exit 1
+            echo '{"models":[{"slug":"gpt-6-luna"},{"slug":"gpt-6-luna"},{"slug":"bad id"}]}'
+            """
+            try Data(script.utf8).write(to: executable)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+            let runner = UsageWindowProbeLiveProcessRunner(catalogCache: ModelCatalogCache(directory: root))
+            let locator = CodexLocator(pathEnvironment: "", candidatePaths: [executable],
+                                       homeDirectory: root, loginShellPath: { nil })
+            for _ in 0..<2 {
+                let models = await runner.bundledModelSlugs(locator: locator)
+                XCTAssertEqual(models, ["gpt-6-luna"])
+            }
+            XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "--version\ndebug models --bundled\n")
+        }
+    }
+
+    func testCatalogInvalidationAndLegacyDisplayRange() async throws {
+        try await fixture { root, _, _ in
+            let cache = ModelCatalogCache(directory: root)
+            let executable = root.appendingPathComponent("codex")
+            try Data("test".utf8).write(to: executable)
+            cache.register(executable, version: "1.0")
+            cache.save(Data(#"{"models":[{"slug":"gpt-6-luna"}]}"#.utf8), executable: executable)
+            XCTAssertNotNil(cache.models(for: executable))
+            cache.register(executable, version: "1.1")
+            XCTAssertNil(cache.models(for: executable))
+            let options = try JSONDecoder().decode(TokenUsageOptions.self, from: Data(#"{"retentionMonths":6}"#.utf8))
+            XCTAssertEqual(options.displayRangeMonths, 6)
+            XCTAssertTrue(String(decoding: try JSONEncoder().encode(options), as: UTF8.self).contains("displayRangeMonths"))
+        }
+    }
+
+    func testQuotaReportsHandleSingleModelAndExplicitNoLimit() throws {
+        let now = Date(timeIntervalSince1970: 1793152800)
+        let text = "Current week (Fable): 2% used · resets Oct 31 at 7pm (Asia/Seoul)"
+        let rates = try ClaudeUsageQuery.decode(text: text, now: now)
+        XCTAssertEqual(rates["model:Fable"]?["used_percentage"], 2)
+        var state = AccountState(id: "C1", secondaryUsedPercent: 18, status: .normal)
+        guard case .windows(let windows) = state.quotaReport else { return XCTFail("주간 구간 필요") }
+        XCTAssertEqual(windows.map(\.id), ["secondary"])
+        state.secondaryUsedPercent = nil
+        XCTAssertEqual(state.quotaReport, .unavailable)
+        state.hasNoFixedLimit = true
+        XCTAssertEqual(state.quotaReport, .unlimited)
+        XCTAssertThrowsError(try ClaudeUsageQuery.decode(text: "invalid", now: now))
+    }
+
+    func testPreflightFailureDoesNotAuthorizeSendingOnTimeoutOrAccountChange() {
+        let account = AccountState(id: "C1", email: "a@example.com", status: .normal)
+        var current = account
+        func check(_ outcome: AccountStore.RefreshOutcome) -> UsageWindowProbePresentationResult? {
+            AccountDashboardDefaults.probePreflightFailure(expected: account, current: current,
+                                                          outcome: outcome, cancelled: false)
+        }
+        XCTAssertNil(check(.succeeded(applied: true)))
+        XCTAssertEqual(check(.superseded)?.result.failureCategory, .processFailure)
+        XCTAssertEqual(AccountDashboardDefaults.probePreflightFailure(
+            expected: account, current: account, outcome: .superseded, cancelled: true)?.result.isCancelled, true)
+        current.email = "b@example.com"
+        XCTAssertEqual(check(.succeeded(applied: true))?.result.failureCategory, .authenticationFailure)
+        current.email = nil
+        for (status, category) in [(AccountStatus.timeout, UsageWindowProbeFailureCategory.timeout),
+                                    (.error, .processFailure), (.loginRequired, .authenticationFailure),
+                                    (.codexNotFound, .executableUnavailable)] {
+            current.status = status
+            XCTAssertEqual(check(.failed)?.result.failureCategory, category)
+        }
+        current.configurationGeneration += 1
+        XCTAssertEqual(check(.failed)?.isCurrentAccount, false)
+    }
+
+    func testUnknownProviderDoesNotFallBackToCodexOrOverwriteSettings() async throws {
+        try await fixture { root, defaults, file in
+            let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            try Data().write(to: root.appendingPathComponent("auth.json"))
+            XCTAssertEqual(store.registerAccount(path: root.path), "C1")
+            let json = try String(contentsOf: file.fileURL, encoding: .utf8)
+            let changed = json.replacingOccurrences(of: #""codex""#, with: #""future-service""#)
+            XCTAssertNotEqual(changed, json)
+            try Data(changed.utf8).write(to: file.fileURL)
+            let next = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertTrue(next.settingsLoadFailed)
+            next.updateRefreshInterval(minutes: 8)
+            XCTAssertEqual(try String(contentsOf: file.fileURL, encoding: .utf8), changed)
+        }
+    }
+
+    func testSettingsRoundTripCarriesRegistrationAndRemoval() async throws {
+        try await fixture { root, defaults, file in
+            let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            store.updateRefreshInterval(minutes: 13)
+            var payload = try XCTUnwrap(file.read()?.settings)
+            payload.accountPaths[0] = root.appendingPathComponent(".codex").path
+            try file.saveSettings(payload)
+            let first = try XCTUnwrap(file.read()?.installation)
+            XCTAssertTrue(first.hasRegisteredAccount)
+            payload.accountPaths[0] = ""
+            try file.saveSettings(payload)
+            XCTAssertEqual(try file.read()?.accountPathsWereRemoved, true)
+            payload.accountPaths[0] = root.path
+            try file.saveSettings(payload)
+            XCTAssertEqual(try file.read()?.accountPathsWereRemoved, false)
+            XCTAssertEqual(try file.read()?.installation, first)
+        }
+    }
+
+    func testFolderHintsAndQuotaMessages() async throws {
+        try await fixture { home, defaults, file in
+            let link = home.appendingPathComponent(".claude-alias")
+            let folder = home.appendingPathComponent("empty")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+            let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertEqual(store.registerAccount(path: link.path), "C1")
+            XCTAssertEqual(store.accountConfigs[0].provider, .claude)
+            XCTAssertTrue(ProviderRegistry.suggestions(home: home, environment: ["CODEX_HOME": "~/work"],
+                excluding: ["~/.codex", "~/.claude"]).contains(home.appendingPathComponent("work").path))
+        }
+        XCTAssertEqual(AccountQuotaSection.modelTitle("Fable"), "Fable · 주간")
+        XCTAssertEqual(AccountQuotaSection.modelTitle("model:Fable"), "Fable · 주간")
+        XCTAssertEqual(AccountQuotaSection.unavailableText(for: .init(id: "C1", status: .loginRequired)), "로그인이 필요합니다.")
+    }
+
+    func testPingSelectionAndExplicitHomeScope() {
+        let catalog = ["gpt-5.9-luna", "gpt-5.10-luna", "gpt-9"]
+        XCTAssertEqual(PingModelResolver.resolve(.automatic, catalog: catalog), "gpt-5.10-luna")
+        XCTAssertEqual(PingModelResolver.resolve(.fixed(slug: "gpt-9"), catalog: catalog), "gpt-9")
+        XCTAssertNil(PingModelResolver.resolve(.automatic, catalog: ["gpt-9"]))
+        XCTAssertNil(PingModelResolver.resolve(.fixed(slug: "missing"), catalog: catalog))
+        let home = URL(fileURLWithPath: "/fixture")
+        let suggestions = ProviderRegistry.suggestions(home: home,
+            environment: ["CODEX_HOME": "/codex", "CLAUDE_CONFIG_DIR": "/claude"], excluding: ["/codex"])
+        XCTAssertEqual(suggestions, ["/fixture/.codex", "/fixture/.claude", "/claude"])
+    }
+}

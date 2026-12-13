@@ -1,6 +1,7 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 final class AccountModelTests: XCTestCase {
     func testDefaultAccountsMapHomesAndPositions() {

@@ -1,14 +1,119 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderClaude
+@testable import QuotaFeatures
 // 목적: 별도 수집 연결 없는 Claude 수동 조회와 이전 설정 복원 검증
 // 이용처: 우상단 새로고침의 계정 서비스·토큰 조회 경로 회귀 테스트
 // 사용방법: swift test --filter ClaudeManualRefreshTests
 // 실행 예시: swift test --filter ClaudeManualRefreshTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// CLI 응답과 로컬 기록을 제어한 새로고침 통합 검증
 @MainActor
 final class ClaudeManualRefreshTests: XCTestCase {
+    func testCleanupHandlesMissingScriptAndLeavesUnrelatedFilesAndLinks() throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.home) }
+        try installCollectors(f)
+        try FileManager.default.removeItem(at: ClaudeStatusLineConnection.script(home: f.home))
+        let folder = ClaudeQuotaSnapshot.directory(home: f.home)
+        let known = ["capture.lock", "quota.json", "session-" + UUID().uuidString + ".json"]
+        let unrelated = folder.appendingPathComponent("model-personal.json")
+        let link = folder.appendingPathComponent("official-tokens.json")
+        for name in known { try Data("corrupt".utf8).write(to: folder.appendingPathComponent(name)) }
+        try Data("keep".utf8).write(to: unrelated)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: unrelated)
+        let cleanup = try XCTUnwrap(LegacyCleanup(home: f.home))
+        XCTAssertTrue(cleanup.statusLine)
+        XCTAssertTrue(cleanup.telemetry)
+        try cleanup.apply(approved: false)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("quota.json").path))
+        try cleanup.apply(approved: true)
+        for name in known { XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path)) }
+        XCTAssertEqual(try Data(contentsOf: link), Data("keep".utf8))
+        XCTAssertNil(LegacyCleanup(home: f.home))
+    }
+
+    func testSharedQueryKeepsRunningForSecondWaiter() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.home) }
+        try writeUsage(home: f.home, used: 17)
+        let script = """
+        #!/bin/sh
+        if [ "$1" = auth ]; then
+          cat "$CLAUDE_CONFIG_DIR/auth-fixture.json"
+        else
+          echo query >> "$CLAUDE_CONFIG_DIR/count"
+          sleep 1
+          cat "$CLAUDE_CONFIG_DIR/usage-fixture.json"
+        fi
+        """
+        try Data(script.utf8).write(to: XCTUnwrap(f.cli.executable))
+        let service = ClaudeQuotaService(cli: f.cli)
+        let first = Task { await service.state(for: f.config) }
+        let second = Task { await service.state(for: f.config) }
+        let count = f.home.appendingPathComponent("count")
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: count.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let time = Date()
+        first.cancel()
+        let cancelled = await first.value
+        XCTAssertLessThan(Date().timeIntervalSince(time), 0.8)
+        let success = await second.value
+        XCTAssertEqual(cancelled.status, .loading)
+        XCTAssertEqual(success.primaryUsedPercent, 17)
+        XCTAssertEqual(try String(contentsOf: count, encoding: .utf8), "query\n")
+    }
+
+    func testLastWaiterCancelsRunningCLIAndNextQueryCanStart() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.home) }
+        let cli = try XCTUnwrap(f.cli.executable)
+        let original = try Data(contentsOf: cli)
+        let marker = f.home.appendingPathComponent("started")
+        let script = "#!/bin/sh\n/bin/pwd > \"$CLAUDE_CONFIG_DIR/started\"\nexec /bin/sleep 8\n"
+        try Data(script.utf8).write(to: cli)
+        let service = ClaudeQuotaService(cli: f.cli)
+        let task = Task { await service.state(for: f.config) }
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: marker.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let workspace = try String(contentsOf: marker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let start = Date()
+        task.cancel()
+        let result = await task.value
+        XCTAssertEqual(result.status, .loading)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: workspace))
+        try original.write(to: cli)
+        try writeUsage(home: f.home, used: 23)
+        let next = await service.state(for: f.config)
+        XCTAssertEqual(next.primaryUsedPercent, 23)
+    }
+
+    func testReadOnlyRefreshUsesDisposableWorkspace() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.home) }
+        try writeUsage(home: f.home, used: 27)
+        try writeStats(home: f.home, tokens: 14)
+        try Data("{}".utf8).write(to: f.home.appendingPathComponent("settings.json"))
+        let pwd = f.home.appendingPathComponent("pwd")
+        try Data("#!/bin/sh\n/bin/pwd\n".utf8).write(to: pwd)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: pwd.path)
+        let checkFolder = try checkAccountFolder(f.home)
+        defer { checkFolder() }
+        let output = try ClaudeCLI(executable: pwd).run(arguments: [], home: f.home, limit: 2)
+        let workspace = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertTrue(URL(fileURLWithPath: workspace).lastPathComponent.hasPrefix("codex-quota-"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: workspace))
+        let state = await ClaudeQuotaService(cli: f.cli).state(for: f.config)
+        XCTAssertEqual(state.primaryUsedPercent, 27)
+        _ = await ClaudeSessionActivityProvider().snapshot(accountID: "C1", home: f.home)
+        _ = try await ClaudeTokenUsageProvider(cli: f.cli).fetch(for: f.config, expectedEmail: "fixture@example.test").get()
+    }
+
     /// 수집 설정 없이 연속 새로고침의 신규 할당량·로컬 토큰 반영 검증
     func testManualRefreshReadsNewQuotaAndLocalTokensWithoutCollection() async throws {
         let f = try fixture()
@@ -21,7 +126,7 @@ final class ClaudeManualRefreshTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = PreferencesStore(userDefaults: defaults, defaultPaths: [f.home.path, "", "", ""], quotaDatabaseURL: f.home.appendingPathComponent("quota.sqlite"))
         let store = AccountStore(configs: [f.config], preferencesStore: preferences) { config in
-            await AccountQuotaService.state(for: config, claude: ClaudeQuotaService(cli: f.cli))
+            await ClaudeQuotaService(cli: f.cli).state(for: config)
         }
         let checks = QuotaRefreshCoordinator(store: store, sleep: { _ in })
         let tokens = ClaudeTokenUsageProvider(cli: f.cli)
@@ -43,7 +148,7 @@ final class ClaudeManualRefreshTests: XCTestCase {
     }
 
     /// 정상 조회 후 이전 앱의 두 수집 연결 제거와 사용자 설정 보존 검증
-    func testSuccessfulRefreshRestoresLegacyCollectorsAutomatically() async throws {
+    func testSuccessfulRefreshLeavesCollectorsUntilExplicitCleanup() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.home) }
         let settings = f.home.appendingPathComponent("settings.json")
@@ -54,6 +159,14 @@ final class ClaudeManualRefreshTests: XCTestCase {
         let state = await ClaudeQuotaService(cli: f.cli).state(for: f.config)
         XCTAssertEqual(state.status, .normal)
         XCTAssertEqual(state.primaryRemainingPercent, 100)
+        XCTAssertTrue(ClaudeStatusLineConnection.isInstalled(home: f.home))
+        XCTAssertTrue(ClaudeTelemetryConnection.isInstalled(home: f.home))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ClaudeQuotaSnapshot.file(home: f.home).path))
+        let cleanup = try XCTUnwrap(LegacyCleanup(home: f.home))
+        let before = try Data(contentsOf: settings)
+        try cleanup.apply(approved: false)
+        XCTAssertEqual(try Data(contentsOf: settings), before)
+        try cleanup.apply(approved: true)
         XCTAssertFalse(ClaudeStatusLineConnection.isInstalled(home: f.home))
         XCTAssertFalse(ClaudeTelemetryConnection.isInstalled(home: f.home))
         XCTAssertEqual(try JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as? NSDictionary, original as NSDictionary)
@@ -98,7 +211,7 @@ final class ClaudeManualRefreshTests: XCTestCase {
         let home = URL(fileURLWithPath: path)
         let config = AccountConfig(id: "C1", home: home, position: .left)
         let start = Date()
-        let account = await AccountQuotaService.state(for: config)
+        let account = await ClaudeQuotaService().state(for: config)
         XCTAssertEqual(account.status, .normal)
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(account.lastUpdated), start)
         XCTAssertNotNil(account.primaryUsedPercent)

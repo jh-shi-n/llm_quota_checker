@@ -1,7 +1,7 @@
+@testable import QuotaInfrastructure
 // 목적: 업데이트 상태의 사용자 전용 권한·보존 제한·준비 신호 일치 검증
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 다음 실행의 상태 소비와 앱 초기화 완료 신호 회귀 검증
 final class AppUpdateStateTests: XCTestCase {

@@ -1,3 +1,7 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 설정 통합의 기존 저장 호환성과 편집 초안 보존 검증
 // 이용처: 표시 방식·계정 목록·외부 설정 변경의 회귀 검사
 // 사용방법: swift test --filter SettingsConsolidationTests
@@ -6,17 +10,16 @@ import AppKit
 import Foundation
 import SwiftUI
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 표시 정책 변경과 계정 편집의 저장 경계 검증
 @MainActor
 final class SettingsConsolidationTests: XCTestCase {
     /// 탭 제목·순서와 전용 SVG 이름의 고정 계약 검증
     func testSettingsTabsKeepApprovedOrderAndTitles() {
-        XCTAssertEqual(SettingsTab.allCases, [.general, .accounts, .display, .notifications])
-        XCTAssertEqual(SettingsTab.allCases.map(\.title), ["일반", "계정", "표시", "알림"])
+        XCTAssertEqual(SettingsTab.allCases, [.general, .accounts, .quota, .display, .notifications])
+        XCTAssertEqual(SettingsTab.allCases.map(\.title), ["일반", "계정", "할당량", "표시", "알림"])
         XCTAssertEqual(SettingsTab.allCases.map(\.resourceName), [
-            "settings-tab-general", "settings-tab-accounts", "settings-tab-display", "settings-tab-notifications"
+            "settings-tab-general", "settings-tab-accounts", "settings-tab-quota", "settings-tab-display", "settings-tab-notifications"
         ])
         for tab in SettingsTab.allCases {
             XCTAssertEqual(SettingsTab.loadIcon(named: tab.resourceName)?.isTemplate, true)
@@ -52,7 +55,7 @@ final class SettingsConsolidationTests: XCTestCase {
     /// 임시 설치 번들의 SVG 로드 및 패키지 번들 대체 경로 미호출 검증
     func testSettingsTabIconLoadsInstalledBundleWithoutFallback() throws {
         let resources = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let bundle = resources.appendingPathComponent("CodexQuotaMonitor_CodexQuotaMonitorKit.bundle")
+        let bundle = resources.appendingPathComponent("CodexQuotaMonitor_QuotaUI.bundle")
         try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: resources) }
         let svg = """

@@ -1,7 +1,8 @@
+import QuotaFeatures
+import QuotaUI
 // 목적: 등록 경로가 없는 사용자의 초기 연결 창과 저장 동작 연결
 @preconcurrency import AppKit
 import SwiftUI
-import CodexQuotaMonitorKit
 
 extension CodexQuotaMonitorAppDelegate: NSWindowDelegate {
     /// 최초 미등록 또는 설정 불일치 상태의 자동 연결 가이드 표시
@@ -17,7 +18,7 @@ extension CodexQuotaMonitorAppDelegate: NSWindowDelegate {
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let model = AccountSetupModel(isRecovery: preferences.needsAccountRecovery)
+        let model = AccountSetupModel(isRecovery: preferences.needsAccountRecovery, excluding: preferences.accountPaths, checker: container.check)
         let window = AccountSetupWindow.make(
             model: model,
             onComplete: { [weak self] path in self?.registerConnectedAccount(path: path) },
@@ -33,8 +34,8 @@ extension CodexQuotaMonitorAppDelegate: NSWindowDelegate {
 
     /// 확인된 한 계정 경로 저장과 해당 슬롯 표시 활성화
     private func registerConnectedAccount(path: String) {
-        guard preferences.registerAccount(path: path) != nil else {
-            accountSetupModel?.reportRegistrationFailure(preferences.persistenceError ?? "설정을 반영하지 못했습니다. 다시 시도해 주세요.")
+        guard preferences.registerAccount(path: path, provider: accountSetupModel?.verifiedProvider) != nil else {
+            accountSetupModel?.reportRegistrationFailure(preferences.accountPathError ?? preferences.persistenceError ?? "설정을 반영하지 못했습니다. 다시 시도해 주세요.")
             return
         }
         applySavedAccountPaths()

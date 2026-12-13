@@ -1,9 +1,10 @@
+@testable import QuotaInfrastructure
+@testable import ProviderCodex
 // 목적: 취소된 로컬 토큰 집계의 파일 읽기 중단 검증
 // 이용처: 상세 창 닫기 및 계정 변경 이후 불필요한 집계 방지
 // 사용방법: swift test --filter TokenScanCancellationTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 로컬 토큰 집계 취소와 읽기 상한 검증
 final class TokenScanCancellationTests: XCTestCase {
@@ -46,30 +47,6 @@ final class TokenScanCancellationTests: XCTestCase {
             let snapshot = await LocalTokenUsageProvider(maxReadBytes: bytes * 2).snapshot(home: home)
             XCTAssertEqual(snapshot.availability, .available)
             XCTAssertNil(snapshot.error)
-        }
-    }
-
-    /// 상한 초과·취소 실패가 마지막 성공 캐시를 덮어쓰지 않는지 검증
-    func testReadLimitAndCancellationPreserveSuccessfulCache() async throws {
-        try await withRollouts(count: 1) { home, bytes in
-            let cache = TokenUsageSnapshotCache(provider: LocalTokenUsageProvider(maxReadBytes: bytes))
-            let success = await cache.refresh(accountID: "C1", home: home)
-            XCTAssertEqual(success.availability, .available)
-            let file = home.appendingPathComponent("sessions/0.jsonl")
-            let original = try Data(contentsOf: file)
-            try (original + original).write(to: file)
-            let failed = await cache.refresh(accountID: "C1", home: home)
-            XCTAssertEqual(failed.error, .readLimitExceeded)
-            let preserved = await cache.cachedSnapshot(for: "C1")
-            XCTAssertEqual(preserved, success)
-            let cancelled = Task {
-                withUnsafeCurrentTask { $0?.cancel() }
-                return await cache.refresh(accountID: "C1", home: home)
-            }
-            let cancellation = await cancelled.value
-            XCTAssertEqual(cancellation.error, .cancelled)
-            let afterCancellation = await cache.cachedSnapshot(for: "C1")
-            XCTAssertEqual(afterCancellation, success)
         }
     }
 

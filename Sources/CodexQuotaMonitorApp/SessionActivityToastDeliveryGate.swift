@@ -1,4 +1,4 @@
-import CodexQuotaMonitorKit
+import QuotaFeatures
 
 @MainActor
 final class SessionActivityToastDeliveryGate {

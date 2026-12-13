@@ -1,6 +1,8 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderCodex
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 final class UsageWindowProbeTests: XCTestCase {
     private let executableURL = URL(fileURLWithPath: "/test/bin/codex")
@@ -51,7 +53,7 @@ final class UsageWindowProbeTests: XCTestCase {
             "--sandbox",
             "read-only",
             "--model",
-            "gpt-5.6-luna",
+            "auto-luna",
             "-c",
             "model_reasoning_effort=\"none\"",
             "-c", "skills.include_instructions=false",
@@ -71,7 +73,7 @@ final class UsageWindowProbeTests: XCTestCase {
         ])
         XCTAssertNil(command.currentDirectoryURL)
         XCTAssertEqual(command.metadata.displayName, "Luna Light")
-        XCTAssertEqual(command.metadata.modelIdentifier, "gpt-5.6-luna")
+        XCTAssertEqual(command.metadata.modelIdentifier, "auto-luna")
         XCTAssertEqual(command.metadata.sandbox, "read-only")
         XCTAssertTrue(command.metadata.isEphemeral)
         XCTAssertTrue(command.metadata.skipsGitRepositoryCheck)
@@ -506,7 +508,7 @@ final class UsageWindowProbeTests: XCTestCase {
         #!/bin/sh
         shift
         if [ "$1" = "debug" ]; then
-          printf '%s\\n' '{"models":[{"slug":"gpt-5.6-luna","tool_mode":"code_mode_only","apply_patch_tool_type":"freeform","use_responses_lite":true}]}'
+          printf '%s\\n' '{"models":[{"slug":"gpt-6-luna"},{"slug":"gpt-5.6-luna","tool_mode":"code_mode_only","apply_patch_tool_type":"freeform","use_responses_lite":true}]}'
           exit 0
         fi
         printf '%s\\n' "$PATH"
@@ -534,6 +536,8 @@ final class UsageWindowProbeTests: XCTestCase {
 
         XCTAssertEqual(result.exitStatus, 0)
         let childPath = String(decoding: result.stdout, as: UTF8.self)
+        XCTAssertEqual(result.resolvedModel, "gpt-6-luna")
+        XCTAssertTrue(childPath.contains("--model\ngpt-6-luna\n"))
         XCTAssertTrue(childPath.hasPrefix(bin.path + ":"))
         XCTAssertTrue(childPath.contains("/usr/bin:/bin"))
         XCTAssertTrue(childPath.contains("model_instructions_file=\""))
@@ -596,6 +600,42 @@ final class UsageWindowProbeTests: XCTestCase {
     }
 
     /// 지원되지 않는 카탈로그에서 요청 실행 없이 명시적 구성 실패 반환
+    func testPingIdentityUsesIsolatedHomeAndSeparatesTimeoutFromAccountChange() async throws {
+        for (reply, expected) in [
+            ("printf '%s\\n' '{\"id\":1,\"result\":{\"account\":{\"email\":\"other@test\"}}}'", UsageWindowProbeProcessError.cancelled),
+            ("printf '%s\\n' '{\"id\":1,\"error\":{\"code\":-1,\"message\":\"offline\"}}'", .processFailure),
+            ("printf '%s\\n' '{\"id\":1,\"result\":{\"account\":null}}'", .authenticationFailure),
+            ("exec sleep 10", .timeout)
+        ] {
+            let script = """
+            case "$1" in
+              debug) printf '%s\\n' '{"models":[{"slug":"gpt-6-luna"}]}' ;;
+              app-server)
+                [ -L "$CODEX_HOME/auth.json" ] || exit 9
+                read -r init
+                printf '%s\\n' '{"id":0,"result":{}}'
+                read -r ready
+                read -r request
+                \(reply)
+                ;;
+              *) touch "$(dirname "$0")/unexpected-ping" ;;
+            esac
+            """
+            try await withCatalogExecutable(body: script) { original in
+                var command = original
+                command.expectedAccountEmail = "expected@test"
+                let runner = UsageWindowProbeLiveProcessRunner()
+                do {
+                    _ = try await runner.run(command: command, timeout: expected == .timeout ? 0.7 : 4)
+                    XCTFail("Unexpected send")
+                } catch {
+                    XCTAssertEqual(error as? UsageWindowProbeProcessError, expected)
+                }
+                XCTAssertFalse(FileManager.default.fileExists(atPath: command.configuredAccountHome.appendingPathComponent("unexpected-ping").path))
+            }
+        }
+    }
+
     func testUnsupportedCatalogFailsWithoutExecutingProbe() async throws {
         try await withCatalogExecutable(body: "printf '%s\\n' '{\"models\":[]}'") { command in
             let runner = UsageWindowProbeLiveProcessRunner()
@@ -603,7 +643,7 @@ final class UsageWindowProbeTests: XCTestCase {
                 _ = try await runner.run(command: command, timeout: 2)
                 XCTFail("구성 실패 필요")
             } catch {
-                XCTAssertEqual(error as? UsageWindowProbeProcessError, .configurationFailure)
+                XCTAssertEqual(error as? UsageWindowProbeProcessError, .modelUnavailable)
             }
         }
     }
@@ -638,6 +678,8 @@ final class UsageWindowProbeTests: XCTestCase {
         try Data(("#!/bin/sh\n" + body + "\n").utf8).write(to: executable)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
         let command = UsageWindowProbeCommandBuilder().build(executable: executable, configuredAccountHome: root)
+        let checkFolder = try checkAccountFolder(root)
+        defer { checkFolder() }
         try await operation(command)
     }
 

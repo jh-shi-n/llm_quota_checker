@@ -1,9 +1,11 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
 // 목적: 리셋권 응답 파싱·소멸·사용 추정과 저장 호환성 검증
 // 이용처: 잔여 개수 표시 및 알림 필터 회귀 검사
 // 사용방법: swift test --filter RateLimitResetCreditsTests
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 일부 상세와 개수 전용 응답을 구분하는 리셋권 모델 검증
 final class RateLimitResetCreditsTests: XCTestCase {

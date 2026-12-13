@@ -1,8 +1,9 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
 // 목적: 연속 수동 요청 제한과 마지막 클릭 기준 차단 시간 검증
 // 이용처: 계정 새로고침·Ping의 공통 요청 제한 회귀 테스트
 // 사용방법: swift test --filter ManualRequestGateTests
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 요청과 대기 없이 수행하는 연속 클릭 검증
 @MainActor

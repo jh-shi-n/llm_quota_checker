@@ -1,7 +1,9 @@
+@testable import QuotaCore
+@testable import ProviderCodex
+@testable import QuotaUI
 import Foundation
 import SQLite3
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 final class SessionActivityProviderTests: XCTestCase {
     func testSupportedLocalSourcesReturnEveryRootAndExcludeWebAndUnknown() async throws {
@@ -17,6 +19,8 @@ final class SessionActivityProviderTests: XCTestCase {
             edges: []
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -76,6 +80,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -106,6 +112,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -126,6 +134,8 @@ final class SessionActivityProviderTests: XCTestCase {
                 source: "subagent", model: "gpt-6-luna", reasoningEffort: "high"),
         ], edges: [.init(parent: "root", child: "agent", status: "running")])
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -249,6 +259,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -274,6 +286,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C2", home: home)
@@ -298,6 +312,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C2", home: home)
@@ -322,6 +338,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -343,6 +361,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -365,6 +385,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -388,6 +410,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -406,6 +430,8 @@ final class SessionActivityProviderTests: XCTestCase {
             edges: []
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -427,6 +453,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -450,6 +478,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -481,6 +511,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -523,6 +555,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let recorder = ProjectionCountRecorder()
         let provider = SQLiteSessionActivityProvider(
@@ -597,6 +631,8 @@ final class SessionActivityProviderTests: XCTestCase {
     func testMissingDatabaseReturnsUnavailableWithoutActivity() async throws {
         let home = try makeTemporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider()
         let snapshot = await provider.snapshot(accountID: "C3", home: home)
@@ -617,6 +653,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider()
         let snapshot = await provider.snapshot(accountID: "C4", home: home)
@@ -635,6 +673,8 @@ final class SessionActivityProviderTests: XCTestCase {
             edges: []
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let path = home.appendingPathComponent("state_5.sqlite").path
         var database: OpaquePointer?
@@ -664,6 +704,8 @@ final class SessionActivityProviderTests: XCTestCase {
             edges: []
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let recorder = ConnectionStateRecorder()
         let provider = SQLiteSessionActivityProvider(
@@ -690,6 +732,8 @@ final class SessionActivityProviderTests: XCTestCase {
             edges: []
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let path = home.appendingPathComponent("state_5.sqlite").path
         var writer: OpaquePointer?
@@ -727,6 +771,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -755,6 +801,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -780,6 +828,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -803,6 +853,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -822,6 +874,8 @@ final class SessionActivityProviderTests: XCTestCase {
             edges: []
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -852,6 +906,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)
@@ -876,6 +932,8 @@ final class SessionActivityProviderTests: XCTestCase {
             ]
         )
         defer { try? FileManager.default.removeItem(at: home) }
+        let checkFolder = try checkAccountFolder(home)
+        defer { checkFolder() }
 
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C1", home: home)

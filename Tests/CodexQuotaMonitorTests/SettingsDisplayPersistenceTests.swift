@@ -1,10 +1,12 @@
+@testable import QuotaInfrastructure
+@testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 표시 계정·순서 저장 실패 시 화면 초안과 실제 설정의 일치 검증
 // 이용처: 설정 바인딩 저장 경계의 회귀 테스트
 // 사용방법: swift test --filter SettingsDisplayPersistenceTests
 import Foundation
 import SwiftUI
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 /// 실제 파일 저장 실패와 복구 이후 표시 설정 재시도 검증
 @MainActor

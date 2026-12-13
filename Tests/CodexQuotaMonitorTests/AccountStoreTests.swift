@@ -1,9 +1,27 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
+@testable import QuotaUI
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 @MainActor
 final class AccountStoreTests: XCTestCase {
+    func testOnlyUnexpiredWindowsFromVerifiedAccountSurviveFailure() async {
+        let initial = AccountState(id: "C1", email: "user@test", planType: "team",
+            primaryUsedPercent: 23, secondaryUsedPercent: 35, primaryResetAt: .distantPast,
+            secondaryResetAt: .distantFuture, status: .normal)
+        let loader = RestrictionSequenceLoader(states: [initial,
+            .init(id: "C1", email: "user@test", planType: "team", status: .timeout),
+            .init(id: "C1", email: "user@test", planType: "plus", status: .error)])
+        let store = AccountStore(configs: [makeConfigs()[0]]) { _ in await loader.next() }
+        _ = await store.refresh(accountID: "C1", forceFresh: true)
+        _ = await store.refresh(accountID: "C1", forceFresh: true)
+        XCTAssertNil(store.state(for: "C1")?.primaryUsedPercent)
+        XCTAssertEqual(store.state(for: "C1")?.secondaryUsedPercent, 35)
+        _ = await store.refresh(accountID: "C1", forceFresh: true)
+        XCTAssertNil(store.state(for: "C1")?.secondaryUsedPercent)
+    }
+
     /// 통신 실패·미확인 응답을 통한 차단 해제 오인 방지 및 명시적 해제 검증
     func testServerRestrictionSurvivesTransientAndUnknownResponses() async {
         var blocked = AccountState(id: "C1", email: "quota@example.test", status: .error)
@@ -13,8 +31,9 @@ final class AccountStoreTests: XCTestCase {
         allowed.codexUsageAccess = CodexUsageAccess(ordinaryUsageAllowed: true)
         let loader = RestrictionSequenceLoader(states: [blocked, AccountState(id: "C1", status: .timeout), unknown, allowed])
         let store = AccountStore(configs: [makeConfigs()[0]]) { _ in await loader.next() }
-        for _ in 0..<3 {
+        for step in 0..<3 {
             _ = await store.refresh(accountID: "C1", forceFresh: true)
+            if step == 1 { XCTAssertNil(store.state(for: "C1")?.email) }
             XCTAssertEqual(store.state(for: "C1")?.codexUsageAccess?.isBlocked, true)
             XCTAssertEqual(store.state(for: "C1")?.status, .error)
         }
@@ -38,6 +57,26 @@ final class AccountStoreTests: XCTestCase {
         let second = Task { await store.refresh(accountID: "C1", forceFresh: true) }
         await gate.waitForStartedCount(2)
         await store.shutdown()
+        await first.value
+        await second.value
+        let count = await cancelled.increment("C1")
+        XCTAssertEqual(count, 3)
+    }
+
+    func testReplacingConnectionCancelsBothOverlappingForcedFetches() async {
+        let gate = AccountLoaderProbe()
+        let cancelled = CallCounter()
+        let store = AccountStore(configs: makeConfigs()) { config in
+            await gate.started(UUID().uuidString)
+            do { try await Task.sleep(for: .seconds(60)) }
+            catch { _ = await cancelled.increment(config.id) }
+            return AccountState(id: config.id, status: .error)
+        }
+        let first = Task { await store.refresh(accountID: "C1", forceFresh: true) }
+        await gate.waitForStartedCount(1)
+        let second = Task { await store.refresh(accountID: "C1", forceFresh: true) }
+        await gate.waitForStartedCount(2)
+        store.reconfigure(pathStrings: ["/new/C1", "", "", ""])
         await first.value
         await second.value
         let count = await cancelled.increment("C1")
@@ -188,7 +227,9 @@ final class AccountStoreTests: XCTestCase {
             let call = await counter.increment(config.id)
             return AccountState(
                 id: config.id,
+                email: "demo@example.org",
                 remainingPercent: call == 1 ? 80 : nil,
+                resetAt: call == 1 ? Date().addingTimeInterval(3600) : nil,
                 status: call == 1 ? .normal : .timeout
             )
         }
@@ -737,7 +778,7 @@ private actor RestrictionSequenceLoader {
 }
 
 private actor ReturnedStateLoader {
-    static let resetDate = Date(timeIntervalSince1970: 1_700_000_000)
+    static let resetDate = Date().addingTimeInterval(3600)
     static let updatedDate = Date(timeIntervalSince1970: 1_700_000_100)
 
     private var statuses: [String: AccountStatus] = [:]
@@ -762,7 +803,8 @@ private actor ReturnedStateLoader {
             default:
                 errorMessage = "returned error"
             }
-            return AccountState(id: config.id, status: status, errorMessage: errorMessage)
+            let verifiedEmail = status == .timeout || status == .error ? "\(config.id)@example.com" : nil
+            return AccountState(id: config.id, email: verifiedEmail, status: status, errorMessage: errorMessage)
         }
 
         return AccountState(

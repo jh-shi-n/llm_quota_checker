@@ -1,5 +1,7 @@
+@testable import QuotaCore
+@testable import QuotaFeatures
+@testable import QuotaUI
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 @MainActor
 final class NotchLayoutTests: XCTestCase {

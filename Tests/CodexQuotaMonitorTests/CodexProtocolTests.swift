@@ -1,6 +1,8 @@
+@testable import QuotaCore
+@testable import QuotaInfrastructure
+@testable import ProviderCodex
 import Foundation
 import XCTest
-@testable import CodexQuotaMonitorKit
 
 final class CodexProtocolTests: XCTestCase {
     func testLineDecoderHandlesMultipleMessagesAndKeepsPartialLine() throws {
@@ -93,6 +95,8 @@ final class CodexProtocolTests: XCTestCase {
         )
     }
 
+    // Allow the OS to start a newly written script on a busy runner. Shutdown
+    // and cancellation deadlines are measured separately after startup.
     func testCodexProcessReadsResponseDrainsStderrAndTerminatesWithinBound() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -121,10 +125,11 @@ final class CodexProtocolTests: XCTestCase {
 
         let process = CodexProcess()
         try process.launch(executable: executable, home: directory)
+        defer { process.terminate() }
         try process.send(CodexProtocol.initializeRequest)
         let responses = try process.readResponses(
             for: [0],
-            until: Date().addingTimeInterval(2)
+            until: Date().addingTimeInterval(8)
         )
 
         XCTAssertEqual(responses[0]?.id, 0)
@@ -163,10 +168,11 @@ final class CodexProtocolTests: XCTestCase {
 
         let process = CodexProcess(inheritedEnvironment: ["PATH": "/usr/bin:/bin"])
         try process.launch(executable: executable, home: directory)
+        defer { process.terminate() }
         try process.send(CodexProtocol.initializeRequest)
         let responses = try process.readResponses(
             for: [0],
-            until: Date().addingTimeInterval(2)
+            until: Date().addingTimeInterval(8)
         )
 
         XCTAssertEqual(responses[0]?.id, 0)
@@ -196,10 +202,11 @@ final class CodexProtocolTests: XCTestCase {
 
         let process = CodexProcess()
         try process.launch(executable: executable, home: directory)
+        defer { process.terminate() }
         try process.send(CodexProtocol.initializeRequest)
         let responses = try process.readResponses(
             for: [0],
-            until: Date().addingTimeInterval(2)
+            until: Date().addingTimeInterval(8)
         )
 
         let result = try XCTUnwrap(responses[0]?.result?.objectValue)
@@ -245,7 +252,7 @@ final class CodexProtocolTests: XCTestCase {
         let script = """
         #!/bin/sh
         exec 1>&-
-        sleep 2
+        exec sleep 15
         """
         try Data(script.utf8).write(to: executable)
         try FileManager.default.setAttributes(
@@ -258,7 +265,7 @@ final class CodexProtocolTests: XCTestCase {
         defer { process.terminate(until: Date().addingTimeInterval(1)) }
 
         XCTAssertThrowsError(
-            try process.readResponses(for: [0], until: Date().addingTimeInterval(1))
+            try process.readResponses(for: [0], until: Date().addingTimeInterval(8))
         ) { error in
             guard case let CodexProcessError.readFailed(message) = error else {
                 return XCTFail("Expected readFailed, got \(error)")
