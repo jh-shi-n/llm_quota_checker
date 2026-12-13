@@ -12,6 +12,33 @@ import XCTest
 /// UI 작업과 분리된 조회에도 동일 요청 문맥을 유지하는지 검증
 @MainActor
 final class DiagnosticLogContextTests: XCTestCase {
+    func testWeeklyProbeReportsWeeklyResetInsteadOfMissingPrimary() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let logger = DiagnosticLogger(directory: root, osLogEnabled: false, timerEnabled: false)
+        let store = UsageWindowProbeStore()
+        let date = Date().addingTimeInterval(3600)
+        var initial = AccountState(id: "C3", secondaryUsedPercent: 20, secondaryResetAt: date, status: .normal)
+        initial.secondaryWindowMinutes = 10080
+        for (after, expected) in [(date, "reset_times_unchanged"), (date.addingTimeInterval(300), "reset_times_changed"),
+                                  (nil, "secondary_reset_missing")] {
+            let task = try XCTUnwrap(DiagnosticLogContext.$logger.withValue(logger) {
+                store.start(for: initial) { account in
+                    UsageWindowProbePresentationResult(
+                        result: .init(accountID: account.id, status: .success, startedAt: Date(), completedAt: Date()),
+                        secondaryResetBefore: date, secondaryResetAfter: after, quotaRefreshSucceeded: true,
+                        resetConfirmation: .init(primary: .notApplicable, secondary: after == nil ? .unavailable : .stableObserved,
+                            account: account, lastRefreshSucceeded: true, isCurrentAccount: true, queryCount: 1))
+                }
+            })
+            await task.value
+            logger.flush()
+            let applied = try XCTUnwrap(readRows(root).last { $0["event"] as? String == "probeResultApplied" })
+            let fields = try XCTUnwrap(applied["fields"] as? [String: [String: Any]])
+            XCTAssertEqual(fields["reason"]?["value"] as? String, expected)
+        }
+    }
+
     /// 메뉴·가짜 Ping·강제 조회·화면 결과의 작업 ID 연결 및 원본 계정 데이터 제외
     func testProbeAndDetachedQuotaRefreshShareOperationID() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

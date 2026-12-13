@@ -9,6 +9,87 @@ import XCTest
 /// 실제 대기·전송 없이 관측 추적기를 사용하는 후속 조회 검증
 @MainActor
 final class ResetTimeConfirmationTests: XCTestCase {
+    func testWeeklyOnlyStopsOnFirstStableObservationBeforeCompetingRefresh() async {
+        let h = ConfirmationHarness()
+        h.useWeeklyOnlyQuota()
+        _ = h.secondary.observe(resetAt: h.start.addingTimeInterval(604_800),
+            observedAt: h.start.addingTimeInterval(-10), uptime: -10)
+        h.failedQueries = [4]
+        let result = await h.service.confirm(h.account)
+        XCTAssertEqual(result.queryCount, 1)
+        XCTAssertTrue(h.delays.isEmpty)
+        XCTAssertTrue(result.isStable())
+        XCTAssertTrue(result.lastRefreshSucceeded)
+        XCTAssertTrue(result.isStable(for: [.secondary]))
+        XCTAssertFalse(result.isStable(for: [.primary]))
+    }
+
+    func testWeeklyOnlyWaitsForEvidenceAndRejectsDuplicateObservations() async {
+        for duplicate in [false, true] {
+            let h = ConfirmationHarness()
+            h.useWeeklyOnlyQuota()
+            h.duplicateResponses = duplicate
+            let result = await h.service.confirm(h.account)
+            XCTAssertEqual(result.queryCount, duplicate ? 4 : 2)
+            XCTAssertEqual(result.isStable(), !duplicate)
+        }
+    }
+
+    func testIncompleteOrDisappearingPrimaryDoesNotBecomeWeeklyOnly() async {
+        for scenario in 0...3 {
+            let h = ConfirmationHarness()
+            h.useWeeklyOnlyQuota()
+            switch scenario {
+            case 0: h.account.primaryWindowMinutes = 300
+            case 1: h.account.secondaryWindowMinutes = nil
+            case 2: h.account.primaryUsedPercent = 1
+            default: h.account.primaryWindowMinutes = 300
+                h.onSleep = { h.account.primaryWindowMinutes = nil }
+            }
+            let result = await h.service.confirm(h.account)
+            XCTAssertEqual(result.primary, .unavailable)
+            XCTAssertEqual(result.secondary, .stableObserved)
+            XCTAssertFalse(result.isStable())
+            XCTAssertEqual(result.queryCount, 4)
+        }
+    }
+
+    func testWeeklyOnlySegmentChangeStopsWithoutConfirmingPreviousTime() async {
+        let h = ConfirmationHarness()
+        h.useWeeklyOnlyQuota()
+        h.onSleep = { h.account.secondaryResetSegmentID = UUID() }
+        let result = await h.service.confirm(h.account)
+        XCTAssertEqual(result.secondary, .superseded)
+        XCTAssertFalse(result.isStable())
+        XCTAssertEqual(result.queryCount, 1)
+    }
+
+    func testPrimaryAppearingAfterPingMustAlsoStabilize() async {
+        let h = ConfirmationHarness()
+        h.useWeeklyOnlyQuota()
+        h.onSleep = {
+            h.missingPrimary = false
+            h.account.primaryUsedPercent = 2
+            h.account.primaryWindowMinutes = 300
+        }
+        let result = await h.service.confirm(h.account)
+        XCTAssertEqual(result.queryCount, 3)
+        XCTAssertEqual(result.primary, .stableObserved)
+        XCTAssertTrue(result.isStable())
+    }
+
+    func testUnconfirmedWeeklyOnlyStillReportsFinalRefreshFailure() async {
+        let h = ConfirmationHarness()
+        h.useWeeklyOnlyQuota()
+        h.failedQueries = [2, 3, 4]
+        let result = await h.service.confirm(h.account)
+        XCTAssertEqual(result.queryCount, 4)
+        XCTAssertFalse(result.lastRefreshSucceeded)
+        XCTAssertEqual(result.primary, .notApplicable)
+        XCTAssertEqual(result.secondary, .unavailable)
+        XCTAssertFalse(result.isStable())
+    }
+
     /// 재시작 캐시에 로그인 정보가 처음 채워지는 경우의 후속 확인 검증
     func testCachedIdentityResolutionContinuesConfirmation() async {
         let h = ConfirmationHarness()
@@ -129,6 +210,12 @@ private final class ConfirmationHarness {
     var primary = ResetTimeTracker()
     var secondary = ResetTimeTracker()
     var movingPrimary = false
+    var missingPrimary = false
+    func useWeeklyOnlyQuota() {
+        missingPrimary = true
+        account.primaryUsedPercent = nil
+        account.secondaryWindowMinutes = 10080
+    }
     var resolveIdentityOnRead = false
     var duplicateResponses = false
     var failedQueries: Set<Int> = []
@@ -171,13 +258,13 @@ private final class ConfirmationHarness {
         }
         account.status = .normal
         account.lastUpdated = start.addingTimeInterval(elapsed)
-        account.primaryResetAt = start.addingTimeInterval(18_000 + (movingPrimary ? elapsed : 0))
+        account.primaryResetAt = missingPrimary ? nil : start.addingTimeInterval(18_000 + (movingPrimary ? elapsed : 0))
         account.secondaryResetAt = start.addingTimeInterval(604_800)
         account.primaryResetObservation = primary.observe(resetAt: account.primaryResetAt,
             observedAt: account.lastUpdated!, uptime: elapsed)
         account.secondaryResetObservation = secondary.observe(resetAt: account.secondaryResetAt,
             observedAt: account.lastUpdated!, uptime: elapsed)
-        account.primaryResetSegmentID = primary.segmentID
+        account.primaryResetSegmentID = missingPrimary ? nil : primary.segmentID
         account.secondaryResetSegmentID = secondary.segmentID
         return account
     }

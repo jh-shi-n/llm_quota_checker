@@ -6,6 +6,62 @@ import SwiftUI
 
 @MainActor
 final class QuotaPresentationTests: XCTestCase {
+    func testStandardDetailSlotsAreStableWithoutChangingReportedWindows() {
+        for provider in [ProviderID.claude, .codex] {
+            var account = AccountSnapshot(id: "C1", status: .normal, provider: provider)
+            let empty = AccountQuotaSection.standardCards(for: account)
+            XCTAssertEqual(empty.map(\.kind), [.primary, .secondary])
+            XCTAssertTrue(empty.allSatisfy { $0.remaining == nil && $0.resetAt == nil })
+            XCTAssertEqual(account.quotaReport, .unavailable)
+            account.secondaryUsedPercent = 100
+            account.secondaryWindowMinutes = 10080
+            let weekly = AccountQuotaSection.standardCards(for: account)
+            XCTAssertEqual(weekly.map(\.id), empty.map(\.id))
+            XCTAssertEqual(weekly.map(\.remaining), [nil, 0])
+            XCTAssertNil(account.primaryWindowMinutes)
+            guard case .windows(let windows) = account.quotaReport else { return XCTFail("주간 구간 누락") }
+            XCTAssertEqual(windows.map(\.kind), [.secondary])
+            XCTAssertEqual(account.hasOnlyWeeklyPingWindow, provider.capabilities.windowAnchorPing)
+            account.primaryUsedPercent = 0
+            account.secondaryUsedPercent = nil
+            account.additionalWindows = [.init(id: "model:Fable", kind: .model, remaining: 16, resetAt: nil, minutes: 10080)]
+            let short = AccountQuotaSection.standardCards(for: account)
+            XCTAssertEqual(short.map(\.remaining), [100, nil])
+            XCTAssertNil(short.first?.resetAt)
+            XCTAssertEqual(account.additionalWindows.count, 1)
+        }
+    }
+
+    func testDetailCardsKeepUnsupportedAndVariableWindowsDistinct() {
+        var account = AccountSnapshot(id: "C1", status: .normal)
+        account.hasNoFixedLimit = true
+        XCTAssertTrue(AccountQuotaSection.standardCards(for: account).isEmpty)
+        account.hasNoFixedLimit = false
+        account.primaryWindowMinutes = 15
+        account.primaryUsedPercent = 10
+        XCTAssertEqual(AccountQuotaSection.standardCards(for: account).map(\.minutes), [15])
+        for status in [AccountStatus.notConfigured, .loginRequired, .codexNotFound] {
+            account.status = status
+            XCTAssertTrue(AccountQuotaSection.standardCards(for: account).isEmpty)
+        }
+    }
+
+    func testWeeklyOnlyProbeShowsOnlyTheSupportedWindow() {
+        let now = Date()
+        var account = AccountState(id: "C1", secondaryUsedPercent: 10, status: .normal)
+        account.secondaryWindowMinutes = 10080
+        account.secondaryResetObservation = .stableObserved
+        let confirmation = ResetTimeConfirmationResult(primary: .notApplicable, secondary: .stableObserved,
+            account: account, lastRefreshSucceeded: true, isCurrentAccount: true, queryCount: 1)
+        for result in [confirmation, nil] {
+            let presentation = UsageWindowProbePresentationResult(
+                result: UsageWindowProbeResult(accountID: "C1", status: .success, startedAt: now, completedAt: now),
+                quotaRefreshSucceeded: true, resetConfirmation: result)
+            let section = UsageWindowProbeSection(account: account, probe: presentation)
+            XCTAssertEqual(section.resultText, "전송 완료 · 주간 할당량 시간 고정")
+        }
+    }
+
     /// 내부 코드의 임의 상품명·등급 색상 생성 방지 및 공식 상품군 표시 검증
     func testSubscriptionBadgesUsePublicPlanNames() {
         for plan in ["pro", "prolite", "promax", " PROLITE "] {

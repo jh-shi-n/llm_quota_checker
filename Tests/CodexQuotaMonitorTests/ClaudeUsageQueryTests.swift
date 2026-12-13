@@ -104,8 +104,20 @@ final class ClaudeUsageQueryTests: XCTestCase {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-30T10:21:00Z"))
         let text = "Current session: 0% used\nCurrent week (all models): 0% used · resets Dec 5 at 7pm (Asia/Seoul)"
         let rates = try ClaudeUsageQuery.decode(text: text, now: now)
-        XCTAssertNil(rates["five_hour"])
+        XCTAssertEqual(rates["five_hour"], ["used_percentage": 0])
         XCTAssertNotNil(rates["seven_day"])
+    }
+
+    func testUndatedRowsRequireCompleteStandardLines() throws {
+        let now = Date()
+        let rates = try ClaudeUsageQuery.decode(text: "Current session: 12.5% used\nCurrent week (all models): 100% used", now: now)
+        XCTAssertEqual(rates["five_hour"], ["used_percentage": 12.5])
+        XCTAssertEqual(rates["seven_day"], ["used_percentage": 100])
+        for line in ["Current session: 101% used", "Current session: 10% used · resets",
+                     "Current session: 2% used · 1h of 5h ·", "Current week (Fable): 2% used",
+                     "Current session: 10% used\nCurrent session: 20% used", "Last-known\nCurrent session: 10% used"] {
+            XCTAssertThrowsError(try ClaudeUsageQuery.decode(text: line, now: now))
+        }
     }
 
     /// 명시한 실제 폴더에서 새 조회 시각과 서버 비율 수신 검증
@@ -113,9 +125,11 @@ final class ClaudeUsageQueryTests: XCTestCase {
         guard let path = ProcessInfo.processInfo.environment["CLAUDE_QUERY_LIVE_HOME"] else { throw XCTSkip("실계정 조회 폴더 미지정") }
         let home = URL(fileURLWithPath: path), start = Date()
         let snapshot = try await ClaudeUsageQuery().refresh(home: home, cli: ClaudeCLI())
-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(snapshot.windows["five_hour"]?.observedAt), start)
-        XCTAssertNotNil(snapshot.windows["seven_day"])
-        XCTAssertNotNil(snapshot.windows["five_hour"]?.usedPercentage)
-        XCTAssertNotNil(snapshot.windows["seven_day"]?.usedPercentage)
+        for key in ["five_hour", "seven_day"] {
+            let resetWindow = snapshot.windows[key]
+            let undated = snapshot.undatedWindows[key]
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(resetWindow?.observedAt ?? undated?.observedAt), start)
+            XCTAssertNotNil(resetWindow?.usedPercentage ?? undated?.usedPercentage)
+        }
     }
 }

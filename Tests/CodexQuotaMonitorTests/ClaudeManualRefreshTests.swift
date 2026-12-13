@@ -12,6 +12,31 @@ import XCTest
 /// CLI 응답과 로컬 기록을 제어한 새로고침 통합 검증
 @MainActor
 final class ClaudeManualRefreshTests: XCTestCase {
+    func testUndatedSessionKeepsReportedValueAndClearsPreviousReset() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.home) }
+        let service = ClaudeQuotaService(cli: f.cli)
+        try writeUsage(home: f.home, used: 17)
+        let first = await service.state(for: f.config)
+        XCTAssertNotNil(first.primaryResetAt)
+        try writeEnvelope(home: f.home, text: "Current session: 0% used\nCurrent week (all models): 20% used")
+        let next = await service.state(for: f.config)
+        XCTAssertEqual(next.status, .normal)
+        XCTAssertNil(next.errorMessage)
+        XCTAssertNotNil(next.lastUpdated)
+        XCTAssertEqual(next.primaryRemainingPercent, 100)
+        XCTAssertEqual(next.secondaryRemainingPercent, 80)
+        XCTAssertNil(next.primaryResetAt)
+        XCTAssertNil(next.secondaryResetAt)
+        XCTAssertEqual(next.primaryResetObservation, .checking)
+        XCTAssertEqual(next.secondaryResetObservation, .checking)
+        try writeEnvelope(home: f.home, text: "Current week (all models): 100% used")
+        let weekly = await service.state(for: f.config)
+        XCTAssertNil(weekly.primaryUsedPercent)
+        XCTAssertEqual(weekly.secondaryRemainingPercent, 0)
+        XCTAssertNil(weekly.secondaryResetAt)
+    }
+
     func testCleanupHandlesMissingScriptAndLeavesUnrelatedFilesAndLinks() throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.home) }
