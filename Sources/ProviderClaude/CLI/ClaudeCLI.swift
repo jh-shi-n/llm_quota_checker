@@ -12,15 +12,17 @@ import Foundation
 public enum ClaudeQuotaError: Error, LocalizedError, Equatable {
     case cliMissing, loginRequired, unsupportedAccount, timeout, invalidData, settingsChanged, rateLimited, liveQueryFailed, staleUsage, telemetryConflict, telemetryUnavailable
     case processFailed(Int32)
+    case unrecognizedUsage
 
     public var errorDescription: String? {
         switch self {
         case .processFailed: return "Claude - CLI command failed"
         case .telemetryUnavailable: return "Claude - Token collector failed to start"
         case .telemetryConflict: return "Claude - OpenTelemetry settings conflict"
-        case .rateLimited: return "Claude - Usage query rate limited"
-        case .staleUsage: return "Claude - Only expired quota returned"
-        case .liveQueryFailed: return "Claude - /usage query failed"
+        case .rateLimited: return "Claude 사용량 조회가 일시적으로 제한됐습니다. 잠시 후 다시 시도해 주세요."
+        case .staleUsage: return "Claude가 이전 사용량만 반환했습니다. 잠시 후 다시 조회해 주세요."
+        case .liveQueryFailed: return "Claude CLI에서 /usage 조회를 완료하지 못했습니다."
+        case .unrecognizedUsage: return "Claude의 /usage 응답 형식을 인식할 수 없습니다. 앱 업데이트를 확인해 주세요."
         case .cliMissing: return "Claude - Claude cli not found"
         case .loginRequired: return "Claude - Login Required"
         case .unsupportedAccount: return "Claude · claude.ai 로그인이 필요합니다."
