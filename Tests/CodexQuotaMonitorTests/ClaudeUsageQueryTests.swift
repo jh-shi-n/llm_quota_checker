@@ -8,6 +8,39 @@ import XCTest
 
 /// 텍스트 응답의 방어적 파싱과 실제 조회 검증
 final class ClaudeUsageQueryTests: XCTestCase {
+    func testUsageWithElapsedTimeAndDayProgress() throws {
+        let now = Date(timeIntervalSince1970: 1793152800)
+        let text = """
+        Current session: 13% used · 1h 20m of 5h · resets Oct 28 at 3:10pm (Asia/Seoul)
+        Current week (all models): 2% used · day 3 of 7 · resets Oct 31 at 7pm (Asia/Seoul)
+        Current week (Fable): 9.5% used · day 3 of 7 · resets Oct 31 at 7pm (Asia/Seoul)
+
+        What's contributing to your usage?
+        Last 5h · 12 requests · 2 sessions
+        """
+        let rates = try ClaudeUsageQuery.decode(text: text, now: now)
+        XCTAssertEqual(rates.count, 3)
+        XCTAssertEqual(rates["five_hour"]?["used_percentage"], 13)
+        XCTAssertEqual(rates["five_hour"]?["resets_at"], 1793167800)
+        XCTAssertEqual(rates["seven_day"]?["used_percentage"], 2)
+        XCTAssertEqual(rates["seven_day"]?["resets_at"], 1793440800)
+        XCTAssertEqual(rates["model:Fable"]?["used_percentage"], 9.5)
+    }
+
+    func testProgressIsOptionalAndCannotConsumeAnotherLine() throws {
+        let now = Date(timeIntervalSince1970: 1793152800)
+        func parse(_ progress: String) throws -> Double? {
+            let text = "Current session: 4% used · \(progress)resets Oct 28 at 3:10pm (Asia/Seoul)"
+            return try ClaudeUsageQuery.decode(text: text, now: now)["five_hour"]?["used_percentage"]
+        }
+        for progress in ["", "<1m of 5h · ", "30m of 5h · ", "1h of 5h • ", "2h 5m of 5h - "] {
+            XCTAssertEqual(try parse(progress), 4, progress)
+        }
+        for invalid in ["unknown · ", "2h of 5h ·\n", "1h of 5h · 2h of 5h · "] {
+            XCTAssertThrowsError(try parse(invalid), invalid)
+        }
+    }
+
     /// 5시간·주간 구간과 시차·분 생략 표시의 독립 변환 검증
     func testOfficialTextAndResetTimeZones() throws {
         let now = Date(timeIntervalSince1970: 1793152800)
@@ -23,7 +56,10 @@ final class ClaudeUsageQueryTests: XCTestCase {
             }
         }
         XCTAssertThrowsError(try ClaudeUsageQuery.decode(text: "Usage endpoint is rate limited", now: now))
-        XCTAssertThrowsError(try ClaudeUsageQuery.decode(text: "unexpected format", now: now))
+        XCTAssertThrowsError(try ClaudeUsageQuery.decode(text: "unexpected format", now: now)) {
+            XCTAssertEqual($0 as? ClaudeQuotaError, .unrecognizedUsage)
+            XCTAssertFalse($0.localizedDescription.contains("unexpected format"))
+        }
     }
 
     /// 만료된 5시간 구간의 독립 제외와 유효 주간 구간 보존 검증
@@ -79,9 +115,7 @@ final class ClaudeUsageQueryTests: XCTestCase {
         let snapshot = try await ClaudeUsageQuery().refresh(home: home, cli: ClaudeCLI())
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(snapshot.windows["five_hour"]?.observedAt), start)
         XCTAssertNotNil(snapshot.windows["seven_day"])
-        let report: [String: Any] = ["source":"official claude --print /usage", "fresh":true,
-            "five_hour_used":try XCTUnwrap(snapshot.windows["five_hour"]?.usedPercentage),
-            "seven_day_used":try XCTUnwrap(snapshot.windows["seven_day"]?.usedPercentage)]
-        try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted]).write(to: URL(fileURLWithPath: "/private/tmp/claude-official-query-result.json"))
+        XCTAssertNotNil(snapshot.windows["five_hour"]?.usedPercentage)
+        XCTAssertNotNil(snapshot.windows["seven_day"]?.usedPercentage)
     }
 }

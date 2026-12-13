@@ -67,6 +67,7 @@ public struct AccountDetailView: View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 12) {
                 header
+                if account.status == .error { quotaMessage }
 
                 AccountQuotaSection(account: displayedAccount)
 
@@ -79,15 +80,7 @@ public struct AccountDetailView: View {
 
                 if account.provider.capabilities.windowAnchorPing { usageWindowProbeSection }
 
-                if let errorMessage = account.errorMessage, !errorMessage.isEmpty {
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                        .help(errorMessage)
-                }
-
+                if account.status != .error { quotaMessage }
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -103,6 +96,17 @@ public struct AccountDetailView: View {
         .background(Color(red: 0.075, green: 0.085, blue: 0.10))
         .preferredColorScheme(.dark)
 
+    }
+
+    @ViewBuilder private var quotaMessage: some View {
+        if let message = account.errorMessage, !message.isEmpty {
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .help(message)
+        }
     }
 
     /// 공통 자동 전송 설정을 관찰하는 상세 화면의 시간 설정 영역 구성
@@ -330,7 +334,7 @@ public struct AccountDetailView: View {
         case .timeout:
             return "시간 초과"
         case .error:
-            return "에러"
+            return "조회 실패"
         }
     }
 

@@ -130,7 +130,14 @@ public actor ClaudeUsageQuery {
         if normalized.contains("last-known") || normalized.contains("last known") || normalized.range(of: #"\bas\s+of\b"#, options: .regularExpression) != nil {
             throw ClaudeQuotaError.staleUsage
         }
-        let pattern = #"(?im)^\s*(Current session|Current week \((?:all models|[A-Za-z0-9 ._-]{1,48})\)):\s*([0-9]+(?:\.[0-9]+)?)% used\s*[·•-]\s*resets\s+([^\n]+?)\s*\(([^)]+)\)\s*$"#
+        // Claude Code 2.1.346 adds "1h 20m of 5h" or "day 3 of 7" before the reset.
+        // Only accept a single progress field on the same line as the percentage.
+        let separator = #"\h*[·•-]\h*"#
+        let elapsed = #"(?:[0-9]{1,2}h(?:\h+[0-9]{1,2}m)?|<?[0-9]{1,2}m)\h+of\h+[0-9]{1,2}h"#
+        let day = #"day\h+[0-9]{1,2}\h+of\h+[0-9]{1,2}"#
+        let pattern = #"(?im)^\h*(Current session|Current week \((?:all models|[A-Za-z0-9 ._-]{1,48})\)):\h*([0-9]+(?:\.[0-9]+)?)% used"#
+            + separator + "(?:(?:\(elapsed)|\(day))\(separator))?"
+            + #"resets\h+([^\r\n]+?)\h*\(([^)\r\n]+)\)\h*$"#
         let expression = try NSRegularExpression(pattern: pattern)
         let string = text as NSString
         var result: [String: [String: Double]] = [:]
@@ -154,7 +161,7 @@ public actor ClaudeUsageQuery {
         if result.isEmpty && !expired && ["no usage limits", "no limits", "unlimited"].contains(normalized.trimmingCharacters(in: .whitespacesAndNewlines)) {
             return [:]
         }
-        guard !result.isEmpty else { throw expired ? ClaudeQuotaError.staleUsage : ClaudeQuotaError.liveQueryFailed }
+        guard !result.isEmpty else { throw expired ? ClaudeQuotaError.staleUsage : ClaudeQuotaError.unrecognizedUsage }
         return result
     }
 
