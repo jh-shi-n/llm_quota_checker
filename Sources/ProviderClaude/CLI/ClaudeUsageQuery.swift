@@ -115,11 +115,19 @@ public actor ClaudeUsageQuery {
         let rates = try decode(text: text, now: now)
         let verified = try cli.authentication(home: home)
         guard verified.identity == authentication.identity, verified.supportsQuota else { throw ClaudeQuotaError.loginRequired }
-        if rates.isEmpty {
-            return VerifiedUsage(snapshot: ClaudeQuotaSnapshot(identity: verified.identity, windows: [:]), authentication: verified)
+        var snapshot = ClaudeQuotaSnapshot(identity: verified.identity, windows: [:])
+        let dated = rates.filter { $0.value["resets_at"] != nil }
+        if !dated.isEmpty {
+            let payload = try JSONSerialization.data(withJSONObject: ["rate_limits": dated])
+            guard let merged = try ClaudeQuotaSnapshot.merging(input: payload, identity: verified.identity, previous: nil, now: now)
+            else { throw ClaudeQuotaError.invalidData }
+            snapshot = merged
         }
-        let payload = try JSONSerialization.data(withJSONObject: ["rate_limits": rates])
-        guard let snapshot = try ClaudeQuotaSnapshot.merging(input: payload, identity: authentication.identity, previous: nil, now: now) else { throw ClaudeQuotaError.invalidData }
+        for (key, rate) in rates where rate["resets_at"] == nil {
+            if let percent = rate["used_percentage"] {
+                snapshot.undatedWindows[key] = .init(usedPercentage: percent, observedAt: now)
+            }
+        }
         return VerifiedUsage(snapshot: snapshot, authentication: verified)
     }
 
@@ -136,8 +144,8 @@ public actor ClaudeUsageQuery {
         let elapsed = #"(?:[0-9]{1,2}h(?:\h+[0-9]{1,2}m)?|<?[0-9]{1,2}m)\h+of\h+[0-9]{1,2}h"#
         let day = #"day\h+[0-9]{1,2}\h+of\h+[0-9]{1,2}"#
         let pattern = #"(?im)^\h*(Current session|Current week \((?:all models|[A-Za-z0-9 ._-]{1,48})\)):\h*([0-9]+(?:\.[0-9]+)?)% used"#
-            + separator + "(?:(?:\(elapsed)|\(day))\(separator))?"
-            + #"resets\h+([^\r\n]+?)\h*\(([^)\r\n]+)\)\h*$"#
+            + "(?:\(separator)(?:(?:\(elapsed)|\(day))\(separator))?"
+            + #"resets\h+([^\r\n]+?)\h*\(([^)\r\n]+)\))?\h*$"#
         let expression = try NSRegularExpression(pattern: pattern)
         let string = text as NSString
         var result: [String: [String: Double]] = [:]
@@ -150,9 +158,16 @@ public actor ClaudeUsageQuery {
             case "current week (all models)": key = "seven_day"
             default: key = "model:" + String(title.dropFirst("Current week (".count).dropLast())
             }
+            let hasReset = match.range(at: 3).location != NSNotFound
+            if !hasReset && key.hasPrefix("model:") { continue }
             guard result[key] == nil,
-                  let percent = Double(string.substring(with: match.range(at: 2))), (0...100).contains(percent),
-                  let zone = TimeZone(identifier: string.substring(with: match.range(at: 4))),
+                  let percent = Double(string.substring(with: match.range(at: 2))), (0...100).contains(percent)
+            else { throw ClaudeQuotaError.invalidData }
+            guard hasReset else {
+                result[key] = ["used_percentage": percent]
+                continue
+            }
+            guard let zone = TimeZone(identifier: string.substring(with: match.range(at: 4))),
                   let reset = resetDate(string.substring(with: match.range(at: 3)), zone: zone, now: now),
                   reset.timeIntervalSince(now) <= (key == "five_hour" ? 6 * 3600 : 8 * 86400) else { throw ClaudeQuotaError.invalidData }
             if reset <= now { expired = true; continue }

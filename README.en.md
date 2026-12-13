@@ -7,7 +7,13 @@
 - Connect up to four Codex and Claude accounts in total, in any combination
 - View connected accounts' quotas, session activity, and token usage in the macOS menu bar and notch
 - An unofficial, independent app built with Codex/Claude
-- App version **0.7.1** · Build **43** · [Latest stable release](https://github.com/jh-shi-n/llm_quota_checker/releases/latest) · [All releases](https://github.com/jh-shi-n/llm_quota_checker/releases)
+- App version **0.7.2** · Build **44** · [Latest stable release](https://github.com/jh-shi-n/llm_quota_checker/releases/latest) · [All releases](https://github.com/jh-shi-n/llm_quota_checker/releases)
+
+## Quota display and Codex reset checks in 0.7.2
+
+- Account details for Codex and Claude show the five-hour quota on the left and the weekly quota on the right. Missing values appear as “—”. Model-specific weekly limits appear below.
+- Claude now shows the remaining percentage even when the CLI omits the reset time. Countdowns and reset alerts require a reported time.
+- For Codex accounts with only a weekly limit, **Set time** (`시간 설정`) finishes as soon as the weekly reset time is confirmed. The request consumes quota to start a usage window. An existing reset time may stay the same.
 
 ## Claude usage fix in 0.7.1
 
@@ -16,7 +22,7 @@ The app now reads the elapsed time and day counters in Claude Code 2.1.346 `/usa
 ## What's new in 0.7.0
 
 - **Account connections** — Each slot from C1 to C4 remembers its provider and folder. Replacing a folder clears the slot name and cached data. You can save a folder before installing the CLI or signing in. The app checks the connection on the next refresh.
-- **Quota windows** — The app shows the windows available for your account. Open account details to see each model's weekly quota.
+- **Quota windows** — Account details distinguish account limits from model-specific weekly limits.
 - **Reset alerts** — In **Settings → Quota** (`할당량`), choose a refresh interval and reminder time. Even with periodic refresh off, the app checks quotas at launch, on wake, and at confirmed reset times. Windows that reset together share one refresh per account.
 - **Codex Ping** — Choose the latest Luna model automatically or specify a model in the same tab. Automatic Ping applies to all connected Codex accounts and consumes quota.
 

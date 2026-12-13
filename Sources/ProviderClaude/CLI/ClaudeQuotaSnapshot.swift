@@ -16,6 +16,14 @@ public struct ClaudeQuotaSnapshot: Codable, Equatable, Sendable {
     public let identity: String
     public var windows: [String: ClaudeQuotaWindow]
 
+    /// /usage가 비율만 제공한 구간은 이번 조회에만 사용하고 레거시 파일에는 기록하지 않는다.
+    struct UndatedWindow: Equatable, Sendable {
+        let usedPercentage: Double
+        let observedAt: Date
+    }
+    var undatedWindows: [String: UndatedWindow] = [:]
+    private enum CodingKeys: String, CodingKey { case identity, windows }
+
     /// 수집 파일을 선택 폴더 내부의 앱 전용 위치로 제한
     public static func directory(home: URL) -> URL { home.appendingPathComponent(".codex-quota-checker", isDirectory: true) }
     /// 폴더별 할당량 스냅샷 위치 반환
@@ -123,6 +131,7 @@ public struct ClaudeQuotaService: Sendable {
                 && $0.value.usedPercentage.isFinite && (0...100).contains($0.value.usedPercentage)
             }
             let active = windows.filter { $0.value.resetsAt > now }
+            let undated = live?.undatedWindows ?? [:]
             state.additionalWindows = active.keys.filter { $0.hasPrefix("model:") }.sorted().compactMap { key in
                 guard let window = active[key] else { return nil }
                 return QuotaWindow(id: key, kind: .model, remaining: 100 - window.usedPercentage,
@@ -131,14 +140,14 @@ public struct ClaudeQuotaService: Sendable {
             let primary = active["five_hour"]
             let secondary = active["seven_day"]
             let primaryReset = windows["five_hour"].map { $0.resetsAt <= now } == true
-            state.primaryUsedPercent = primaryReset ? 0 : primary?.usedPercentage
+            state.primaryUsedPercent = primaryReset ? 0 : primary?.usedPercentage ?? undated["five_hour"]?.usedPercentage
             state.primaryResetAt = primary?.resetsAt
-            state.secondaryUsedPercent = secondary?.usedPercentage
+            state.secondaryUsedPercent = secondary?.usedPercentage ?? undated["seven_day"]?.usedPercentage
             state.secondaryResetAt = secondary?.resetsAt
-            state.lastUpdated = active.values.map(\.observedAt).min()
-            if live?.windows.isEmpty == true {
+            state.lastUpdated = (active.values.map(\.observedAt) + undated.values.map(\.observedAt)).min()
+            if live?.windows.isEmpty == true && undated.isEmpty {
                 state.errorMessage = "Claude · 한도 정보 없음"
-            } else if active.isEmpty && !primaryReset {
+            } else if active.isEmpty && undated.isEmpty && !primaryReset {
                 state.errorMessage = "Claude - Usage not refreshed after reset"
             }
             state.primaryResetObservation = primary == nil ? .checking : .stableObserved

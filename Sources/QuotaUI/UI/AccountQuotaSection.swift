@@ -30,6 +30,25 @@ public struct AccountQuotaSection: View {
         return name + " · 주간"
     }
 
+    /// 화면의 두 자리는 고정하되, 조회 결과와 알림 대상에는 빈 구간을 추가하지 않는다.
+    static func standardCards(for account: AccountSnapshot) -> [QuotaWindow] {
+        guard ![.notConfigured, .loginRequired, .codexNotFound].contains(account.status),
+              !account.hasNoFixedLimit else { return [] }
+        let windows: [QuotaWindow]
+        switch account.quotaReport {
+        case .windows(let reported): windows = reported.filter { $0.kind != .model }
+        case .unavailable: windows = []
+        case .unlimited: return []
+        }
+        guard account.supportsStandardQuotaWindows else { return windows }
+        return [
+            windows.first { $0.kind == .primary }
+                ?? QuotaWindow(id: "primary", kind: .primary, remaining: nil, resetAt: nil, minutes: 300),
+            windows.first { $0.kind == .secondary }
+                ?? QuotaWindow(id: "secondary", kind: .secondary, remaining: nil, resetAt: nil, minutes: 10080)
+        ]
+    }
+
     public var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             VStack(alignment: .leading, spacing: 8) {
@@ -48,9 +67,8 @@ public struct AccountQuotaSection: View {
                 if !account.supportsStandardQuotaWindows {
                     Text("이 시간 구간의 자동 초기화 알림은 지원하지 않습니다.").font(.caption).foregroundStyle(.secondary)
                 }
-                switch account.quotaReport {
-                case .windows(let windows):
-                    let standard = windows.filter { $0.kind != .model }
+                let standard = Self.standardCards(for: account)
+                if !standard.isEmpty {
                     HStack(alignment: .top, spacing: 8) {
                         ForEach(standard) { window in
                             let primary = window.kind == .primary
@@ -61,11 +79,14 @@ public struct AccountQuotaSection: View {
                                       now: context.date)
                         }
                     }
+                }
+                switch account.quotaReport {
+                case .windows(let windows):
                     ForEach(windows.filter { $0.kind == .model }) { window in
                         HStack {
                             Text(Self.modelTitle(window.id)).lineLimit(1)
                             Spacer()
-                            Text("\(Int((window.remaining ?? 0).rounded()))% 남음")
+                            Text(window.remaining.map { "\(Int($0.rounded()))% 남음" } ?? "—")
                             Text(AccountDashboardFormatting.remainingTimeText(until: window.resetAt, now: context.date))
                                 .foregroundStyle(.secondary)
                         }.font(.caption)
@@ -73,8 +94,10 @@ public struct AccountQuotaSection: View {
                 case .unlimited:
                     Text("고정 한도 없음 · 크레딧 차감").font(.callout)
                 case .unavailable:
-                    Text(Self.unavailableText(for: account))
-                        .font(.callout).foregroundStyle(.secondary)
+                    if standard.isEmpty || account.status != .normal {
+                        Text(Self.unavailableText(for: account))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -94,6 +117,11 @@ public struct AccountQuotaSection: View {
         let displayedReset = AccountDashboardFormatting.observedResetDate(
             resetAt, observation: observation, status: account.status, now: now, provider: account.provider
         )
+        let scheduleStatus = resetAt == nil && account.status == .normal
+            ? (remaining == nil ? "한도 정보 없음" : "초기화 시각 미제공")
+            : AccountDashboardFormatting.resetScheduleStatusText(
+                resetAt, observation: observation, status: account.status, now: now, provider: account.provider
+            )
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.subheadline.weight(.semibold))
@@ -124,9 +152,7 @@ public struct AccountQuotaSection: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Text(isVerificationPending ? "조회 중" : AccountDashboardFormatting.resetScheduleStatusText(
-                resetAt, observation: observation, status: account.status, now: now, provider: account.provider
-            ))
+            Text(isVerificationPending ? "조회 중" : scheduleStatus)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }

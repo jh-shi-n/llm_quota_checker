@@ -131,6 +131,11 @@ public final class UsageWindowProbeStore: ObservableObject {
                 if presentation.result.isCancelled { reason = "cancelled" }
                 else if !presentation.result.isSuccess { reason = "probe_failed" }
                 else if presentation.quotaRefreshSucceeded != true { reason = "quota_refresh_failed" }
+                else if presentation.resetConfirmation?.primary == .notApplicable {
+                    if presentation.secondaryResetAfter == nil { reason = "secondary_reset_missing" }
+                    else if presentation.secondaryResetBefore == presentation.secondaryResetAfter { reason = "reset_times_unchanged" }
+                    else { reason = "reset_times_changed" }
+                }
                 else if presentation.primaryResetAfter == nil { reason = "primary_reset_missing" }
                 else if presentation.primaryResetBefore == presentation.primaryResetAfter,
                         presentation.secondaryResetBefore == presentation.secondaryResetAfter {
