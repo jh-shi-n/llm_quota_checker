@@ -12,6 +12,7 @@ final class AppContainer {
     var runningProbes: [String: UUID] = [:]
     let probeRunner = UsageWindowProbeLiveProcessRunner(catalogCache: ModelCatalogCache())
     let sources: SessionSources
+    let disconnect: [ProviderID: @Sendable () -> Void]
     let claude = ClaudeQuotaService()
     let serviceStatus = OpenAIServiceStatusStore()
     let preferences: PreferencesStore
@@ -22,7 +23,14 @@ final class AppContainer {
         let database = AppDatabase(url: AppPaths.defaultDatabaseURL)
         let services = DashboardServices(
             tokens: AccountTokenUsageStore(repository: SQLiteAccountTokenUsageStore(database: database)),
-            statuses: [.codex: serviceStatus, .claude: OpenAIServiceStatusStore(fetch: ClaudeServiceStatusClient.fetch)]
+            statuses: [
+                .codex: serviceStatus,
+                .claude: OpenAIServiceStatusStore(fetch: ClaudeServiceStatusClient.fetch),
+                .antigravity: OpenAIServiceStatusStore(fetchSnapshot: {
+                    let report = try await GeminiAPIStatus.fetch()
+                    return .init(checkedAt: Date(), serviceNames: report.services, overallStatus: report.status.rawValue)
+                }, minimumRefreshInterval: 300)
+            ]
         )
         preferences = PreferencesStore(
             services: services,
@@ -34,8 +42,10 @@ final class AppContainer {
         let tokenReader = ClaudeTokenUsageProvider()
         let codexSessions = SQLiteSessionActivityProvider()
         let claudeSessions = ClaudeSessionActivityProvider()
+        let antigravity = AntigravityLocalData()
+        disconnect = [.antigravity: { antigravity.signedOut() }]
         let sources = SessionSources(factories: [
-            .antigravity: { AntigravityAdapter(config: $0) },
+            .antigravity: { AntigravityAdapter(config: $0, local: antigravity) },
             .codex: { CodexAdapter(config: $0, quota: codex, probes: probes, sessions: codexSessions) },
             .claude: { [claude] in ClaudeAdapter(config: $0, quota: claude, tokens: tokenReader, sessions: claudeSessions) }
         ])

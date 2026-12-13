@@ -93,8 +93,9 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
     )
 
     func reconcileResets(_ states: [AccountSnapshot]) {
+        let enabled = Set(states.map(\.provider).filter { preferences.automaticPingEnabled(for: $0) })
         resetTime.reconcile(states: states, reminderMinutes: preferences.resetReminderMinutes,
-                            autoPing: preferences.automaticResetPingEnabled && !quotaMonitoring.isStarting)
+                            pingProviders: quotaMonitoring.isStarting ? [] : enabled)
     }
 
     let launchAtLoginService: LaunchAtLoginService
@@ -227,6 +228,9 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
                     let nextHomes = Self.configuredHomes(for: preferences.accountConfigs)
                     for accountID in Set(previousHomes.keys).union(nextHomes.keys) {
                         if previousHomes[accountID] != nextHomes[accountID] {
+                            if let old = accountStore.configs.first(where: { $0.id == accountID && $0.isConfigured }) {
+                                container.disconnect[old.provider]?()
+                            }
                             preferences.services.probes.invalidate(accountID: accountID)
                             container.activeProbes.removeValue(forKey: accountID)?.cancel()
                             container.runningProbes[accountID] = nil
@@ -440,10 +444,18 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func loadSessionActivity(_ account: AccountSnapshot) async -> SessionActivitySnapshot {
-        guard let config = accountStore.configs.first(where: { $0.id == account.id }), config.isConfigured else {
+        guard let config = accountStore.configs.first(where: { $0.id == account.id }), config.isConfigured,
+              config.provider == account.provider, config.connectionID == account.connectionID else {
             return .unavailable(accountID: account.id)
         }
-        return await sessionActivityProvider.snapshot(accountID: config.id, home: config.home, provider: config.provider)
+        let snapshot = await sessionActivityProvider.snapshot(accountID: config.id, home: config.home, provider: config.provider)
+        guard !Task.isCancelled, let current = accountStore.state(for: account.id),
+              current.configurationGeneration == account.configurationGeneration,
+              current.provider == account.provider, current.connectionID == account.connectionID,
+              !account.provider.capabilities.usesCurrentLogin || current.email == account.email else {
+            return .unavailable(accountID: account.id)
+        }
+        return snapshot
     }
 
     /// 확인한 계정 설정으로 리셋권 사용 후 서버 한도·잔여 개수 재조회
@@ -501,7 +513,9 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         guard let anchor = container.sources.adapter(for: config)?.windowAnchor else {
             return AccountDashboardDefaults.unavailableProbe(accountID: account.id, category: .notConfigured)
         }
-        let task = Task { [selection = preferences.pingModel] in
+        let selection: PingModelSelection = config.provider.capabilities.pingPolicy == .selectableModel
+            ? preferences.pingModel : .automatic
+        let task = Task {
             await anchor.ping(selection: selection, expected: before)
         }
         container.activeProbes[account.id] = task

@@ -7,15 +7,23 @@ public struct AntigravityAdapter: ProviderAdapter {
 
     public let config: AccountConfig
     typealias Run = @Sendable ([String]) throws -> Data
-    private let run: Run
+    let run: Run
+    let local: AntigravityLocalData
 
-    public init(config: AccountConfig) {
-        self.init(config: config, run: AntigravityCLI.run)
+    public init(config: AccountConfig, local: AntigravityLocalData = AntigravityLocalData()) {
+        self.init(config: config, run: AntigravityCLI.run, local: local)
     }
 
-    init(config: AccountConfig, run: @escaping Run) {
+    init(config: AccountConfig, run: @escaping Run,
+         local: AntigravityLocalData = AntigravityLocalData(readTier: { nil })) {
         self.config = config
         self.run = run
+        self.local = local
+    }
+
+    var isCurrentHome: Bool {
+        config.isConfigured && config.provider == .antigravity
+            && ProviderDescriptor.antigravity.matches(AccountHomeReader(config.home))
     }
 
     public func fetchQuota() async -> AccountSnapshot {
@@ -27,18 +35,29 @@ public struct AntigravityAdapter: ProviderAdapter {
         func failure(_ status: AccountStatus, _ message: String) -> AccountSnapshot {
             AccountSnapshot(id: config.id, status: status, errorMessage: message, provider: config.provider)
         }
-        guard config.isConfigured, config.provider == .antigravity,
-              ProviderDescriptor.antigravity.matches(AccountHomeReader(config.home)) else {
+        guard isCurrentHome else {
             return failure(.notConfigured, "현재 agy 로그인을 다시 연결해 주세요.")
         }
+        var generation = local.generation
         do {
             let identity = try login()
+            guard let ticket = local.beginRead(identity, generation: generation) else { throw CancellationError() }
+            generation = ticket
+            let requestedAt = Date()
             let data = try run(["usage", "--json"])
+            var snapshot = try UsageReport.snapshot(data, accountID: config.id, email: identity,
+                                                    now: Date(), requestedAt: requestedAt)
+            let tier = snapshot.planType ?? local.plan(for: identity, generation: generation)
+            try Task.checkCancellation()
             guard try login() == identity else { throw AntigravityCLI.Failure.login }
-            return try UsageReport.snapshot(data, accountID: config.id, email: identity, now: Date())
+            try Task.checkCancellation()
+            guard local.verified(identity, generation: generation) else { throw CancellationError() }
+            snapshot.planType = tier
+            return snapshot
         } catch AntigravityCLI.Failure.missing {
             return failure(.codexNotFound, "Antigravity CLI(agy)를 찾을 수 없습니다.")
         } catch AntigravityCLI.Failure.login {
+            local.signedOut(generation: generation)
             return failure(.loginRequired, "agy login으로 로그인 계정을 확인한 뒤 새로고침해 주세요.")
         } catch AntigravityCLI.Failure.timeout {
             return failure(.timeout, "Antigravity CLI 응답 시간이 초과되었습니다.")
@@ -49,7 +68,7 @@ public struct AntigravityAdapter: ProviderAdapter {
         }
     }
 
-    private func login() throws -> String {
+    func login() throws -> String {
         let data = try run(["login", "--status"])
         let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         let prefix = "Signed in as "
@@ -62,16 +81,43 @@ public struct AntigravityAdapter: ProviderAdapter {
         return email.lowercased()
     }
 
-    public func sessionActivity() async -> SessionActivitySnapshot { .unavailable(accountID: config.id) }
+    public func sessionActivity() async -> SessionActivitySnapshot {
+        guard isCurrentHome, let scope = local.scope else { return .unavailable(accountID: config.id) }
+        let worker = Task.detached(priority: .utility) {
+            AntigravitySessions.read(home: config.home, accountID: config.id, since: scope.since)
+        }
+        let snapshot = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+        guard !Task.isCancelled, scope == local.scope else { return .unavailable(accountID: config.id) }
+        return snapshot
+    }
+
     public func tokenUsage(expectedEmail: String?) async -> Result<AccountTokenUsage, CodexQuotaServiceError> {
-        .failure(.notConfigured)
+        guard isCurrentHome, let expectedEmail, let scope = local.scope,
+              scope.email == expectedEmail else { return .failure(.notConfigured) }
+        let reader = local.tokens
+        let worker = Task.detached(priority: .utility) { () throws -> AccountTokenUsage in
+            guard try login() == expectedEmail else { throw AntigravityCLI.Failure.login }
+            let usage = try await reader.snapshot(home: config.home, email: expectedEmail, since: scope.since)
+            try Task.checkCancellation()
+            guard try login() == expectedEmail else { throw AntigravityCLI.Failure.login }
+            guard local.scope == scope, local.tokens === reader else { throw CancellationError() }
+            return usage
+        }
+        do {
+            let value = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+            return .success(value)
+        } catch AntigravityCLI.Failure.login {
+            local.signedOut(matching: expectedEmail)
+            return .failure(.cancelled)
+        } catch is CancellationError { return .failure(.cancelled) }
+        catch { return .failure(.protocolError("Gemini 로컬 토큰 기록을 확인하지 못했습니다.")) }
     }
 }
 
 enum AntigravityCLI {
     enum Failure: Error { case missing, login, timeout, invalid, command }
 
-    static func run(_ arguments: [String]) throws -> Data {
+    static func process(_ arguments: [String], workspace: URL) throws -> Process {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let env = ProcessInfo.processInfo.environment
         guard let executable = CLIPathDiscovery.locate(name: "agy", pathEnvironment: env["PATH"],
@@ -81,8 +127,6 @@ enum AntigravityCLI {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
-        let workspace = try AppPaths.temporaryWorkspace()
-        defer { try? FileManager.default.removeItem(at: workspace) }
         process.currentDirectoryURL = workspace
         var environment = env.filter { ["PATH", "TMPDIR", "USER", "LOGNAME", "LANG", "HTTPS_PROXY", "NO_PROXY",
                                         "HTTP_PROXY", "http_proxy", "https_proxy", "no_proxy"].contains($0.key) }
@@ -90,6 +134,13 @@ enum AntigravityCLI {
         process.environment = environment
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
+        return process
+    }
+
+    static func run(_ arguments: [String]) throws -> Data {
+        let workspace = try AppPaths.temporaryWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let process = try process(arguments, workspace: workspace)
         let pipe = Pipe()
         process.standardOutput = pipe
         let handle = pipe.fileHandleForReading
@@ -98,7 +149,7 @@ enum AntigravityCLI {
         try process.run()
         let group = ProcessGroupTermination.group(of: process)
         defer { ProcessGroupTermination.terminate(process, group: group, until: Date().addingTimeInterval(0.4)) }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(12))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(arguments.contains("--print") ? 50 : 12))
         let limit = 1_048_576
         var data = Data()
         repeat {

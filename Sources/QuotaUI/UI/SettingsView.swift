@@ -26,7 +26,7 @@ public enum SettingsWindowPresentationPolicy {
 
 /// 목적: 호출자 바인딩을 통해 계정 표시와 앱 설정을 편집하는 화면
 public struct SettingsView: View {
-    public static let footerText = "OpenAI 및 Anthropic과 제휴 관계가 없는 비공식 독립 프로젝트입니다."
+    public static let footerText = "OpenAI, Anthropic 및 Google과 제휴 관계가 없는 비공식 독립 프로젝트입니다."
     public static let refreshSectionTitle = "새로고침"
     public static let activitySectionTitle = "활동 알림"
     public static let quotaResetNotificationSectionTitle = "할당량 초기화 알림"
@@ -554,7 +554,10 @@ public struct SettingsView: View {
                 .foregroundStyle(.secondary)
         }
         if let preferences = connectionPreferences,
-           preferences.slots.contains(where: { $0.connection?.provider.capabilities.windowAnchorPing == true }) {
+           preferences.slots.contains(where: {
+               guard let capabilities = $0.connection?.provider.capabilities else { return false }
+               return capabilities.windowAnchorPing && capabilities.pingPolicy == .selectableModel
+           }) {
             Section("Codex 초기화 시간 설정") {
                 Toggle("초기화 후 자동 Ping", isOn: Binding(
                     get: { preferences.automaticResetPingEnabled },
@@ -587,6 +590,21 @@ public struct SettingsView: View {
                 }
                 Text("직접 입력한 모델이 CLI 카탈로그에 없으면 Ping을 보내지 않습니다.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if let preferences = connectionPreferences {
+            ForEach(ProviderRegistry.providers.filter { descriptor in
+                descriptor.capabilities.windowAnchorPing && descriptor.capabilities.pingPolicy == .automaticModel
+                    && preferences.slots.contains { $0.connection?.provider == descriptor.id }
+            }, id: \.id) { descriptor in
+                Section("\(descriptor.displayName) 초기화 시간 설정") {
+                    Toggle("초기화 후 자동 Ping", isOn: Binding(
+                        get: { preferences.automaticPingEnabled(for: descriptor.id) },
+                        set: { preferences.updateAutomaticResetPing($0, for: descriptor.id) }
+                    ))
+                    Text("현재 로그인한 계정의 경량 모델로 한 번 요청합니다. 실제 토큰을 사용하며 주간 잔량이 10% 이하이거나 잔량 미확인 시 건너뜁니다.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }

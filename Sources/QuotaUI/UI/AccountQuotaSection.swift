@@ -80,19 +80,6 @@ public struct AccountQuotaSection: View {
                         }
                     }
                 }
-                if !account.detailWindows.isEmpty {
-                    Text("Claude · GPT 공동 한도").font(.subheadline.weight(.semibold))
-                    ForEach(account.detailWindows) { window in
-                        HStack {
-                            Text(AccountDashboardFormatting.quotaWindowTitle(minutes: window.minutes, primary: window.kind == .primary))
-                            Spacer()
-                            Text(window.remaining.map { "\(Int($0.rounded()))% 남음" } ?? "—")
-                            Text(window.resetAt == nil ? "초기화 시각 미제공" :
-                                AccountDashboardFormatting.remainingTimeText(until: window.resetAt, now: context.date))
-                                .foregroundStyle(.secondary)
-                        }.font(.caption)
-                    }
-                }
                 switch account.quotaReport {
                 case .windows(let windows):
                     ForEach(windows.filter { $0.kind == .model }) { window in
@@ -107,7 +94,7 @@ public struct AccountQuotaSection: View {
                 case .unlimited:
                     Text("고정 한도 없음 · 크레딧 차감").font(.callout)
                 case .unavailable:
-                    if account.detailWindows.isEmpty && (standard.isEmpty || account.status != .normal) {
+                    if standard.isEmpty || account.status != .normal {
                         Text(Self.unavailableText(for: account))
                             .font(.callout).foregroundStyle(.secondary)
                     }
