@@ -1,5 +1,4 @@
 import Foundation
-import ProviderCodex
 import QuotaCore
 import QuotaFeatures
 
@@ -57,7 +56,7 @@ struct SettingsRecord: Codable, Equatable {
         let connections = slots.compactMap(\.connection)
         guard schemaVersion == 3, ordered.map(\.index) == Array(1...SlotLayout.capacity),
               Set(connections.map(\.id)).count == connections.count,
-              connections.allSatisfy({ $0.folderPath.hasPrefix("/") }),
+              connections.allSatisfy({ $0.folderPath.hasPrefix("/") && $0.provider.descriptor != nil }),
               hasRegisteredAccount || (connections.isEmpty && firstAccountRegisteredAt == nil),
               !accountPathsWereRemoved || (hasRegisteredAccount && connections.isEmpty)
         else { throw CocoaError(.fileReadCorruptFile) }

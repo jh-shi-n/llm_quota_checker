@@ -18,6 +18,9 @@ public enum AccountQuotaService {
     /// 실제 폴더의 제공자에 따라 독립 서비스 호출
     public static func state(for config: AccountConfig, claude: ClaudeQuotaService = ClaudeQuotaService()) async -> AccountState {
         if config.provider == .claude { return await load(claude, config) }
+        guard config.provider == .codex else {
+            return AccountState(id: config.id, status: .error, errorMessage: "지원하지 않는 서비스입니다.", provider: config.provider)
+        }
         return await load(CodexQuotaService(), config)
     }
 }

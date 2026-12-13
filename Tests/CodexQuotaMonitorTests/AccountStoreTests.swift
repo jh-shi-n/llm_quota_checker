@@ -4,6 +4,22 @@ import XCTest
 
 @MainActor
 final class AccountStoreTests: XCTestCase {
+    func testOnlyUnexpiredWindowsFromVerifiedAccountSurviveFailure() async {
+        let initial = AccountState(id: "C1", email: "user@test", planType: "team",
+            primaryUsedPercent: 23, secondaryUsedPercent: 35, primaryResetAt: .distantPast,
+            secondaryResetAt: .distantFuture, status: .normal)
+        let loader = RestrictionSequenceLoader(states: [initial,
+            .init(id: "C1", email: "user@test", planType: "team", status: .timeout),
+            .init(id: "C1", email: "user@test", planType: "plus", status: .error)])
+        let store = AccountStore(configs: [makeConfigs()[0]]) { _ in await loader.next() }
+        _ = await store.refresh(accountID: "C1", forceFresh: true)
+        _ = await store.refresh(accountID: "C1", forceFresh: true)
+        XCTAssertNil(store.state(for: "C1")?.primaryUsedPercent)
+        XCTAssertEqual(store.state(for: "C1")?.secondaryUsedPercent, 35)
+        _ = await store.refresh(accountID: "C1", forceFresh: true)
+        XCTAssertNil(store.state(for: "C1")?.secondaryUsedPercent)
+    }
+
     /// 통신 실패·미확인 응답을 통한 차단 해제 오인 방지 및 명시적 해제 검증
     func testServerRestrictionSurvivesTransientAndUnknownResponses() async {
         var blocked = AccountState(id: "C1", email: "quota@example.test", status: .error)
@@ -189,7 +205,9 @@ final class AccountStoreTests: XCTestCase {
             let call = await counter.increment(config.id)
             return AccountState(
                 id: config.id,
+                email: "demo@example.org",
                 remainingPercent: call == 1 ? 80 : nil,
+                resetAt: call == 1 ? Date().addingTimeInterval(3600) : nil,
                 status: call == 1 ? .normal : .timeout
             )
         }

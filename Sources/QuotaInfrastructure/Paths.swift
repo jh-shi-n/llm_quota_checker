@@ -2,15 +2,19 @@ import Foundation
 import QuotaCore
 
 public struct AccountHomeReader {
+    private let originalName: String
     private let home: URL
     private let fileManager: FileManager
 
     public init(_ home: URL, fileManager: FileManager = .default) {
+        self.originalName = home.lastPathComponent.lowercased()
         self.home = home.resolvingSymlinksInPath()
         self.fileManager = fileManager
     }
 
-    public var name: String { home.lastPathComponent.lowercased() }
+    public func matchesFolder(_ name: String) -> Bool {
+        [originalName, home.lastPathComponent.lowercased()].contains { $0 == name || $0.hasPrefix(name + "-") }
+    }
 
     public func contains(_ component: String, directory: Bool = false) -> Bool {
         var isDirectory: ObjCBool = false

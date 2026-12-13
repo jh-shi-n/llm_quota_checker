@@ -114,6 +114,10 @@ final class ResetCreditRedemptionStore: ObservableObject {
                 fields[.appErrorCode] = .identifier(error.appErrorCode.rawValue)
                 logger.record(.resetCreditFinished, level: error == .cancelled ? .notice : .error,
                               operationID: operationID, accountID: account.id, fields: fields)
+                if error == .accountChanged {
+                    messages[key] = error.localizedDescription
+                    return
+                }
                 messages[key] = error.appErrorCode.message("사용 결과를 확인하지 못했습니다. 한도를 새로고침해 주세요. 다시 사용하면 같은 요청으로 확인합니다.")
             }
         }
@@ -129,6 +133,7 @@ final class ResetCreditRedemptionStore: ObservableObject {
         case .cancelled: "cancelled"
         case .processCrashed: "process_crashed"
         case .malformedResponse: "malformed_response"
+        case .accountChanged: "account_changed"
         case .protocolError: "protocol_error"
         case .transport: "transport"
         }

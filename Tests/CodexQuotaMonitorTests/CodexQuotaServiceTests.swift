@@ -3,6 +3,31 @@ import XCTest
 @testable import CodexQuotaMonitorKit
 
 final class CodexQuotaServiceTests: XCTestCase {
+    func testVerifiedIdentitySurvivesOnlyLimitFailureAndMissingBucketIsNotUnlimited() throws {
+        let home = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try Data("{}".utf8).write(to: home.appendingPathComponent("auth.json"))
+        func read(_ limits: CodexJSONValue?) -> AccountState {
+            var responses = [
+                0: CodexMessage(id: 0, result: .object([:])),
+                1: CodexMessage(id: 1, result: .object(["account": .object([
+                    "email": .string("user@test"), "planType": .string("enterprise")
+                ])]))
+            ]
+            if let limits { responses[2] = CodexMessage(id: 2, result: limits) }
+            let process = RecordingTransport(responses: responses)
+            return CodexQuotaService(locator: FixedCodexLocator(url: home.appendingPathComponent("codex")),
+                processFactory: { process }).stateSync(for: AccountConfig(id: "C1", home: home, position: .left))
+        }
+        let timeout = read(nil)
+        XCTAssertEqual(timeout.status, .timeout)
+        XCTAssertEqual(timeout.email, "user@test")
+        XCTAssertEqual(timeout.planType, "enterprise")
+        XCTAssertEqual(read(.object([:])).status, .error)
+        XCTAssertEqual(read(.object(["rateLimits": .object(["primary": .object([:])])])).status, .error)
+        XCTAssertEqual(read(.object(["rateLimits": .object(["secondary": .null])])).quotaReport, .unlimited)
+    }
+
     /// 기존 응답·다른 제품과 Codex 버킷의 구간·플랜·차단 상태 혼합 방지
     func testCodexBucketIsSelectedAsOneSnapshot() throws {
         let directory = try makeTemporaryDirectory()
@@ -123,7 +148,8 @@ final class CodexQuotaServiceTests: XCTestCase {
                                         processFactory: { transport })
         let result = service.consumeResetCreditSync(for: AccountConfig(id: "C1", home: directory, position: .left),
             creditID: "credit", idempotencyKey: "key", expectedEmail: "old@example.org")
-        if case .success = result { XCTFail("계정 변경 후 사용 차단 필요") }
+        XCTAssertEqual(result, .failure(.accountChanged))
+        XCTAssertTrue(CodexQuotaServiceError.accountChanged.localizedDescription.contains("로그인 계정이 변경"))
         XCTAssertEqual(transport.sentRequests.map(\.method), ["initialize", "initialized", "account/read"])
     }
 
@@ -304,7 +330,7 @@ final class CodexQuotaServiceTests: XCTestCase {
             "account/read",
             "account/rateLimits/read",
         ])
-        XCTAssertEqual(transport.readIDs, [[0], [1, 2]])
+        XCTAssertEqual(transport.readIDs, [[0], [1], [2]])
     }
 
     func testProtocolErrorIsMappedWithoutOpeningBrowserLogin() throws {

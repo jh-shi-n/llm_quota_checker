@@ -354,7 +354,8 @@ final class PreferencesStoreTests: XCTestCase {
                 XCTAssertEqual(store.accountPaths, [original, "", "", ""])
                 XCTAssertEqual(store.enabledAccountIDs, ["C1"])
                 XCTAssertEqual(defaults.data(forKey: PreferencesStore.Keys.settingsBundle), committed)
-                XCTAssertNotNil(store.persistenceError)
+                XCTAssertNil(store.persistenceError)
+                XCTAssertNotNil(store.accountPathError)
             }
             XCTAssertFalse(store.updateAccountPaths([replacement]))
             XCTAssertEqual(defaults.data(forKey: PreferencesStore.Keys.settingsBundle), committed)

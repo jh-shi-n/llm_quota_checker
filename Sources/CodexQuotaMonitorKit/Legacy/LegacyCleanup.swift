@@ -1,33 +1,49 @@
 import Foundation
+import Darwin
 
 /// Only the settings action can authorize changes to an existing installation.
-struct LegacyCleanup: Equatable {
+struct LegacyCleanup: Equatable, Sendable {
     let home: URL
     let statusLine: Bool
     let telemetry: Bool
-    let quota: Bool
+    private let script: Bool
+    private let artifacts: [String]
 
     init?(home: URL) {
         self.home = home
         let folder = ClaudeQuotaSnapshot.directory(home: home)
-        guard (try? folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else { return nil }
-        statusLine = ClaudeStatusLineConnection.isInstalled(home: home)
-        telemetry = ClaudeTelemetryConnection.isInstalled(home: home)
-        quota = (try? ClaudeQuotaSnapshot.read(home: home)) != nil
-        guard statusLine || telemetry || quota else { return nil }
-        for file in affectedFiles {
-            let path = home.appendingPathComponent(file)
-            guard let attributes = try? FileManager.default.attributesOfItem(atPath: path.path),
-                  attributes[.type] as? FileAttributeType == .typeRegular else { return nil }
+        let manager = FileManager.default
+        func type(_ url: URL) -> FileAttributeType? {
+            (try? manager.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
         }
+        guard type(folder) == .typeDirectory, let names = try? manager.contentsOfDirectory(atPath: folder.path) else { return nil }
+        let settings = home.appendingPathComponent("settings.json")
+        let canRestore = type(settings) == .typeRegular
+        let scriptType = type(ClaudeStatusLineConnection.script(home: home))
+        script = scriptType == .typeRegular
+        statusLine = canRestore && (script || scriptType == nil)
+            && type(folder.appendingPathComponent("connection.json")) == .typeRegular
+            && ClaudeStatusLineConnection.canRestore(home: home)
+        telemetry = canRestore && type(ClaudeTelemetryConnection.file(home: home)) == .typeRegular
+            && ClaudeTelemetryConnection.isInstalled(home: home)
+        artifacts = names.filter { name in
+            guard type(folder.appendingPathComponent(name)) == .typeRegular else { return false }
+            if ["quota.json", "official-tokens.json", "capture.lock"].contains(name) { return true }
+            guard name.hasSuffix(".json"), let prefix = ["session-", "model-"].first(where: { name.hasPrefix($0) })
+            else { return false }
+            return UUID(uuidString: String(name.dropFirst(prefix.count).dropLast(5))) != nil
+        }.sorted()
+        guard statusLine || telemetry || !artifacts.isEmpty else { return nil }
     }
 
     var affectedFiles: [String] {
-        var files: [String] = []
-        if statusLine { files += ["connection.json", "statusline.sh"] }
+        var files = [String]()
+        if statusLine {
+            files.append("connection.json")
+            if script { files.append("statusline.sh") }
+        }
         if telemetry { files.append("telemetry-connection.json") }
-        if quota { files.append("quota.json") }
-        return (statusLine || telemetry ? ["settings.json"] : []) + files.map { ".codex-quota-checker/" + $0 }
+        return (statusLine || telemetry ? ["settings.json"] : []) + (files + artifacts).map { ".codex-quota-checker/" + $0 }
     }
 
     func apply(approved: Bool) throws {
@@ -35,6 +51,14 @@ struct LegacyCleanup: Equatable {
         guard LegacyCleanup(home: home) == self else { throw ClaudeQuotaError.settingsChanged }
         if telemetry { try ClaudeTelemetryConnection.remove(home: home) }
         if statusLine { try ClaudeStatusLineConnection.remove(home: home) }
-        if quota { try FileManager.default.removeItem(at: ClaudeQuotaSnapshot.file(home: home)) }
+        let folder = ClaudeQuotaSnapshot.directory(home: home)
+        for name in artifacts {
+            let file = folder.appendingPathComponent(name)
+            guard file.withUnsafeFileSystemRepresentation({ path in path.map { unlink($0) } }) == 0 else {
+                throw ClaudeQuotaError.settingsChanged
+            }
+        }
+        // Never remove a directory recursively. A nonempty directory must survive.
+        _ = folder.withUnsafeFileSystemRepresentation { path in path.map { rmdir($0) } }
     }
 }

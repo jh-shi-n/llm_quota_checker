@@ -9,6 +9,85 @@ import XCTest
 /// CLI 응답과 로컬 기록을 제어한 새로고침 통합 검증
 @MainActor
 final class ClaudeManualRefreshTests: XCTestCase {
+    func testCleanupHandlesMissingScriptAndLeavesUnrelatedFilesAndLinks() throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.home) }
+        try installCollectors(f)
+        try FileManager.default.removeItem(at: ClaudeStatusLineConnection.script(home: f.home))
+        let folder = ClaudeQuotaSnapshot.directory(home: f.home)
+        let known = ["capture.lock", "quota.json", "session-" + UUID().uuidString + ".json"]
+        let unrelated = folder.appendingPathComponent("model-personal.json")
+        let link = folder.appendingPathComponent("official-tokens.json")
+        for name in known { try Data("corrupt".utf8).write(to: folder.appendingPathComponent(name)) }
+        try Data("keep".utf8).write(to: unrelated)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: unrelated)
+        let cleanup = try XCTUnwrap(LegacyCleanup(home: f.home))
+        XCTAssertTrue(cleanup.statusLine)
+        XCTAssertTrue(cleanup.telemetry)
+        try cleanup.apply(approved: false)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("quota.json").path))
+        try cleanup.apply(approved: true)
+        for name in known { XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path)) }
+        XCTAssertEqual(try Data(contentsOf: link), Data("keep".utf8))
+        XCTAssertNil(LegacyCleanup(home: f.home))
+    }
+
+    func testSharedQueryKeepsRunningForSecondWaiter() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.home) }
+        try writeUsage(home: f.home, used: 17)
+        let script = """
+        #!/bin/sh
+        if [ "$1" = auth ]; then
+          cat "$CLAUDE_CONFIG_DIR/auth-fixture.json"
+        else
+          echo query >> "$CLAUDE_CONFIG_DIR/count"
+          sleep 0.4
+          cat "$CLAUDE_CONFIG_DIR/usage-fixture.json"
+        fi
+        """
+        try Data(script.utf8).write(to: XCTUnwrap(f.cli.executable))
+        let service = ClaudeQuotaService(cli: f.cli)
+        let first = Task { await service.state(for: f.config) }
+        let second = Task { await service.state(for: f.config) }
+        let count = f.home.appendingPathComponent("count")
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: count.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        first.cancel()
+        let cancelled = await first.value
+        let success = await second.value
+        XCTAssertEqual(cancelled.status, .loading)
+        XCTAssertEqual(success.primaryUsedPercent, 17)
+        XCTAssertEqual(try String(contentsOf: count, encoding: .utf8), "query\n")
+    }
+
+    func testLastWaiterCancelsRunningCLIAndNextQueryCanStart() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.home) }
+        let cli = try XCTUnwrap(f.cli.executable)
+        let original = try Data(contentsOf: cli)
+        let marker = f.home.appendingPathComponent("started")
+        let script = "#!/bin/sh\n/bin/pwd > \"$CLAUDE_CONFIG_DIR/started\"\nexec /bin/sleep 8\n"
+        try Data(script.utf8).write(to: cli)
+        let service = ClaudeQuotaService(cli: f.cli)
+        let task = Task { await service.state(for: f.config) }
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: marker.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let workspace = try String(contentsOf: marker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let start = Date()
+        task.cancel()
+        let result = await task.value
+        XCTAssertEqual(result.status, .loading)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: workspace))
+        try original.write(to: cli)
+        try writeUsage(home: f.home, used: 23)
+        let next = await service.state(for: f.config)
+        XCTAssertEqual(next.primaryUsedPercent, 23)
+    }
+
     func testReadOnlyRefreshUsesDisposableWorkspace() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.home) }

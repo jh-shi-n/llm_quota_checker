@@ -180,8 +180,9 @@ public struct OpenAIServiceStatusDetails: View {
                 }
                 .frame(height: min(CGFloat(snapshot?.components.count ?? 0) * 27 + CGFloat(statusGroups.count) * 42, 320))
             }
-            Link("공식 상태 페이지 열기", destination: provider.capabilities.serviceStatusURL)
-                .font(.caption)
+            if let url = provider.capabilities.serviceStatusURL {
+                Link("공식 상태 페이지 열기", destination: url).font(.caption)
+            }
         }
         .padding(16)
         .frame(width: 340, alignment: .leading)

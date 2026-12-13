@@ -66,9 +66,11 @@ public struct AccountSetupView: View {
                             ForEach(model.suggestions, id: \.self) { path in
                                 Button(path) { model.path = path }
                             }
-                        }.fixedSize().disabled(model.isRegistering)
-                        if model.matches.count > 1 {
-                            ProviderChoice(selection: $model.selectedProvider).disabled(model.isRegistering)
+                        }.fixedSize().disabled(model.isRegistering || model.suggestions.isEmpty)
+                        let matches = model.matches
+                        if matches.count > 1 {
+                            ProviderChoice(selection: $model.selectedProvider, providers: matches, name: { $0.displayName })
+                                .disabled(model.isRegistering)
                         }
                         AccountPathHelpView()
                         if model.detectedProvider == .claude {

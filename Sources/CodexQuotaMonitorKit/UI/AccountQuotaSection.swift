@@ -14,6 +14,21 @@ public struct AccountQuotaSection: View {
         self.account = account
     }
 
+    static func unavailableText(for account: AccountState) -> String {
+        switch account.status {
+        case .normal: return "한도 정보 없음"
+        case .loading: return "할당량 조회 중…"
+        case .timeout: return "할당량 조회 시간이 초과되었습니다."
+        case .error where account.codexUsageAccess?.isBlocked != true: return "할당량을 조회하지 못했습니다."
+        default: return AccountDetailView.statusText(for: account)
+        }
+    }
+
+    static func modelTitle(_ id: String) -> String {
+        let name = id.hasPrefix("model:") ? String(id.dropFirst("model:".count)) : id
+        return name + " · 주간"
+    }
+
     public var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             VStack(alignment: .leading, spacing: 8) {
@@ -47,7 +62,7 @@ public struct AccountQuotaSection: View {
                     }
                     ForEach(windows.filter { $0.kind == .model }) { window in
                         HStack {
-                            Text(String(window.id.dropFirst("model:".count)) + " · 주간").lineLimit(1)
+                            Text(Self.modelTitle(window.id)).lineLimit(1)
                             Spacer()
                             Text("\(Int((window.remaining ?? 0).rounded()))% 남음")
                             Text(AccountDashboardFormatting.remainingTimeText(until: window.resetAt, now: context.date))
@@ -57,7 +72,7 @@ public struct AccountQuotaSection: View {
                 case .unlimited:
                     Text("고정 한도 없음 · 크레딧 차감").font(.callout)
                 case .unavailable:
-                    Text(account.status == .loading ? "할당량 조회 중…" : "한도 정보 없음")
+                    Text(Self.unavailableText(for: account))
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }

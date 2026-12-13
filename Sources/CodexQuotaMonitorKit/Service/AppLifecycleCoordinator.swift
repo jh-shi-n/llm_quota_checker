@@ -77,10 +77,10 @@ public final class AppLifecycleCoordinator {
         return status
     }
 
-    public func wake() async {
+    public func wake(startupInProgress: Bool = false) async {
         guard isLaunched else { return }
         actions.relayout()
-        await actions.refreshNow()
+        if !startupInProgress { await actions.refreshNow() }
     }
 
     public func restartRefresh(intervalMinutes: Int) {

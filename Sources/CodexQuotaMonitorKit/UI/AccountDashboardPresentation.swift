@@ -341,6 +341,31 @@ public enum AccountDashboardDefaults {
         unavailableTokenUsageSnapshot()
     }
 
+    public static func probePreflightFailure(
+        expected: AccountState, current: AccountState?, outcome: AccountStore.RefreshOutcome, cancelled: Bool
+    ) -> UsageWindowProbePresentationResult? {
+        guard !cancelled, outcome != .superseded, let current,
+              current.id == expected.id, current.provider == expected.provider,
+              current.configurationGeneration == expected.configurationGeneration else {
+            let now = Date()
+            return .init(result: .init(accountID: expected.id, status: .cancelled,
+                                       startedAt: now, completedAt: now), isCurrentAccount: false)
+        }
+        let category: UsageWindowProbeFailureCategory
+        switch current.status {
+        case .loginRequired: category = .authenticationFailure
+        case .codexNotFound: category = .executableUnavailable
+        case .notConfigured: category = .notConfigured
+        case .timeout: category = .timeout
+        case .error, .loading: category = .processFailure
+        case .normal:
+            guard outcome.isSuccess else { return unavailableProbe(accountID: expected.id, category: .processFailure) }
+            if current.email?.isEmpty == false, current.acceptsIdentity(of: expected) { return nil }
+            category = .authenticationFailure
+        }
+        return unavailableProbe(accountID: expected.id, category: category)
+    }
+
     public static func unavailableProbe(
         accountID: String,
         category: UsageWindowProbeFailureCategory = .notConfigured,

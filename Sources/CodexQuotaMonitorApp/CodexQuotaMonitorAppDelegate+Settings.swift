@@ -39,9 +39,11 @@ extension CodexQuotaMonitorAppDelegate {
 
     /// 목적: 설정 화면과 앱 위임자 저장·렌더 콜백 연결
     func makeSettingsView() -> some View {
-        SettingsPreferencesHost(preferences: preferences) { store in
+        SettingsPreferencesHost(preferences: preferences) {
+            [weak self, probeRunner, launchAtLoginService, delivery = quotaResetNotifications.delivery, appUpdates] store in
             SettingsView(
                 connectionPreferences: store,
+                loadModelSlugs: { await probeRunner.bundledModelSlugs() },
                 refreshIntervalMinutes: Binding(
                     get: { [weak self] in self?.preferences.refreshIntervalMinutes ?? 5 },
                     set: { [weak self] value in self?.applyRefreshInterval(value) }
@@ -54,7 +56,7 @@ extension CodexQuotaMonitorAppDelegate {
                     get: { [weak self] in self?.launchAtLoginService.currentStatus == .enabled },
                     set: { [weak self] enabled in self?.applyLaunchAtLogin(enabled) }
                 ),
-                launchAtLoginService: self.launchAtLoginService,
+                launchAtLoginService: launchAtLoginService,
                 notchDisplayStyle: Binding(
                     get: { store.notchDisplayStyle },
                     set: { [weak self] style in
@@ -113,7 +115,7 @@ extension CodexQuotaMonitorAppDelegate {
                         }
                     }
                 ),
-                notificationDelivery: self.quotaResetNotifications.delivery,
+                notificationDelivery: delivery,
                 onRetryNotificationAuthorization: { [weak self] in
                     self?.quotaResetNotifications.retryAuthorization()
                 },
@@ -128,7 +130,7 @@ extension CodexQuotaMonitorAppDelegate {
                     set: { [weak self] in self?.applyTokenUsageOptions($0) }
                 ),
                 onConnectAccount: { [weak self] in self?.openAccountSetup() },
-                appUpdateStore: self.appUpdates
+                appUpdateStore: appUpdates
             )
             .safeAreaInset(edge: .top) { StorageStatusView(preferences: store) }
         }
@@ -152,6 +154,10 @@ extension CodexQuotaMonitorAppDelegate {
 
     /// 설정 화면의 경로 저장 후 서비스·표시 갱신 시작
     func applyAccountPaths(_ paths: [String]) {
+        if let message = preferences.duplicatePathError(paths) {
+            AppErrorPresenter.present(title: "계정 경로를 확인해 주세요", message: message)
+            return
+        }
         var choices = [String: AccountProvider]()
         for (index, value) in paths.enumerated() where preferences.accountPaths.indices.contains(index) {
             let path = preferences.normalizedAccountPath(value)
@@ -171,7 +177,7 @@ extension CodexQuotaMonitorAppDelegate {
             ? preferences.registerAccountPaths(paths, choices: choices) : preferences.updateAccountPaths(paths)
         guard accepted else {
             AppErrorPresenter.present(title: "설정을 반영하지 못했습니다",
-                                      message: preferences.persistenceError ?? AppErrorCode.settingsWrite.message("계정 경로를 확인한 뒤 다시 시도해 주세요."))
+                                      message: preferences.accountPathError ?? preferences.persistenceError ?? AppErrorCode.settingsWrite.message("계정 경로를 확인한 뒤 다시 시도해 주세요."))
             return
         }
         applySavedAccountPaths()
@@ -313,7 +319,9 @@ private struct StorageStatusView: View {
             VStack(alignment: .leading, spacing: 6) {
                 if let error = preferences.persistenceError {
                     Text(error).foregroundStyle(.red)
-                    Text("원본 설정을 보존했습니다. 손상된 설정을 복구한 뒤 앱을 다시 실행해 주세요.")
+                    if preferences.settingsLoadFailed {
+                        Text("원본 설정을 보존했습니다. 손상된 설정을 복구한 뒤 앱을 다시 실행해 주세요.")
+                    }
                 }
                 if let error = preferences.cacheError {
                     Text(error).foregroundStyle(.orange)

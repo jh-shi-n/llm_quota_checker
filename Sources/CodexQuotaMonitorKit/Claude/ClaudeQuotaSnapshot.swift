@@ -68,14 +68,17 @@ public struct ClaudeQuotaService: Sendable {
     public func state(for config: AccountConfig) async -> AccountState {
         guard config.isConfigured else { return .notConfigured(id: config.id) }
         do {
-            let snapshot = try await ClaudeUsageQuery.shared.refresh(home: config.home, cli: cli)
+            let usage = try await ClaudeUsageQuery.shared.verifiedUsage(home: config.home, cli: cli)
             try Task.checkCancellation()
-            return await Task.detached { stateSync(for: config, live: snapshot) }.value
+            return stateSync(for: config, now: Date(), live: usage.snapshot, readLegacy: false,
+                             verified: usage.authentication)
         } catch {
             if Task.isCancelled || error is CancellationError {
                 return AccountState(id: config.id, status: .loading, provider: .claude)
             }
-            var state = await Task.detached { stateSync(for: config, readLegacy: false) }.value
+            let lookup = Task.detached { stateSync(for: config, readLegacy: false) }
+            var state = await withTaskCancellationHandler { await lookup.value } onCancel: { lookup.cancel() }
+            guard !Task.isCancelled else { return AccountState(id: config.id, status: .loading, provider: .claude) }
             if state.status == .normal {
                 switch error as? ClaudeQuotaError {
                 case .loginRequired: state.status = .loginRequired
@@ -91,10 +94,15 @@ public struct ClaudeQuotaService: Sendable {
 
     /// 계정 지문이 일치하는 유효 구간과 만료된 5시간 한도의 초기화 상태 표시
     public func stateSync(for config: AccountConfig, now: Date = Date(), live: ClaudeQuotaSnapshot? = nil, readLegacy: Bool = true) -> AccountState {
+        stateSync(for: config, now: now, live: live, readLegacy: readLegacy, verified: nil)
+    }
+
+    private func stateSync(for config: AccountConfig, now: Date, live: ClaudeQuotaSnapshot?,
+                           readLegacy: Bool, verified: ClaudeAuthentication?) -> AccountState {
         guard config.isConfigured else { return .notConfigured(id: config.id) }
         var state = AccountState(id: config.id, status: .normal, provider: .claude)
         do {
-            let authentication = try cli.authentication(home: config.home)
+            let authentication = try verified ?? cli.authentication(home: config.home)
             state.email = authentication.email
             state.planType = authentication.subscriptionType
             state.loginExpiresAt = authentication.loginExpiresAt
