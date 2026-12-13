@@ -204,9 +204,12 @@ public struct UsageWindowProbeSection: View {
             return "전송 완료 · 한도 조회 실패"
         }
         if result.isSuccess, let confirmation = probe?.resetConfirmation {
-            return "전송 완료 · 5시간 \(confirmation.primary.text) · 주간 \(confirmation.secondary.text)"
+            return "전송 완료 · \(confirmation.windowSummary)"
         }
         if result.isSuccess, probe?.quotaRefreshSucceeded == true {
+            if account.hasOnlyWeeklyPingWindow && account.secondaryResetObservation == .stableObserved {
+                return "전송 완료 · 주간 할당량 시간 고정"
+            }
             if account.primaryResetObservation == .stableObserved && account.secondaryResetObservation == .stableObserved {
                 return "전송 완료 · 할당량 시간 고정"
             }

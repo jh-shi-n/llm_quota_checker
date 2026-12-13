@@ -129,8 +129,7 @@ public final class AutomaticResetPingCoordinator {
         guard state.supportsStandardQuotaWindows, state.status == .normal,
               state.secondaryRemainingPercent.map({ $0 > 10 }) == true else { return false }
         if let remaining = state.primaryRemainingPercent { return remaining > 0 }
-        return state.secondaryWindowMinutes == 10080
-            && state.primaryWindowMinutes == nil && state.primaryResetAt == nil
+        return state.hasOnlyWeeklyPingWindow
     }
 
     public func stillNeedsPing(_ state: AccountSnapshot) -> Bool {
@@ -205,7 +204,7 @@ public final class AutomaticResetPingCoordinator {
                     } else {
                         record(.automaticResetPingFinished, id: account.id, reason: "confirmation_incomplete", attempt: attempt + 1)
                         await notify(QuotaResetAlert(accountID: account.id, title: "자동 Ping 시각 확인 미완료",
-                            body: "Ping 전송 완료 · 5시간 \(confirmation.primary.text) · 주간 \(confirmation.secondary.text). 추가 Ping은 보내지 않습니다."))
+                            body: "Ping 전송 완료 · \(confirmation.windowSummary). 추가 Ping은 보내지 않습니다."))
                     }
                     return
                 }

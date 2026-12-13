@@ -4,9 +4,17 @@ import QuotaCore
 // 사용방법: 전송 성공 후 confirm 호출, 조회·시계·대기 주입 가능
 import Foundation
 
+extension AccountSnapshot {
+    /// 5시간 정보가 일부 남아 있거나 주간 길이가 불분명하면 단독 구간으로 간주하지 않는다.
+    package var hasOnlyWeeklyPingWindow: Bool {
+        provider.capabilities.windowAnchorPing && secondaryWindowMinutes == 10080 && secondaryUsedPercent != nil
+            && primaryUsedPercent == nil && primaryWindowMinutes == nil && primaryResetAt == nil
+    }
+}
+
 /// 시각 관측·조회 실패·새 구간 전환의 구분
 public enum ResetTimeConfirmationStatus: String, Equatable, Sendable {
-    case checking, stableObserved, movingObserved, unavailable, superseded
+    case checking, stableObserved, movingObserved, unavailable, superseded, notApplicable
 
     /// 전송 성공 여부와 독립적인 한도별 화면 문구
     public var text: String {
@@ -16,6 +24,7 @@ public enum ResetTimeConfirmationStatus: String, Equatable, Sendable {
         case .movingObserved: "변동 중"
         case .unavailable: "조회 미확인"
         case .superseded: "새 구간 재관측"
+        case .notApplicable: "해당 없음"
         }
     }
 }
@@ -29,9 +38,18 @@ public struct ResetTimeConfirmationResult: Equatable, Sendable {
     public let isCurrentAccount: Bool
     public let queryCount: Int
 
-    /// 대상 구간의 안정성 확인 여부 반환
-    public func isStable(for windows: [EarlyQuotaReset.Window] = [.primary, .secondary]) -> Bool {
-        windows.allSatisfy { ($0 == .primary ? primary : secondary) == .stableObserved }
+    public var windowSummary: String {
+        if primary == .notApplicable { return "주간 \(secondary.text)" }
+        return "5시간 \(primary.text) · 주간 \(secondary.text)"
+    }
+
+    public func isStable() -> Bool {
+        isStable(for: primary == .notApplicable ? [.secondary] : [.primary, .secondary])
+    }
+
+    /// 자동 전송이 명시적으로 요청한 구간은 누락되면 미확인으로 유지한다.
+    public func isStable(for windows: [EarlyQuotaReset.Window]) -> Bool {
+        !windows.isEmpty && windows.allSatisfy { ($0 == .primary ? primary : secondary) == .stableObserved }
     }
 }
 
@@ -58,7 +76,7 @@ public final class ResetTimeConfirmationService {
 
     /// 즉시 조회 후 10초 간격 최대 3회 확인; 추가 Ping 전송 제외
     public func confirm(_ account: AccountSnapshot) async -> ResetTimeConfirmationResult {
-        var primary: ResetTimeConfirmationStatus = .checking
+        var primary: ResetTimeConfirmationStatus = account.hasOnlyWeeklyPingWindow ? .notApplicable : .checking
         var secondary: ResetTimeConfirmationStatus = .checking
         var primarySegment: UUID?
         var secondarySegment: UUID?
@@ -80,7 +98,7 @@ public final class ResetTimeConfirmationService {
             }
             if primarySegment != nil, active.primaryResetSegmentID != primarySegment { primary = .superseded }
             if secondarySegment != nil, active.secondaryResetSegmentID != secondarySegment { secondary = .superseded }
-            if primary == .superseded && secondary == .superseded { break }
+            if (primary == .superseded || primary == .notApplicable) && secondary == .superseded { break }
             let fresh = await refresh(account.id)
             queries += 1
             guard !Task.isCancelled, let active = current(account.id), sameIdentity(identity, active),
@@ -103,7 +121,8 @@ public final class ResetTimeConfirmationService {
                 lastUpdated = fresh.lastUpdated
                 if primarySegment != nil, fresh.primaryResetSegmentID != primarySegment { primary = .superseded }
                 if secondarySegment != nil, fresh.secondaryResetSegmentID != secondarySegment { secondary = .superseded }
-                if primary != .superseded {
+                // 전송 전후 모두 주간 단독일 때만 5시간 확인 생략. 도중에 나타난 구간도 확인한다.
+                if primary != .superseded && !(primary == .notApplicable && fresh.hasOnlyWeeklyPingWindow) {
                     primarySegment = fresh.primaryResetSegmentID
                     primary = status(fresh.primaryResetObservation, reset: fresh.primaryResetAt)
                 }
@@ -112,13 +131,14 @@ public final class ResetTimeConfirmationService {
                     secondary = status(fresh.secondaryResetObservation, reset: fresh.secondaryResetAt)
                 }
             } else {
-                if primary != .superseded { primary = .unavailable }
+                if primary != .superseded && primary != .notApplicable { primary = .unavailable }
                 if secondary != .superseded { secondary = .unavailable }
             }
             DiagnosticLogContext.record(.resetConfirmationUpdated, accountID: account.id, fields: [
                 .attempt: .integer(queries), .observation: .identifier("\(primary.rawValue)_\(secondary.rawValue)")
             ])
-            if [.stableObserved, .superseded].contains(primary) && [.stableObserved, .superseded].contains(secondary) { break }
+            if [.stableObserved, .superseded, .notApplicable].contains(primary)
+                && [.stableObserved, .superseded].contains(secondary) { break }
         }
         return ResetTimeConfirmationResult(primary: primary, secondary: secondary, account: latest,
             lastRefreshSucceeded: succeeded, isCurrentAccount: isCurrent, queryCount: queries)
