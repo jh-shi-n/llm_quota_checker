@@ -36,6 +36,17 @@ public final class AccountSnapshotStore: ObservableObject {
     @Published public private(set) var configs: [AccountConfig]
     @Published public private(set) var states: [AccountSnapshot]
 
+    public enum NetworkState: Sendable { case pending, online, offline }
+    public private(set) var networkState: NetworkState
+    private(set) var networkRevision = 0
+    // A request may finish before the queued path change reaches the main actor.
+    public var pathIsSatisfied: @MainActor () -> Bool = { true }
+    public var canRefresh: Bool { networkState == .online && pathIsSatisfied() && !shuttingDown }
+
+    func acceptsNetworkRevision(_ revision: Int) -> Bool {
+        canRefresh && revision == networkRevision && !Task.isCancelled
+    }
+
     /// 최신 정상 결과에서 감지한 조기 리셋 전달; 동일 결과 재조회 시 재통지 제외
     public var onEarlyQuotaReset: (@MainActor (EarlyQuotaReset) -> Void)?
 
@@ -56,6 +67,7 @@ public final class AccountSnapshotStore: ObservableObject {
     private var activeFetches: [UUID: FetchHandle] = [:]
     private var shuttingDown = false
     private var initialRestoreTask: Task<Void, Never>?
+    private var legacySource: (any LegacySnapshotSource)?
     private var appliedRequestIDs: [String: UUID] = [:]
     private var latestRequestIDs: [String: UUID] = [:]
     private var refreshRecoveryStates: [String: AccountSnapshot] = [:]
@@ -65,6 +77,7 @@ public final class AccountSnapshotStore: ObservableObject {
         configs: [AccountConfig] = AccountConfig.defaultAccounts(),
         preferencesStore: PreferencesStore? = nil,
         claudeCacheService: (any LegacySnapshotSource)? = nil,
+        networkState: NetworkState = .online,
         stateLoader: @escaping AccountStateLoader = { config in
             AccountSnapshot(id: config.id, status: .notConfigured, provider: config.provider)
         }
@@ -73,8 +86,9 @@ public final class AccountSnapshotStore: ObservableObject {
         let resolvedPreferencesStore = preferencesStore ?? PreferencesStore()
         self.configs = normalized
         self.preferencesStore = resolvedPreferencesStore
+        self.networkState = networkState
         self.states = normalized.map { config in
-            Self.initialState(for: config, preferencesStore: resolvedPreferencesStore)
+            Self.initialState(for: config, preferencesStore: resolvedPreferencesStore, network: networkState)
         }
         self.stateLoader = stateLoader
         resolvedPreferencesStore.onQuotaSnapshotsRestored = { [weak self, weak resolvedPreferencesStore] in
@@ -82,30 +96,39 @@ public final class AccountSnapshotStore: ObservableObject {
             self.states = self.states.map { state in
                 guard state.isWaitingForRefresh, !state.isRefreshing,
                       let config = self.configs.first(where: { $0.id == state.id }) else { return state }
-                var restored = Self.initialState(for: config, preferencesStore: resolvedPreferencesStore)
+                var restored = Self.initialState(for: config, preferencesStore: resolvedPreferencesStore, network: self.networkState)
                 restored.configurationGeneration = state.configurationGeneration
                 return restored
             }
         }
-        let legacyConfigs = normalized.filter {
-            $0.isConfigured && $0.provider.capabilities.legacyCleanup && claudeCacheService?.hasSnapshot(home: $0.home) == true
+        legacySource = claudeCacheService
+        startLegacyRestoreIfNeeded()
+    }
+
+    /// Unlike SQLite, the legacy file requires a CLI authentication check.
+    private func startLegacyRestoreIfNeeded() {
+        guard canRefresh, let legacySource else { return }
+        self.legacySource = nil
+        let legacyConfigs = configs.filter {
+            $0.isConfigured && $0.provider.capabilities.legacyCleanup && legacySource.hasSnapshot(home: $0.home)
         }
-        if let claudeCacheService, !legacyConfigs.isEmpty {
-            initialRestoreTask = Task { [weak self] in
-                await resolvedPreferencesStore.waitForCacheIO()
-                for config in legacyConfigs {
-                    guard let self, !Task.isCancelled, !self.shuttingDown else { return }
-                    if resolvedPreferencesStore.quotaSnapshot(for: config.home)?.provider?.capabilities.legacyCleanup == true { continue }
-                    let execution = Task.detached { claudeCacheService.readSnapshot(for: config) }
-                    let restored = await withTaskCancellationHandler { await execution.value } onCancel: { execution.cancel() }
-                    guard !Task.isCancelled, !self.shuttingDown, self.configs.contains(config),
-                          restored.status == .normal, restored.lastUpdated != nil,
-                          let index = self.states.firstIndex(where: { $0.id == config.id && $0.isWaitingForRefresh }) else { continue }
-                    self.saveVerifiedSnapshot(restored)
-                    var initial = Self.initialState(for: config, preferencesStore: resolvedPreferencesStore)
-                    initial.configurationGeneration = self.states[index].configurationGeneration
-                    self.states[index] = initial
-                }
+        guard !legacyConfigs.isEmpty else { return }
+        let network = networkRevision
+        initialRestoreTask = Task { [weak self, preferencesStore] in
+            await preferencesStore.waitForCacheIO()
+            for config in legacyConfigs {
+                guard let self, self.acceptsNetworkRevision(network) else { return }
+                guard self.configs.contains(config),
+                      preferencesStore.quotaSnapshot(for: config.home)?.provider?.capabilities.legacyCleanup != true else { continue }
+                let execution = Task.detached { legacySource.readSnapshot(for: config) }
+                let restored = await withTaskCancellationHandler { await execution.value } onCancel: { execution.cancel() }
+                guard self.acceptsNetworkRevision(network), self.configs.contains(config),
+                      restored.status == .normal, restored.lastUpdated != nil,
+                      let index = self.states.firstIndex(where: { $0.id == config.id && $0.isWaitingForRefresh }) else { continue }
+                self.saveVerifiedSnapshot(restored)
+                var initial = Self.initialState(for: config, preferencesStore: preferencesStore, network: self.networkState)
+                initial.configurationGeneration = self.states[index].configurationGeneration
+                self.states[index] = initial
             }
         }
     }
@@ -113,6 +136,35 @@ public final class AccountSnapshotStore: ObservableObject {
     /// Compatibility alias for hosts that call the published snapshots
     /// account states.
     public var accountStates: [AccountSnapshot] { states }
+
+    /// Invalidate outstanding work without changing account generations or writing a new cache entry.
+    func setNetworkAvailable(_ available: Bool) {
+        let next: NetworkState = available ? .online : .offline
+        guard !shuttingDown, networkState != next else { return }
+        networkState = next
+        networkRevision += 1
+        if available {
+            startLegacyRestoreIfNeeded()
+            return
+        }
+        initialRestoreTask?.cancel()
+        initialRestoreTask = nil
+        for handle in activeFetches.values { handle.task.cancel() }
+        inFlightFetches.removeAll()
+        latestRequestIDs.removeAll()
+        observations = ResetObservationTracker()
+        states = states.map { state in
+            var retained = refreshRecoveryStates[state.id] ?? state
+            guard ![.notConfigured, .loginRequired, .codexNotFound].contains(retained.status),
+                  retained.codexUsageAccess?.isBlocked != true else { return retained }
+            retained.status = .offline
+            retained.errorMessage = nil
+            retained.resetChanges = []
+            retained.isResetVerificationPending = false
+            return retained
+        }
+        refreshRecoveryStates.removeAll()
+    }
 
     /// SQLite 복원·이전 Claude 파일 이관 완료 후 시작 조회 기준 확보
     public func waitForInitialCache() async {
@@ -260,10 +312,11 @@ public final class AccountSnapshotStore: ObservableObject {
     /// soon as its task finishes, and an individual failure becomes an error
     /// state without cancelling sibling tasks.
     public func refreshAll() async {
-        guard !Task.isCancelled, !shuttingDown else { return }
+        let network = networkRevision
+        guard acceptsNetworkRevision(network) else { return }
         await initialRestoreTask?.value
         await preferencesStore.waitForCacheIO()
-        guard !Task.isCancelled, !shuttingDown else { return }
+        guard acceptsNetworkRevision(network) else { return }
         if configs.contains(where: \.isConfigured) { onQuotaRefreshStarted?() }
         let configsSnapshot = configs
         let previousStates = Dictionary(uniqueKeysWithValues: states.map { ($0.id, $0) })
@@ -275,7 +328,9 @@ public final class AccountSnapshotStore: ObservableObject {
         }
 
         states = configsSnapshot.map { config in
-            Self.loadingState(for: config, previous: previousStates[config.id])
+            let previous = previousStates[config.id]
+            if config.isConfigured, previous?.isRefreshing != true { refreshRecoveryStates[config.id] = previous }
+            return Self.loadingState(for: config, previous: previous)
         }
 
         let loader = stateLoader
@@ -288,13 +343,14 @@ public final class AccountSnapshotStore: ObservableObject {
                         config: config,
                         previous: previous,
                         loader: loader,
-                        revision: previous?.configurationGeneration ?? 0
+                        revision: previous?.configurationGeneration ?? 0,
+                        network: network
                     )
                 }
             }
 
             for await result in group {
-                guard !Task.isCancelled, !shuttingDown, configs.first(where: { $0.id == result.config.id }) == result.config,
+                guard acceptsNetworkRevision(network), configs.first(where: { $0.id == result.config.id }) == result.config,
                       state(for: result.config.id)?.configurationGeneration == previousStates[result.config.id]?.configurationGeneration,
                       latestRequestIDs[result.config.id] == result.requestID,
                       accountGenerations[result.config.id] == generations[result.config.id]
@@ -315,16 +371,17 @@ public final class AccountSnapshotStore: ObservableObject {
 
     /// 같은 조회를 공유한 호출은 화면 적용 세대가 달라도 성공 결과 공유
     public func refreshOutcome(accountID id: String, forceFresh: Bool = false) async -> RefreshOutcome {
-        guard !Task.isCancelled, !shuttingDown else { return .superseded }
+        let network = networkRevision
+        guard acceptsNetworkRevision(network) else { return .superseded }
         await initialRestoreTask?.value
         await preferencesStore.waitForCacheIO()
-        guard !Task.isCancelled, !shuttingDown else { return .superseded }
+        guard acceptsNetworkRevision(network) else { return .superseded }
         guard let config = configs.first(where: { $0.id == id }) else { return .notConfigured }
 
         guard config.isConfigured else {
             states = states.map { state in
                 guard state.id == id else { return state }
-                var initial = Self.initialState(for: config, preferencesStore: preferencesStore)
+                var initial = Self.initialState(for: config, preferencesStore: preferencesStore, network: networkState)
                 initial.configurationGeneration = state.configurationGeneration
                 return initial
             }
@@ -347,9 +404,10 @@ public final class AccountSnapshotStore: ObservableObject {
             previous: previous,
             loader: stateLoader,
             revision: revision,
+            network: network,
             forceFresh: forceFresh
         )
-        guard !Task.isCancelled, !shuttingDown, configs.first(where: { $0.id == id }) == config,
+        guard acceptsNetworkRevision(network), configs.first(where: { $0.id == id }) == config,
               state(for: id)?.configurationGeneration == revision,
               latestRequestIDs[id] == result.requestID else {
             restoreCancelledRefresh(result: result, previous: recovery, config: config, revision: revision)
@@ -408,7 +466,7 @@ public final class AccountSnapshotStore: ObservableObject {
             latestRequestIDs[config.id] = nil
             refreshRecoveryStates[config.id] = nil
             observations.invalidate(config.id)
-            var initial = Self.initialState(for: config, preferencesStore: preferencesStore)
+            var initial = Self.initialState(for: config, preferencesStore: preferencesStore, network: networkState)
             initial.configurationGeneration = (oldStates[config.id]?.configurationGeneration ?? 0) + 1
             return initial
         }
@@ -474,9 +532,10 @@ public final class AccountSnapshotStore: ObservableObject {
         previous: AccountSnapshot?,
         loader: @escaping AccountStateLoader,
         revision: Int,
+        network: Int,
         forceFresh: Bool = false
     ) async -> AccountFetchResult {
-        guard !shuttingDown, !Task.isCancelled, configs.first(where: { $0.id == config.id }) == config,
+        guard acceptsNetworkRevision(network), configs.first(where: { $0.id == config.id }) == config,
               state(for: config.id)?.configurationGeneration == revision else {
             return AccountFetchResult(config: config, state: AccountSnapshot(id: config.id, status: .error))
         }
@@ -592,7 +651,7 @@ public final class AccountSnapshotStore: ObservableObject {
         switch status {
         case .timeout, .error:
             return true
-        case .notConfigured, .normal, .loading, .loginRequired, .codexNotFound:
+        case .notConfigured, .normal, .offline, .loading, .loginRequired, .codexNotFound:
             return false
         }
     }
@@ -694,7 +753,8 @@ public final class AccountSnapshotStore: ObservableObject {
 
     private static func initialState(
         for config: AccountConfig,
-        preferencesStore: PreferencesStore
+        preferencesStore: PreferencesStore,
+        network: NetworkState
     ) -> AccountSnapshot {
         guard config.isConfigured else {
             return AccountSnapshot.notConfigured(id: config.id)
@@ -703,6 +763,7 @@ public final class AccountSnapshotStore: ObservableObject {
               let snapshot = preferencesStore.quotaSnapshot(for: config.home),
               (snapshot.provider ?? .codex) == config.provider else {
             var state = AccountSnapshot.loading(id: config.id)
+            if network == .offline { state.status = .offline }
             state.provider = config.provider
             state.connectionID = config.connectionID
             state.isWaitingForRefresh = true
@@ -721,7 +782,7 @@ public final class AccountSnapshotStore: ObservableObject {
             primaryWindowMinutes: snapshot.primaryWindowMinutes, secondaryWindowMinutes: snapshot.secondaryWindowMinutes,
             resetCredits: snapshot.resetCredits,
             lastUpdated: snapshot.lastUpdated,
-            status: .loading,
+            status: network == .offline ? .offline : .loading,
             provider: config.provider
         )
         state.connectionID = config.connectionID
@@ -733,7 +794,8 @@ public final class AccountSnapshotStore: ObservableObject {
             }
         }
         state.hasNoFixedLimit = snapshot.hasNoFixedLimit == true
-        if config.provider.capabilities.resetClock == .fixed, snapshot.primaryResetAt.map({ $0 <= Date() }) == true {
+        if network == .online, config.provider.capabilities.resetClock == .fixed,
+           snapshot.primaryResetAt.map({ $0 <= Date() }) == true {
             state.primaryUsedPercent = 0
             state.primaryResetAt = nil
         }

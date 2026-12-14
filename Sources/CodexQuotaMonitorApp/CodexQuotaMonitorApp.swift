@@ -10,6 +10,7 @@ import QuotaUI
 @preconcurrency import AppKit
 import Combine
 import Darwin
+import Network
 import SwiftUI
 
 
@@ -93,6 +94,10 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
     )
 
     func reconcileResets(_ states: [AccountSnapshot]) {
+        guard accountStore.canRefresh else {
+            resetTime.reconcile(states: [], reminderMinutes: preferences.resetReminderMinutes, pingProviders: [])
+            return
+        }
         let enabled = Set(states.map(\.provider).filter { preferences.automaticPingEnabled(for: $0) })
         resetTime.reconcile(states: states, reminderMinutes: preferences.resetReminderMinutes,
                             pingProviders: quotaMonitoring.isStarting ? [] : enabled)
@@ -126,6 +131,8 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         let serviceStatus = container.serviceStatus
         let accountStore = container.accounts
         let quotaMonitoring = QuotaMonitoringController(store: accountStore, preferences: preferences)
+        let pathMonitor = NWPathMonitor()
+        accountStore.pathIsSatisfied = { pathMonitor.currentPath.status == .satisfied }
         let launchAtLoginService = LaunchAtLoginService()
         let sessionActivityProvider = container.sources
         let sessionActivityToastQueue = SessionActivityToastQueue(
@@ -201,9 +208,10 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
                     notchLayoutManager.show()
                 },
                 startRefresh: {
-                    quotaMonitoring.launch()
+                    pathMonitor.start(queue: .main)
                 },
                 stopRefresh: {
+                    pathMonitor.cancel()
                     quotaMonitoring.stop()
                 },
                 hidePanels: {
@@ -251,11 +259,30 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         )
         super.init()
 
-        quotaMonitoring.onStartupFinished = { [weak self] in
-            guard let self else { return }
-            self.resetTime.start()
-            self.reconcileResets(self.accountStore.states)
+        // Receive the first path and all transitions in order on the main queue.
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let available = path.status == .satisfied
+            MainActor.assumeIsolated {
+                guard let self, !self.terminating else { return }
+                self.quotaMonitoring.networkChanged(available: available)
+            }
         }
+        quotaMonitoring.onNetworkChange = { [weak self] available in
+            guard let self else { return }
+            if available {
+                self.reconcileResets(self.accountStore.states)
+                return
+            }
+            self.preferences.services.tokens.suspendForNetworkLoss()
+            for store in self.preferences.services.statuses.values { store.cancel() }
+            for probe in self.container.activeProbes.values { probe.cancel() }
+            self.container.activeProbes.removeAll()
+            self.container.runningProbes.removeAll()
+            self.preferences.services.probes.cancelAll()
+            if self.accountSetupModel?.phase == .checking { self.accountSetupModel?.cancelCheck() }
+        }
+
+        quotaMonitoring.onStartupFinished = { [weak self] in self?.resetTime.start() }
 
         preferences.onAutomaticRefreshChanged = { [weak self] enabled in
             guard let self else { return }
@@ -434,11 +461,12 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
 
     /// 공용 새로고침에서 할당량 조회 후 최신 계정 식별자로 토큰 사용량 갱신
     private func refreshAccount(_ id: String) {
-        guard let account = accountStore.state(for: id), preferences.services.manualGate.allow(account) else { return }
+        guard accountStore.canRefresh, let account = accountStore.state(for: id),
+              account.status != .offline, preferences.services.manualGate.allow(account) else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.quotaMonitoring.checks.refresh(accountID: id)
-            guard let account = self.accountStore.state(for: id) else { return }
+            guard self.accountStore.canRefresh, let account = self.accountStore.state(for: id) else { return }
             await preferences.services.tokens.refresh(for: account, force: true)?.value
         }
     }
@@ -466,7 +494,8 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
               config.isConfigured, config.provider.capabilities.resetCredits,
               accountStore.state(for: account.id)?.configurationGeneration == account.configurationGeneration
         else { return .failure(.notConfigured) }
-        guard !terminating, let current = accountStore.state(for: account.id),
+        guard !terminating, accountStore.canRefresh, let current = accountStore.state(for: account.id),
+              current.status == .normal, account.status == .normal,
               AccountIdentityGuard.accept(current, for: account),
               let credits = container.sources.adapter(for: config)?.resetCredits else { return .failure(.accountChanged) }
         let result = await credits.consume(creditID: creditID, key: attempt, expected: account)
@@ -503,7 +532,8 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         let refreshed = accountStore.state(for: account.id)
         if let failure = AccountDashboardDefaults.probePreflightFailure(
             expected: account, current: refreshed, outcome: outcome,
-            cancelled: terminating || Task.isCancelled || container.runningProbes[account.id] != ticket || !accountStore.configs.contains(config)
+            cancelled: terminating || !accountStore.canRefresh || Task.isCancelled
+                || container.runningProbes[account.id] != ticket || !accountStore.configs.contains(config)
         ) { return failure }
         guard let before = refreshed else { return AccountDashboardDefaults.unavailableProbe(accountID: account.id) }
         if automatic && !resetTime.stillNeedsPing(before) {
