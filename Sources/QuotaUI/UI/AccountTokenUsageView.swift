@@ -27,7 +27,8 @@ struct AccountTokenUsageView: View {
     private var snapshot: AccountTokenUsage? { store.snapshot(for: account) }
     private var localToday: TokenUsageSnapshot? { store.localTodaySnapshot(for: account) }
     private var model: AccountUsageCalendar {
-        AccountUsageCalendar(snapshot: snapshot, localToday: localToday, months: options.retentionMonths)
+        AccountUsageCalendar(snapshot: snapshot, localToday: localToday,
+                             now: store.displayDate(for: account), months: options.retentionMonths)
     }
     private var week: [AccountUsageCalendar.Day] { model.week(offset: weekOffset) }
 
@@ -97,6 +98,10 @@ struct AccountTokenUsageView: View {
                 }
             }
             if snapshot != nil || localToday != nil {
+                if account.status == .offline, let date = snapshot?.fetchedAt ?? localToday?.generatedAt {
+                    Text("마지막 조회 \(AccountDashboardFormatting.dateText(date, dateStyle: .short, timeStyle: .short))")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
                 if options.weeklyChartEnabled { weeklyChart } else { heatmap }
                 HStack(spacing: 18) {
                     metric(account.provider.capabilities.tokenUsage == .localFolder ? "기록 합계 토큰" : "누적 토큰", snapshot?.lifetimeTokens)
@@ -112,6 +117,9 @@ struct AccountTokenUsageView: View {
                     Text("로컬 집계 \(AccountDashboardFormatting.dateText(snapshot.fetchedAt, dateStyle: .short, timeStyle: .short))")
                     .font(.caption2).foregroundStyle(.secondary)
                 }
+            } else if account.status == .offline {
+                Text("저장된 토큰 사용량이 없습니다. 연결되면 다시 조회합니다.")
+                    .font(.caption).foregroundStyle(.secondary)
             } else if account.provider.capabilities.usesCurrentLogin && account.email == nil {
                 Text("로그인을 확인하면 로컬 토큰 기록을 표시합니다.").font(.caption).foregroundStyle(.secondary)
             } else if store.hasFailed(for: account) && account.provider.capabilities.usesCurrentLogin {

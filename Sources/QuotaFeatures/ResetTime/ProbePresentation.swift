@@ -58,6 +58,6 @@ public enum AccountDashboardActionState {
         account: AccountSnapshot,
         isRunning: Bool
     ) -> Bool {
-        account.status != .notConfigured && !isRunning
+        account.status != .notConfigured && account.status != .offline && !isRunning
     }
 }

@@ -73,7 +73,7 @@ public final class AutomaticResetPingCoordinator {
                 continue
             }
             if !enabled || accounts[id].map({ !canContinue(operation.account, $0)
-                || [.notConfigured, .loginRequired, .codexNotFound].contains($0.status) }) ?? true {
+                || [.notConfigured, .loginRequired, .codexNotFound, .offline].contains($0.status) }) ?? true {
                 operation.task.cancel()
                 operations[id] = nil
             }
@@ -81,7 +81,7 @@ public final class AutomaticResetPingCoordinator {
         baselines = baselines.filter { accounts[$0.key] != nil }
         for current in states {
             guard current.status == .normal else {
-                if [.notConfigured, .loginRequired, .codexNotFound].contains(current.status) {
+                if [.notConfigured, .loginRequired, .codexNotFound, .offline].contains(current.status) {
                     baselines[current.id] = nil
                 }
                 continue
