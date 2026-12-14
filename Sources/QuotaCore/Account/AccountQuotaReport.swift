@@ -13,7 +13,7 @@ extension AccountSnapshot {
         }
         windows += additionalWindows
         if !windows.isEmpty { return .windows(windows) }
-        return hasNoFixedLimit && status == .normal ? .unlimited : .unavailable
+        return hasNoFixedLimit && (status == .normal || status == .offline) ? .unlimited : .unavailable
     }
 }
 

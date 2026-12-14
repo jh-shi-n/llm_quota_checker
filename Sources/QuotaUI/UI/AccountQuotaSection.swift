@@ -18,6 +18,7 @@ public struct AccountQuotaSection: View {
     static func unavailableText(for account: AccountSnapshot) -> String {
         switch account.status {
         case .normal: return "한도 정보 없음"
+        case .offline: return "저장된 한도 정보가 없습니다."
         case .loading: return "할당량 조회 중…"
         case .timeout: return "할당량 조회 시간이 초과되었습니다."
         case .error where account.codexUsageAccess?.isBlocked != true: return "할당량을 조회하지 못했습니다."
@@ -87,7 +88,8 @@ public struct AccountQuotaSection: View {
                             Text(Self.modelTitle(window.id)).lineLimit(1)
                             Spacer()
                             Text(window.remaining.map { "\(Int($0.rounded()))% 남음" } ?? "—")
-                            Text(AccountDashboardFormatting.remainingTimeText(until: window.resetAt, now: context.date))
+                            let reset = account.status == .offline ? window.resetAt.flatMap { $0 > context.date ? $0 : nil } : window.resetAt
+                            Text(AccountDashboardFormatting.remainingTimeText(until: reset, now: context.date))
                                 .foregroundStyle(.secondary)
                         }.font(.caption)
                     }
@@ -117,7 +119,7 @@ public struct AccountQuotaSection: View {
         let displayedReset = AccountDashboardFormatting.observedResetDate(
             resetAt, observation: observation, status: account.status, now: now, provider: account.provider
         )
-        let scheduleStatus = resetAt == nil && account.status == .normal
+        let scheduleStatus = resetAt == nil && (account.status == .normal || account.status == .offline)
             ? (remaining == nil ? "한도 정보 없음" : "초기화 시각 미제공")
             : AccountDashboardFormatting.resetScheduleStatusText(
                 resetAt, observation: observation, status: account.status, now: now, provider: account.provider

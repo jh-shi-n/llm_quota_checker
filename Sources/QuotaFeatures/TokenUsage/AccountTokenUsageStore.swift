@@ -10,6 +10,7 @@ import Foundation
 public final class AccountTokenUsageStore: ObservableObject {
     public typealias Loader = @MainActor (AccountSnapshot) async -> Result<AccountTokenUsage, CodexQuotaServiceError>
     public var loader: Loader = { _ in .failure(.notConfigured) }
+    public var canRefresh: @MainActor () -> Bool = { true }
     public typealias LocalTodayLoader = @MainActor (AccountSnapshot) async -> TokenUsageSnapshot?
     public var localTodayLoader: LocalTodayLoader = { _ in nil }
     /// 로그인·추가 소스 변경 시 이전 로컬 보완값 표시 차단
@@ -38,6 +39,9 @@ public final class AccountTokenUsageStore: ObservableObject {
     @Published private var failures: Set<Key> = []
     @Published private var operations: [Key: Operation] = [:]
     private var attemptedAt: [Key: Date] = [:]
+    private var pendingRefresh = Set<Key>()
+    private var awaitingQuota = Set<Key>()
+    private var offlineSince: Date?
     private var persistenceTask: Task<Void, Never>?
     private var persistenceGeneration = 0
     private let persistence: (any TokenUsageRepository)?
@@ -55,6 +59,14 @@ public final class AccountTokenUsageStore: ObservableObject {
         self.now = now
     }
 
+    /// Retain only display data. An interrupted read must not evict a previous global-login result.
+    public func suspendForNetworkLoss() {
+        offlineSince = now()
+        pendingRefresh.formUnion(attemptedAt.keys)
+        for operation in operations.values { operation.task.cancel() }
+        operations.removeAll()
+    }
+
     /// 등록 경로의 마지막 정상값 복원; 서버 조회 없이 현재 계정 세대에 연결
     public func restore(accounts: [AccountSnapshot], homes configuredHomes: [String: URL], connectionIDs: [String: String]? = nil, now: Date = Date()) {
         currentAccounts = accounts
@@ -63,6 +75,9 @@ public final class AccountTokenUsageStore: ObservableObject {
         let nextHomes = (connectionIDs ?? configuredHomes.mapValues { $0.resolvingSymlinksInPath().standardizedFileURL.path })
             .filter { !transient.contains($0.key) }
         let active = Set(accounts.filter { $0.status != .notConfigured }.map(Key.init))
+        awaitingQuota.formUnion(accounts.filter { $0.status == .offline }.map(Key.init))
+        awaitingQuota.formIntersection(active)
+        pendingRefresh.formIntersection(active)
         for key in Set(attemptedAt.keys).union(snapshots.keys).union(operations.keys)
             where key.provider.capabilities.usesCurrentLogin && !active.contains(key) {
             operations.removeValue(forKey: key)?.task.cancel()
@@ -79,12 +94,18 @@ public final class AccountTokenUsageStore: ObservableObject {
         let generation = persistenceGeneration
         let missing = Set(accounts.filter { $0.status != .notConfigured }.compactMap { homes[$0.id] }).subtracting(loadedHomes).subtracting(loadingHomes.keys)
         for account in accounts {
+            let key = Key(account)
+            if account.status == .normal && canRefresh() {
+                awaitingQuota.remove(key)
+                if pendingRefresh.remove(key) != nil { refresh(for: account, force: true) }
+            }
             guard let home = homes[account.id], snapshots[Key(account)] == nil,
                   let snapshot = persistedSnapshots[home],
                   snapshot.fetchedAt.addingTimeInterval(CachePolicy.lifetime) > now,
                   account.email == snapshot.accountEmail else { continue }
             snapshots[Key(account)] = snapshot
         }
+        if awaitingQuota.isEmpty && canRefresh() { offlineSince = nil }
         guard let persistence, changed || !missing.isEmpty else { return }
         let reservationID = UUID()
         for home in missing { loadingHomes[home] = reservationID }
@@ -141,11 +162,16 @@ public final class AccountTokenUsageStore: ObservableObject {
         guard let value = snapshots[Key(account)], value.source == account.provider.capabilities.tokenSource else { return nil }
         return value
     }
+    /// Hold the chart's calendar at disconnect so a local reading never moves to another UTC day.
+    package func displayDate(for account: AccountSnapshot) -> Date {
+        if account.status == .offline, let offlineSince { return offlineSince }
+        return now()
+    }
     /// 서버 캐시에 합치지 않는 현재 계정의 당일 로컬 보완값
     public func localTodaySnapshot(for account: AccountSnapshot) -> TokenUsageSnapshot? {
         guard localIdentities[Key(account)] == (localTodayIdentity(account) ?? ""),
               let snapshot = localSnapshots[Key(account)],
-              AccountTokenUsage.reportingCalendar.isDate(snapshot.generatedAt, inSameDayAs: now()) else { return nil }
+              AccountTokenUsage.reportingCalendar.isDate(snapshot.generatedAt, inSameDayAs: displayDate(for: account)) else { return nil }
         return snapshot
     }
     /// 현재 계정의 조회 진행 여부
@@ -158,6 +184,10 @@ public final class AccountTokenUsageStore: ObservableObject {
     public func refresh(for account: AccountSnapshot, force: Bool = false) -> Task<Void, Never>? {
         let key = Key(account)
         guard account.provider.capabilities.tokenUsage != nil, account.status != .notConfigured, operations[key] == nil else { return nil }
+        guard canRefresh(), account.status != .offline, !awaitingQuota.contains(key) else {
+            pendingRefresh.insert(key)
+            return nil
+        }
         if account.provider.capabilities.usesCurrentLogin && account.email == nil { return nil }
         let reference = now()
         if !force, let attempted = attemptedAt[key], reference.timeIntervalSince(attempted) < 300,
@@ -165,8 +195,10 @@ public final class AccountTokenUsageStore: ObservableObject {
         attemptedAt[key] = reference
         let id = UUID()
         let task = Task { @MainActor in
+            defer { if operations[key]?.id == id { operations[key] = nil } }
+            guard !Task.isCancelled, canRefresh(), operations[key]?.id == id else { return }
             let result = await loader(account)
-            guard !Task.isCancelled, operations[key]?.id == id else { return }
+            guard !Task.isCancelled, canRefresh(), operations[key]?.id == id else { return }
             switch result {
             case let .success(snapshot) where snapshot.source == account.provider.capabilities.tokenSource
                 && (!account.provider.capabilities.usesCurrentLogin || snapshot.accountEmail == account.email):
@@ -190,7 +222,7 @@ public final class AccountTokenUsageStore: ObservableObject {
             } else {
                 let identity = localTodayIdentity(account) ?? ""
                 let local = await localTodayLoader(account)
-                guard !Task.isCancelled, operations[key]?.id == id else { return }
+                guard !Task.isCancelled, canRefresh(), operations[key]?.id == id else { return }
                 if identity != (localTodayIdentity(account) ?? "") { localSnapshots[key] = nil }
                 if let local, identity == (localTodayIdentity(account) ?? ""), local.availability == .available,
                    AccountTokenUsage.reportingCalendar.isDate(local.generatedAt, inSameDayAs: now()) {
@@ -199,7 +231,6 @@ public final class AccountTokenUsageStore: ObservableObject {
                 }
             }
             await persistenceTask?.value
-            operations[key] = nil
         }
         operations[key] = Operation(id: id, task: task)
         return task
@@ -216,6 +247,8 @@ public final class AccountTokenUsageStore: ObservableObject {
         localIdentities = localIdentities.filter { $0.key.id != accountID }
         failures = failures.filter { $0.id != accountID }
         attemptedAt = attemptedAt.filter { $0.key.id != accountID }
+        pendingRefresh = pendingRefresh.filter { $0.id != accountID }
+        awaitingQuota = awaitingQuota.filter { $0.id != accountID }
         if removeCache, let home = homes[accountID] {
             persistedSnapshots[home] = nil
             loadedHomes.remove(home)
@@ -229,6 +262,8 @@ public final class AccountTokenUsageStore: ObservableObject {
         persistenceGeneration += 1
         for operation in operations.values { operation.task.cancel() }
         operations.removeAll(); snapshots.removeAll(); failures.removeAll(); attemptedAt.removeAll()
+        pendingRefresh.removeAll(); awaitingQuota.removeAll()
+        offlineSince = nil
         localSnapshots.removeAll(); localIdentities.removeAll()
         persistedSnapshots.removeAll(); loadedHomes.removeAll(); loadingHomes.removeAll(); currentAccounts.removeAll()
     }

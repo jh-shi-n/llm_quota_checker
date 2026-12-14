@@ -22,13 +22,13 @@ public enum QuotaDonutState: Equatable, Sendable {
         switch account.status {
         case .notConfigured:
             self = .notConfigured
-        case .loading:
+        case .loading, .offline:
             if let remaining = account.notchRemaining.weekly {
                 self = .value(QuotaColors.clampedPercent(remaining))
             } else if let remaining = account.notchRemaining.short {
                 self = .fiveHourOnly(QuotaColors.clampedPercent(remaining))
             } else {
-                self = account.isWaitingForRefresh ? .notConfigured : .loading
+                self = account.status == .offline || account.isWaitingForRefresh ? .notConfigured : .loading
             }
         case .loginRequired:
             self = .loginRequired
@@ -118,7 +118,7 @@ public struct QuotaDonutPresentation: Equatable, Sendable {
 
     public init(account: AccountSnapshot) {
         switch account.status {
-        case .normal, .loading, .timeout, .error:
+        case .normal, .offline, .loading, .timeout, .error:
             centerPercent = Self.centerPercent(
                 fiveHour: account.notchRemaining.short,
                 overall: account.notchRemaining.weekly
@@ -339,6 +339,7 @@ public struct QuotaDonutView: View {
         let overall = presentation.ringPercent.map(Self.percentText) ?? "—"
         let name = AccountDisplayName.resolved(accountDisplayNames[account.id], slotID: account.id)
         let quotaText = "5h \(fiveHour) · Overall \(overall)"
+        if account.status == .offline { return "\(name) · \(quotaText) · 오프라인" }
         if account.status == .loading && account.isWaitingForRefresh {
             return "\(name) · \(quotaText) · 조회 대기"
         }

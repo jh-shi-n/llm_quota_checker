@@ -4,6 +4,7 @@ import Foundation
 public enum AccountStatus: String, Codable, Equatable, Sendable {
     case notConfigured
     case normal
+    case offline
     case loading
     case loginRequired
     case codexNotFound

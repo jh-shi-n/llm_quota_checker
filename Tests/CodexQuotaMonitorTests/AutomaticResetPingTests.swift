@@ -9,6 +9,36 @@ import XCTest
 /// 주입한 시계·네트워크·대기로 자동 전송 정책 검증
 @MainActor
 final class AutomaticResetPingTests: XCTestCase {
+    func testHostEmptyOfflineScheduleCannotReplayOrSendPendingPing() async {
+        for pending in [false, true] {
+            let h = AutomaticPingHarness()
+            h.coordinator.reconcile(states: [h.before], pingProviders: [.codex])
+            if pending { h.coordinator.reconcile(states: [h.after], pingProviders: [.codex]) }
+            h.coordinator.reconcile(states: [], pingProviders: [])
+            h.coordinator.reconcile(states: [h.after], pingProviders: [.codex])
+            await h.coordinator.waitForPendingOperations()
+            XCTAssertEqual(h.refreshes, 0)
+            XCTAssertEqual(h.probes, 0)
+            XCTAssertTrue(h.alerts.isEmpty)
+        }
+    }
+
+    func testOfflineCancelsPendingPingAndClearsResetBaseline() async {
+        for pending in [false, true] {
+            let h = AutomaticPingHarness()
+            h.coordinator.reconcile(states: [h.before], enabled: true)
+            if pending { h.coordinator.reconcile(states: [h.after], enabled: true) }
+            var offline = h.before
+            offline.status = .offline
+            h.coordinator.reconcile(states: [offline], enabled: true)
+            h.coordinator.reconcile(states: [h.after], enabled: true)
+            await h.coordinator.waitForPendingOperations()
+            XCTAssertEqual(h.refreshes, 0)
+            XCTAssertEqual(h.probes, 0)
+            XCTAssertTrue(h.alerts.isEmpty)
+        }
+    }
+
     func testProviderOptOutPreservesOtherBaselineAndDoesNotReplayDisabledOrStartupResets() async {
         for selected in [ProviderID.codex, .antigravity] {
             let h = AutomaticPingHarness()

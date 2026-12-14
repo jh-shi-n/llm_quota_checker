@@ -46,7 +46,7 @@ package final class ResetCreditRedemptionStore: ObservableObject {
 
     /// 서버 가용 상태·소멸일·완료 기록에 따른 사용 가능 여부 판정
     package func canUse(_ credit: RateLimitResetCredits.Credit, for account: AccountSnapshot, now: Date = Date()) -> Bool {
-        !isRunning(for: account) && credit.status == "available" && !credit.id.isEmpty
+        account.status == .normal && !isRunning(for: account) && credit.status == "available" && !credit.id.isEmpty
             && (credit.expiresAt.map { $0 > now } ?? true)
             && !(redeemed[key(account)]?.contains(credit.id) ?? false)
             && (account.resetCredits?.availableCount ?? 0) > 0

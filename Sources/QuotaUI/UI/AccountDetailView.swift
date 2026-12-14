@@ -185,7 +185,11 @@ public struct AccountDetailView: View {
                         }
                     if let serviceStatus {
                         OpenAIServiceStatusBadge(store: serviceStatus, provider: account.provider)
-                            .task { if serviceStatus.snapshot == nil { await serviceStatus.refresh().value } }
+                            .task {
+                                if account.status != .offline && serviceStatus.snapshot == nil {
+                                    await serviceStatus.refresh().value
+                                }
+                            }
                     }
                     Button(action: onSettings) {
                         Image(systemName: "gearshape")
@@ -218,9 +222,10 @@ public struct AccountDetailView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        Text(manualRequestGate.message(for: account) ?? Self.statusText(for: account))
+                        let message = account.status == .offline ? nil : manualRequestGate.message(for: account)
+                        Text(message ?? Self.statusText(for: account))
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(manualRequestGate.message(for: account) == nil ? statusColor : .orange)
+                            .foregroundStyle(message == nil ? statusColor : .orange)
                     }
                 }
                 .lineLimit(1)
@@ -235,7 +240,8 @@ public struct AccountDetailView: View {
                     }
                 }
                 .buttonStyle(.appAction)
-                .disabled(account.status == .notConfigured || account.isRefreshing || account.isResetVerificationPending || accountTokenUsageStore.isLoading(for: account))
+                .disabled(account.status == .notConfigured || account.status == .offline || account.isRefreshing
+                    || account.isResetVerificationPending || accountTokenUsageStore.isLoading(for: account))
                 .keyboardShortcut("r", modifiers: [.command])
                 .help("이 계정의 할당량과 토큰 사용량 새로고침")
                 .accessibilityLabel("계정 새로고침")
@@ -296,7 +302,7 @@ public struct AccountDetailView: View {
 
     private var statusColor: Color {
         switch account.status {
-        case .notConfigured:
+        case .notConfigured, .offline:
             return .secondary
         case .normal:
             return QuotaColors.swiftUIColor(
@@ -332,7 +338,7 @@ public struct AccountDetailView: View {
 
     /// 화면 수명과 독립적으로 선택 계정의 초기화 갱신 시작
     private func runProbe() {
-        guard manualRequestGate.allow(account) else { return }
+        guard account.status != .offline, manualRequestGate.allow(account) else { return }
         probeStore.start(for: account, runner: runUsageWindowProbe)
     }
 
@@ -357,6 +363,8 @@ public struct AccountDetailView: View {
             return "연결할 계정이 설정되지 않았습니다."
         case .normal:
             return "정상"
+        case .offline:
+            return "오프라인"
         case .loading:
             return "조회 중"
         case .loginRequired:
