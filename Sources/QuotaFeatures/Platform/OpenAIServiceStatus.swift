@@ -96,6 +96,7 @@ public enum OpenAIServiceStatusClient {
 /// 네 계정의 화면에 동일 결과를 전달하고 중복 조회를 합치는 저장소
 @MainActor
 public final class OpenAIServiceStatusStore: ObservableObject {
+    public var canRefresh: @MainActor () -> Bool = { true }
     @Published public private(set) var snapshot: OpenAIServiceStatusSnapshot?
     @Published public private(set) var isLoading = false
     @Published public private(set) var refreshFailed = false
@@ -134,6 +135,7 @@ public final class OpenAIServiceStatusStore: ObservableObject {
     /// 할당량 조회에 동반되는 공용 갱신; 진행 중 요청 공유 및 실패 시 이전 성공 결과 보존
     @discardableResult
     public func refresh() -> Task<Void, Never> {
+        guard canRefresh() else { return Task {} }
         if let inFlight, !inFlight.isCancelled { return inFlight }
         if minimumRefreshInterval > 0, !refreshFailed, let checkedAt = snapshot?.checkedAt,
            (0..<minimumRefreshInterval).contains(now().timeIntervalSince(checkedAt)) { return Task {} }
@@ -148,15 +150,15 @@ public final class OpenAIServiceStatusStore: ObservableObject {
                     self?.inFlight = nil
                 }
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self?.canRefresh() == true else { return }
             do {
                 let snapshot = try await fetchSnapshot()
                 guard !snapshot.components.isEmpty else { throw URLError(.cannotParseResponse) }
-                guard !Task.isCancelled, self?.requestID == id else { return }
+                guard !Task.isCancelled, self?.canRefresh() == true, self?.requestID == id else { return }
                 self?.snapshot = snapshot
                 self?.refreshFailed = false
             } catch {
-                guard !Task.isCancelled, self?.requestID == id else { return }
+                guard !Task.isCancelled, self?.canRefresh() == true, self?.requestID == id else { return }
                 self?.refreshFailed = true
             }
         }

@@ -15,7 +15,7 @@ struct NotchQuotaPresentation {
     @inline(never) init(account: AccountSnapshot) {
         let state = QuotaDonutState(account: account)
         switch account.status {
-        case .normal, .loading, .timeout, .error:
+        case .normal, .offline, .loading, .timeout, .error:
             fiveHour = account.notchRemaining.short.map(QuotaColors.clampedPercent)
             overall = account.notchRemaining.weekly.map(QuotaColors.clampedPercent)
         case .notConfigured, .loginRequired, .codexNotFound:

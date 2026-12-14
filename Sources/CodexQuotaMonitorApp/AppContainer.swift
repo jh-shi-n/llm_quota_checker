@@ -50,14 +50,22 @@ final class AppContainer {
             .claude: { [claude] in ClaudeAdapter(config: $0, quota: claude, tokens: tokenReader, sessions: claudeSessions) }
         ])
         self.sources = sources
-        check = { config in
+        accounts = AccountSnapshotStore(configs: preferences.accountConfigs, preferencesStore: preferences,
+                                claudeCacheService: claude, networkState: .pending) { config in
+            guard let adapter = sources.adapter(for: config) else { return .notConfigured(id: config.id) }
+            return await adapter.fetchQuota()
+        }
+        check = { [weak accounts] config in
+            guard await accounts?.canRefresh == true else {
+                return AccountSnapshot(id: config.id, status: .offline, errorMessage: "네트워크 연결 후 다시 확인해 주세요.",
+                                       provider: config.provider)
+            }
             guard let adapter = sources.adapter(for: config) else { return .notConfigured(id: config.id) }
             return await adapter.verify()
         }
-        accounts = AccountSnapshotStore(configs: preferences.accountConfigs, preferencesStore: preferences,
-                                claudeCacheService: claude) { config in
-            guard let adapter = sources.adapter(for: config) else { return .notConfigured(id: config.id) }
-            return await adapter.fetchQuota()
+        services.tokens.canRefresh = { [weak accounts] in accounts?.canRefresh == true }
+        for status in services.statuses.values {
+            status.canRefresh = { [weak accounts] in accounts?.canRefresh == true }
         }
         services.linkedSessionLoader = { [weak preferences, weak accounts] account, visible in
             guard let preferences, preferences.linkedSessions, let accounts,

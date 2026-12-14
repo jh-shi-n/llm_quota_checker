@@ -13,6 +13,7 @@ public final class QuotaRefreshCoordinator {
     private struct Request: Hashable {
         let id: String
         let generation: Int
+        let network: Int
     }
     private var running: [Request: [AsyncStream<AccountSnapshot>.Continuation]] = [:]
 
@@ -26,9 +27,10 @@ public final class QuotaRefreshCoordinator {
 
     /// One fresh observation for an action that owns its own confirmation or retry loop.
     public func observe(accountID: String) async -> AccountSnapshotStore.RefreshOutcome {
-        guard !Task.isCancelled, let original = store.state(for: accountID) else { return .superseded }
+        let network = store.networkRevision
+        guard store.acceptsNetworkRevision(network), let original = store.state(for: accountID) else { return .superseded }
         await store.waitForInitialCache()
-        guard !Task.isCancelled, let current = store.state(for: accountID),
+        guard store.acceptsNetworkRevision(network), let current = store.state(for: accountID),
               current.connectionID == original.connectionID,
               current.configurationGeneration == original.configurationGeneration else { return .superseded }
         return await store.refreshOutcome(accountID: accountID, forceFresh: true)
@@ -38,10 +40,12 @@ public final class QuotaRefreshCoordinator {
 
     /// 등록 계정별 확인을 병행하되 동일 계정의 중복 확인 차단
     public func refreshAll(startup: Bool = false) async {
+        let network = store.networkRevision
+        guard store.acceptsNetworkRevision(network) else { return }
         await withTaskGroup(of: Void.self) { group in
             for config in store.configs where config.isConfigured {
                 let id = config.id
-                group.addTask { await self.refresh(accountID: id, startup: startup) }
+                group.addTask { await self.refresh(accountID: id, startup: startup, network: network) }
             }
         }
     }
@@ -49,49 +53,55 @@ public final class QuotaRefreshCoordinator {
     /// 도달 시점에 정기·수동 조회가 이미 시작된 경우 같은 세대의 최종 결과를 기다린다.
     /// 대기 중인 알림의 취소는 기존 조회에 전파하지 않는다.
     func refreshForBoundary(accountID: String) async -> AccountSnapshot? {
-        guard !Task.isCancelled, let state = current(accountID) else { return nil }
-        let request = Request(id: accountID, generation: state.configurationGeneration)
+        let network = store.networkRevision
+        guard store.acceptsNetworkRevision(network), let state = current(accountID) else { return nil }
+        let request = Request(id: accountID, generation: state.configurationGeneration, network: network)
         if running[request] != nil {
             let (results, listener) = AsyncStream.makeStream(of: AccountSnapshot.self)
             running[request]?.append(listener)
-            for await result in results { return Task.isCancelled ? nil : result }
+            for await result in results { return store.acceptsNetworkRevision(network) ? result : nil }
             return nil
         }
         await refresh(accountID: accountID)
-        guard !Task.isCancelled, let result = current(accountID),
+        guard store.acceptsNetworkRevision(network), let result = current(accountID),
               result.configurationGeneration == request.generation else { return nil }
         return result
     }
 
     /// 캐시 없음·만료는 두 번, 유효 캐시는 한 번 비교, 큰 변경은 추가 확인
     public func refresh(accountID: String, startup: Bool = false) async {
-        guard let generation = store.state(for: accountID)?.configurationGeneration else { return }
-        let request = Request(id: accountID, generation: generation)
-        guard !Task.isCancelled, running[request] == nil else { return }
+        await refresh(accountID: accountID, startup: startup, network: store.networkRevision)
+    }
+
+    private func refresh(accountID: String, startup: Bool, network: Int) async {
+        guard store.acceptsNetworkRevision(network),
+              let generation = store.state(for: accountID)?.configurationGeneration else { return }
+        let request = Request(id: accountID, generation: generation, network: network)
+        guard running[request] == nil else { return }
         running[request] = []
         defer {
             let listeners = running.removeValue(forKey: request) ?? []
             for listener in listeners {
-                if !Task.isCancelled, let result = current(accountID), result.configurationGeneration == generation {
+                if store.acceptsNetworkRevision(network), let result = current(accountID), result.configurationGeneration == generation {
                     listener.yield(result)
                 }
                 listener.finish()
             }
         }
         await store.waitForInitialCache()
-        guard !Task.isCancelled, store.state(for: accountID)?.configurationGeneration == generation else { return }
+        guard store.acceptsNetworkRevision(network), store.state(for: accountID)?.configurationGeneration == generation else { return }
         let previous = store.state(for: accountID)
         _ = await observe(accountID: accountID)
-        guard !Task.isCancelled, var first = store.state(for: accountID), first.configurationGeneration == generation else { return }
+        guard store.acceptsNetworkRevision(network), var first = store.state(for: accountID), first.configurationGeneration == generation else { return }
         // The current-login CLI supplies absolute deadlines in its verified usage response.
         if first.provider.capabilities.usesCurrentLogin, first.provider.capabilities.resetClock == .fixed { return }
         if first.provider.capabilities.resetClock == .fixed, let previous, previous.acceptsIdentity(of: first),
            [.normal, .error, .timeout].contains(first.status),
            Self.hasMissingExpiredWindow(previous: previous, current: first, now: now()) {
             do { try await sleep(3) } catch { return }
-            guard !Task.isCancelled, let active = store.state(for: accountID), active.acceptsIdentity(of: first) else { return }
+            guard store.acceptsNetworkRevision(network), let active = store.state(for: accountID), active.acceptsIdentity(of: first) else { return }
             _ = await observe(accountID: accountID)
-            guard !Task.isCancelled, let retried = store.state(for: accountID), retried.acceptsIdentity(of: first) else { return }
+            guard store.acceptsNetworkRevision(network), let retried = store.state(for: accountID), retried.acceptsIdentity(of: first) else { return }
             first = retried
         }
         guard first.status == .normal,
@@ -118,12 +128,19 @@ public final class QuotaRefreshCoordinator {
         let modelIDs = Self.modelRechecks(previous: previous, current: first, now: now())
         if !verificationWindows.isEmpty || !modelIDs.isEmpty {
             store.beginResetVerification(expected: first, windows: verificationWindows, modelIDs: modelIDs)
-            do { try await sleep(3) } catch { store.endResetVerification(expected: first, windows: verificationWindows, modelIDs: modelIDs); return }
-            guard !Task.isCancelled, let active = store.state(for: accountID),
+            do { try await sleep(3) } catch {
+                if network == store.networkRevision {
+                    store.endResetVerification(expected: first, windows: verificationWindows, modelIDs: modelIDs)
+                }
+                return
+            }
+            guard store.acceptsNetworkRevision(network), let active = store.state(for: accountID),
                   active.lastUpdated == first.lastUpdated, active.acceptsIdentity(of: first),
                   await observe(accountID: accountID).isSuccess,
+                  store.acceptsNetworkRevision(network),
                   let second = store.state(for: accountID),
                   second.lastUpdated.map({ $0 > firstUpdated }) == true else {
+                guard network == store.networkRevision else { return }
                 store.endResetVerification(expected: first, windows: verificationWindows, modelIDs: modelIDs)
                 return
             }
@@ -224,48 +241,79 @@ public final class QuotaMonitoringController {
     public let refreshService: RefreshService
     public private(set) var isStarting = false
     public var onStartupFinished: (() -> Void)?
+    /// Offline is immediate. Online is reported after the new path has been checked.
+    public var onNetworkChange: ((Bool) -> Void)?
+    private let store: AccountSnapshotStore
     private let preferences: PreferencesStore
     private var startupTask: Task<Void, Never>?
+    private var startupFinished = false
 
     /// 시작 확인과 일반 주기 조회를 같은 계정별 확인기로 연결
     public init(store: AccountSnapshotStore, preferences: PreferencesStore) {
         let checks = QuotaRefreshCoordinator(store: store)
+        self.store = store
         self.checks = checks
         self.preferences = preferences
         refreshService = RefreshService(intervalMinutes: preferences.refreshIntervalMinutes,
             refresh: { await checks.refreshAll() })
     }
 
+    /// The first path starts monitoring. Later recoveries revalidate even when polling is disabled.
+    public func networkChanged(available: Bool) {
+        let connected = available && store.pathIsSatisfied()
+        guard store.networkState != (connected ? .online : .offline) else { return }
+        stop()
+        store.setNetworkAvailable(connected)
+        if connected {
+            launch()
+        } else {
+            onNetworkChange?(false)
+            finishStartupIfNeeded()
+        }
+    }
+
+    private func finishStartupIfNeeded() {
+        guard !startupFinished else { return }
+        startupFinished = true
+        onStartupFinished?()
+    }
+
     /// 주기 조회 선택과 무관한 시작 검증 후 첫 주기까지 대기
     public func launch() {
-        guard startupTask == nil else { return }
+        guard startupTask == nil, store.networkState == .online else { return }
         isStarting = true
         startupTask = Task {
             await checks.refreshAll(startup: true)
+            guard !Task.isCancelled else { return }
+            guard store.canRefresh else {
+                networkChanged(available: false)
+                return
+            }
             isStarting = false
             startupTask = nil
-            guard !Task.isCancelled else { return }
-            onStartupFinished?()
-            if preferences.automaticRefreshEnabled { refreshService.start(skipImmediate: true) }
+            finishStartupIfNeeded()
+            onNetworkChange?(true)
+            if store.canRefresh && preferences.automaticRefreshEnabled { refreshService.start(skipImmediate: true) }
         }
     }
 
     /// 설정 ON의 즉시 조회·주기 시작 또는 OFF의 타이머 종료
     public func setEnabled(_ enabled: Bool) {
-        if enabled && !isStarting { refreshService.start() }
+        if enabled && store.canRefresh && !isStarting { refreshService.start() }
         else { refreshService.stop() }
     }
 
     /// OFF 상태를 유지하며 설정 간격 변경 반영
     public func restart(minutes: Int) {
         refreshService.updateInterval(minutes: minutes)
-        if preferences.automaticRefreshEnabled && !isStarting { refreshService.restart(intervalMinutes: minutes) }
+        if preferences.automaticRefreshEnabled && store.canRefresh && !isStarting { refreshService.restart(intervalMinutes: minutes) }
     }
 
     /// 시작 대기·실행 중 조회·주기 타이머 종료
     public func stop() {
         startupTask?.cancel()
         startupTask = nil
+        isStarting = false
         refreshService.stop()
     }
 }

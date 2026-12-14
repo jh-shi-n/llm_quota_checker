@@ -13,7 +13,7 @@ enum AccountDashboardPresentation {
         current: AccountSnapshot,
         probe: UsageWindowProbePresentationResult?
     ) -> AccountSnapshot {
-        guard let probe,
+        guard current.status != .offline, let probe,
               probe.isCurrentAccount,
               probe.result.accountID == current.id,
               probe.result.isSuccess,
@@ -42,7 +42,7 @@ public enum AccountDashboardFormatting {
         _ resetAt: Date?, observation: ResetTimeObservation,
         status: AccountStatus, now: Date = Date(), provider: AccountProvider = .codex
     ) -> Date? {
-        guard [.normal, .loading].contains(status), provider.capabilities.resetClock == .fixed || observation == .stableObserved,
+        guard [.normal, .loading, .offline].contains(status), provider.capabilities.resetClock == .fixed || observation == .stableObserved,
               let resetAt, resetAt.timeIntervalSince1970.isFinite, resetAt > now else { return nil }
         return resetAt
     }
@@ -52,6 +52,7 @@ public enum AccountDashboardFormatting {
         _ resetAt: Date?, observation: ResetTimeObservation,
         status: AccountStatus, now: Date = Date(), provider: AccountProvider = .codex
     ) -> String {
+        if status == .offline { return "오프라인 · 마지막 조회 기준" }
         guard [.normal, .loading].contains(status) else { return "재조회 필요 (이외)" }
         guard let resetAt, resetAt.timeIntervalSince1970.isFinite else { return "미확인" }
         guard resetAt > now else { return "재조회 필요 (초기화 시각 초과)" }
@@ -74,7 +75,7 @@ public enum AccountDashboardFormatting {
 
     /// 현재 할당량 제목 옆의 5시간 한도 안내; 이동·실패·만료·7일 한도 제외
     public static func fiveHourResetNotice(for account: AccountSnapshot, now: Date = Date()) -> String? {
-        guard account.primaryWindowMinutes == nil || account.primaryWindowMinutes == 300,
+        guard account.status != .offline, account.primaryWindowMinutes == nil || account.primaryWindowMinutes == 300,
               let reset = observedResetDate(account.primaryResetAt,
             observation: account.primaryResetObservation, status: account.status, now: now, provider: account.provider) else { return nil }
         let remaining = remainingTimeText(until: reset, now: now)
@@ -286,7 +287,7 @@ public enum AccountDashboardDefaults {
         case .codexNotFound: category = .executableUnavailable
         case .notConfigured: category = .notConfigured
         case .timeout: category = .timeout
-        case .error, .loading: category = .processFailure
+        case .error, .loading, .offline: category = .processFailure
         case .normal:
             guard outcome.isSuccess else { return unavailableProbe(accountID: expected.id, category: .processFailure) }
             if current.email?.isEmpty == false, current.acceptsIdentity(of: expected) { return nil }
