@@ -57,7 +57,8 @@ public final class AccountSnapshotStore: ObservableObject {
     public var configurationRevision: Int { configRevision }
 
     private let preferencesStore: PreferencesStore
-    private let stateLoader: AccountStateLoader
+    package typealias LoginAwareLoader = @Sendable (AccountConfig, @escaping @Sendable (String) async -> Void) async throws -> AccountSnapshot
+    private let stateLoader: LoginAwareLoader
     /// 관측 시계 주입용 내부 경계; 기본값은 현재 시각과 시스템 가동 시간
     var observationNow: @MainActor () -> Date = { Date() }
     var observationUptime: @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
@@ -73,7 +74,7 @@ public final class AccountSnapshotStore: ObservableObject {
     private var refreshRecoveryStates: [String: AccountSnapshot] = [:]
     private var observations = ResetObservationTracker()
 
-    public init(
+    public convenience init(
         configs: [AccountConfig] = AccountConfig.defaultAccounts(),
         preferencesStore: PreferencesStore? = nil,
         claudeCacheService: (any LegacySnapshotSource)? = nil,
@@ -81,6 +82,15 @@ public final class AccountSnapshotStore: ObservableObject {
         stateLoader: @escaping AccountStateLoader = { config in
             AccountSnapshot(id: config.id, status: .notConfigured, provider: config.provider)
         }
+    ) {
+        self.init(configs: configs, preferencesStore: preferencesStore, claudeCacheService: claudeCacheService,
+                  networkState: networkState, loginAwareLoader: { config, _ in try await stateLoader(config) })
+    }
+
+    package init(
+        configs: [AccountConfig], preferencesStore: PreferencesStore? = nil,
+        claudeCacheService: (any LegacySnapshotSource)? = nil, networkState: NetworkState = .online,
+        loginAwareLoader: @escaping LoginAwareLoader
     ) {
         let normalized = Self.normalizeConfigs(configs)
         let resolvedPreferencesStore = preferencesStore ?? PreferencesStore()
@@ -90,7 +100,7 @@ public final class AccountSnapshotStore: ObservableObject {
         self.states = normalized.map { config in
             Self.initialState(for: config, preferencesStore: resolvedPreferencesStore, network: networkState)
         }
-        self.stateLoader = stateLoader
+        self.stateLoader = loginAwareLoader
         resolvedPreferencesStore.onQuotaSnapshotsRestored = { [weak self, weak resolvedPreferencesStore] in
             guard let self, let resolvedPreferencesStore else { return }
             self.states = self.states.map { state in
@@ -278,9 +288,11 @@ public final class AccountSnapshotStore: ObservableObject {
         return result.isEmpty ? nil : result
     }
 
-    /// 검증 결과와 계정 식별 정보를 같은 경로 캐시에 저장
+    /// 정상 한도와 계정 식별 정보를 앱의 연결별 캐시에 저장
     private func saveVerifiedSnapshot(_ state: AccountSnapshot) {
-        guard !state.provider.capabilities.usesCurrentLogin else { return }
+        if state.provider.capabilities.usesCurrentLogin {
+            guard state.email?.isEmpty == false, state.lastUpdated != nil else { return }
+        }
         guard let config = configs.first(where: { $0.id == state.id }), state.status == .normal else { return }
         preferencesStore.updateQuotaSnapshot(for: config.home, snapshot: .init(
             usedPercent: state.primaryUsedPercent, remainingPercent: state.primaryRemainingPercent,
@@ -289,7 +301,8 @@ public final class AccountSnapshotStore: ObservableObject {
             primaryWindowMinutes: state.primaryWindowMinutes, secondaryWindowMinutes: state.secondaryWindowMinutes,
             resetCredits: state.resetCredits, lastUpdated: state.lastUpdated, email: state.email, planType: state.planType,
             primaryResetEvidence: state.primaryResetEvidence, secondaryResetEvidence: state.secondaryResetEvidence,
-            modelResetEvidence: modelEvidence(state), additionalWindows: state.additionalWindows, hasNoFixedLimit: state.hasNoFixedLimit,
+            modelResetEvidence: modelEvidence(state), additionalWindows: state.additionalWindows,
+            detailWindows: state.detailWindows.isEmpty ? nil : state.detailWindows, hasNoFixedLimit: state.hasNoFixedLimit,
             provider: state.provider))
     }
 
@@ -333,7 +346,6 @@ public final class AccountSnapshotStore: ObservableObject {
             return Self.loadingState(for: config, previous: previous)
         }
 
-        let loader = stateLoader
         await withTaskGroup(of: AccountFetchResult.self) { group in
             for config in configsSnapshot {
                 guard config.isConfigured else { continue }
@@ -342,7 +354,6 @@ public final class AccountSnapshotStore: ObservableObject {
                     await self.fetchResult(
                         config: config,
                         previous: previous,
-                        loader: loader,
                         revision: previous?.configurationGeneration ?? 0,
                         network: network
                     )
@@ -402,7 +413,6 @@ public final class AccountSnapshotStore: ObservableObject {
         let result = await fetchResult(
             config: config,
             previous: previous,
-            loader: stateLoader,
             revision: revision,
             network: network,
             forceFresh: forceFresh
@@ -530,7 +540,6 @@ public final class AccountSnapshotStore: ObservableObject {
     private func fetchResult(
         config: AccountConfig,
         previous: AccountSnapshot?,
-        loader: @escaping AccountStateLoader,
         revision: Int,
         network: Int,
         forceFresh: Bool = false
@@ -548,6 +557,12 @@ public final class AccountSnapshotStore: ObservableObject {
             let requestID = UUID()
             let operationID = DiagnosticLogContext.operationID ?? requestID
             let logger = DiagnosticLogContext.active
+            let onLogin: @Sendable (String) async -> Void = { [weak self] email in
+                guard config.provider.capabilities.usesCurrentLogin else { return }
+                await self?.restoreCurrentLogin(email, config: config, requestID: requestID,
+                                                revision: revision, network: network)
+            }
+            let load: AccountStateLoader = { [stateLoader] in try await stateLoader($0, onLogin) }
             let task = Task.detached(priority: nil) {
                 let started = ProcessInfo.processInfo.systemUptime
                 logger.record(.quotaRefreshStarted, operationID: operationID, accountID: config.id,
@@ -555,7 +570,7 @@ public final class AccountSnapshotStore: ObservableObject {
                                        .generation: .integer(revision), .forceFresh: .boolean(forceFresh)])
                 var result = await DiagnosticLogContext.$logger.withValue(logger) {
                     await DiagnosticLogContext.$operationID.withValue(operationID) {
-                        await Self.fetch(config: config, previous: previous, loader: loader)
+                        await Self.fetch(config: config, previous: previous, loader: load)
                     }
                 }
                 result.requestID = requestID
@@ -633,7 +648,8 @@ public final class AccountSnapshotStore: ObservableObject {
                     state.errorMessage = state.codexUsageAccess?.message
                 }
             }
-            if Self.shouldPreservePreviousSnapshot(for: state.status), state.codexUsageAccess?.isBlocked != true {
+            if !state.provider.capabilities.usesCurrentLogin,
+               Self.shouldPreservePreviousSnapshot(for: state.status), state.codexUsageAccess?.isBlocked != true {
                 state = Self.mergedNonNormalState(state, previous: previous)
             }
             return AccountFetchResult(config: config, state: state)
@@ -679,6 +695,9 @@ public final class AccountSnapshotStore: ObservableObject {
         if state.additionalWindows.isEmpty {
             state.additionalWindows = previous.additionalWindows.filter { $0.resetAt.map { $0 > now } == true }
         }
+        if state.detailWindows.isEmpty {
+            state.detailWindows = previous.detailWindows.filter { $0.resetAt.map { $0 > now } == true }
+        }
         state.planType = state.planType ?? previous.planType
         state.lastUpdated = state.lastUpdated ?? previous.lastUpdated
         return state
@@ -690,6 +709,10 @@ public final class AccountSnapshotStore: ObservableObject {
         appliedRequestIDs[result.config.id] = result.requestID
         guard let index = states.firstIndex(where: { $0.id == result.config.id }) else { return }
         var state = result.state
+        // The login callback may have restored a verified snapshot after the fetch began.
+        if state.provider.capabilities.usesCurrentLogin, Self.shouldPreservePreviousSnapshot(for: state.status) {
+            state = Self.mergedNonNormalState(state, previous: states[index])
+        }
         state.connectionID = result.config.connectionID
         state.configurationGeneration = states[index].configurationGeneration
         let observation = observations.observe(&state, previous: states[index], now: observationNow(),
@@ -713,28 +736,8 @@ public final class AccountSnapshotStore: ObservableObject {
         logQuotaResult(.quotaResultApplied, result: result)
         guard result.config.isConfigured, result.state.status == .normal else { return }
         let resetNotification = EarlyQuotaReset.notification(accountID: state.id, changes: changes, now: observationNow())
-        defer { if let resetNotification { onEarlyQuotaReset?(resetNotification) } }
-        // A global CLI login can change while the app is closed.
-        guard !state.provider.capabilities.usesCurrentLogin else { return }
-        preferencesStore.updateQuotaSnapshot(
-            for: result.config.home,
-            snapshot: PreferencesStore.QuotaSnapshot(
-                usedPercent: result.state.usedPercent,
-                remainingPercent: result.state.remainingPercent,
-                resetAt: result.state.resetAt,
-                secondaryUsedPercent: result.state.secondaryUsedPercent,
-                secondaryRemainingPercent: result.state.secondaryRemainingPercent,
-                secondaryResetAt: result.state.secondaryResetAt,
-                primaryWindowMinutes: result.state.primaryWindowMinutes, secondaryWindowMinutes: result.state.secondaryWindowMinutes,
-                resetCredits: result.state.resetCredits,
-                lastUpdated: result.state.lastUpdated,
-                email: state.email, planType: state.planType,
-                primaryResetEvidence: state.primaryResetEvidence,
-                secondaryResetEvidence: state.secondaryResetEvidence,
-                modelResetEvidence: modelEvidence(state), additionalWindows: state.additionalWindows, hasNoFixedLimit: state.hasNoFixedLimit,
-                provider: state.provider
-            )
-        )
+        saveVerifiedSnapshot(state)
+        if let resetNotification { onEarlyQuotaReset?(resetNotification) }
     }
 
     /// 조회 식별자와 세대로 화면 반영·무시 결과의 연결 기록
@@ -751,17 +754,39 @@ public final class AccountSnapshotStore: ObservableObject {
         )
     }
 
+    /// Never expose the shared CLI folder's cache until this request has identified its owner.
+    private func restoreCurrentLogin(_ email: String, config: AccountConfig, requestID: UUID,
+                                     revision: Int, network: Int) {
+        guard !email.isEmpty, acceptsNetworkRevision(network), latestRequestIDs[config.id] == requestID,
+              configs.contains(config), let index = states.firstIndex(where: { $0.id == config.id }),
+              states[index].configurationGeneration == revision, states[index].isRefreshing else { return }
+        let cached = preferencesStore.quotaSnapshot(for: config.home)
+        if cached == nil, states[index].email == nil { return }
+        if let cached, cached.provider != config.provider || cached.email != email {
+            preferencesStore.removeQuotaSnapshot(for: config.home)
+        }
+        if states[index].email == email, states[index].lastUpdated != nil { return }
+        var restored = Self.initialState(for: config, preferencesStore: preferencesStore, network: networkState,
+                                         currentLogin: email)
+        restored.configurationGeneration = revision
+        refreshRecoveryStates[config.id] = restored
+        restored.isWaitingForRefresh = false
+        states[index] = restored
+    }
+
     private static func initialState(
         for config: AccountConfig,
         preferencesStore: PreferencesStore,
-        network: NetworkState
+        network: NetworkState,
+        currentLogin: String? = nil
     ) -> AccountSnapshot {
         guard config.isConfigured else {
             return AccountSnapshot.notConfigured(id: config.id)
         }
-        guard !config.provider.capabilities.usesCurrentLogin,
-              let snapshot = preferencesStore.quotaSnapshot(for: config.home),
-              (snapshot.provider ?? .codex) == config.provider else {
+        guard let snapshot = preferencesStore.quotaSnapshot(for: config.home),
+              (snapshot.provider ?? .codex) == config.provider,
+              !config.provider.capabilities.usesCurrentLogin ||
+                (currentLogin != nil && snapshot.email == currentLogin && snapshot.lastUpdated != nil) else {
             var state = AccountSnapshot.loading(id: config.id)
             if network == .offline { state.status = .offline }
             state.provider = config.provider
@@ -794,7 +819,20 @@ public final class AccountSnapshotStore: ObservableObject {
             }
         }
         state.hasNoFixedLimit = snapshot.hasNoFixedLimit == true
-        if network == .online, config.provider.capabilities.resetClock == .fixed,
+        state.detailWindows = snapshot.detailWindows ?? []
+        if config.provider.capabilities.usesCurrentLogin {
+            // An expired agy deadline is not evidence that 100% is available.
+            let now = Date()
+            if let reset = state.primaryResetAt, reset <= now {
+                state.primaryUsedPercent = nil
+                state.primaryResetAt = nil
+            }
+            if let reset = state.secondaryResetAt, reset <= now {
+                state.secondaryUsedPercent = nil
+                state.secondaryResetAt = nil
+            }
+            state.detailWindows.removeAll { $0.resetAt.map { $0 <= now } == true }
+        } else if network == .online, config.provider.capabilities.resetClock == .fixed,
            snapshot.primaryResetAt.map({ $0 <= Date() }) == true {
             state.primaryUsedPercent = 0
             state.primaryResetAt = nil

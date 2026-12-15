@@ -1,7 +1,8 @@
 import XCTest
+import Combine
 import Foundation
 import QuotaCore
-import QuotaFeatures
+@testable import QuotaFeatures
 import QuotaInfrastructure
 @testable import ProviderAntigravity
 @testable import QuotaUI
@@ -10,7 +11,11 @@ private final class FixtureCLI: @unchecked Sendable {
     private let lock = NSLock()
     private var calls = [[String]]()
     private let changed: Bool
-    init(changed: Bool) { self.changed = changed }
+    private let failUsage: Bool
+    init(changed: Bool, failUsage: Bool = false) {
+        self.changed = changed
+        self.failUsage = failUsage
+    }
     func run(_ args: [String]) throws -> Data {
         try lock.withLock {
             calls.append(args)
@@ -18,7 +23,9 @@ private final class FixtureCLI: @unchecked Sendable {
             case ["login", "--status"]:
                 let name = changed && calls.count > 1 ? "second" : "first"
                 return Data("Signed in as \(name)@example.org (Google OAuth).\n".utf8)
-            case ["usage", "--json"]: return report([bucket("gemini-5h", 0.45)])
+            case ["usage", "--json"]:
+                if failUsage { throw AntigravityCLI.Failure.timeout }
+                return report([bucket("gemini-5h", 0.45)])
             default: throw AntigravityCLI.Failure.command
             }
         }
@@ -116,7 +123,7 @@ final class AntigravityTests: XCTestCase {
         }
     }
 
-    func testFixedSchedulesAreReadyImmediatelyWithoutWritingGlobalLoginToCache() async throws {
+    func testFixedSchedulesAreReadyImmediatelyAndCacheVerifiedQuota() async throws {
         let suite = "CurrentLogin." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -128,6 +135,145 @@ final class AntigravityTests: XCTestCase {
         let state = try XCTUnwrap(store.state(for: "C1"))
         XCTAssertEqual(state.primaryResetObservation, .stableObserved)
         XCTAssertNil(state.secondaryResetEvidence)
-        XCTAssertNil(prefs.quotaSnapshot(for: config.home))
+        let cached = try XCTUnwrap(prefs.quotaSnapshot(for: config.home))
+        XCTAssertEqual(cached.email, sample.email)
+        XCTAssertEqual(cached.primaryRemainingPercent, 40)
+        XCTAssertEqual(cached.primaryResetEvidence, state.primaryResetEvidence)
+    }
+
+    func testSQLiteRestartWaitsForLoginAndRetainsOnlyVerifiedQuotaOnTimeout() async throws {
+        let suite = "AgyCache." + UUID().uuidString
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let file = AppConfigurationFile(fileURL: root.appendingPathComponent("config.json"))
+        let url = root.appendingPathComponent("app.sqlite")
+        let database = SQLiteQuotaSnapshotStore(database: AppDatabase(url: url))
+        let prefs = PreferencesStore(userDefaults: defaults, defaultPaths: [config.home.path, "", "", ""],
+                                     configurationFile: file, quotaStore: database)
+        let id = try XCTUnwrap(prefs.connectionIDs["C1"])
+        let sample = try parse([bucket("gemini-5h", 0.9899333119392395, reset: "2099-01-01T01:00:00Z"),
+                                bucket("gemini-weekly", 0.86, reset: "2099-01-02T01:00:00Z"),
+                                bucket("3p-5h", 0.12, reset: "2099-01-01T01:00:00Z")])
+        let first = AccountSnapshotStore(configs: prefs.accountConfigs, preferencesStore: prefs) { _ in sample }
+        await first.refresh(accountID: "C1")
+        await prefs.waitForCacheIO()
+        XCTAssertNil(prefs.cacheError)
+        let rows = try database.load()
+        XCTAssertEqual(Array(rows.keys), [id])
+        XCTAssertEqual(rows[id]?.provider, .antigravity)
+        XCTAssertEqual(rows[id]?.detailWindows, sample.detailWindows)
+        XCTAssertEqual(rows[id]?.primaryRemainingPercent, sample.primaryRemainingPercent)
+        XCTAssertNotNil(rows[id]?.primaryResetEvidence)
+
+        let reopened = PreferencesStore(userDefaults: defaults, configurationFile: file,
+            quotaStore: SQLiteQuotaSnapshotStore(database: AppDatabase(url: url)))
+        let cli = FixtureCLI(changed: false, failUsage: true)
+        let store = AccountSnapshotStore(configs: reopened.accountConfigs, preferencesStore: reopened,
+                                        networkState: .pending, loginAwareLoader: { config, onLogin in
+            await AntigravityAdapter(config: config, run: cli.run).fetchQuota(onLogin: onLogin)
+        })
+        store.setNetworkAvailable(false)
+        await store.waitForInitialCache()
+        XCTAssertNil(store.state(for: "C1")?.email)
+        XCTAssertNil(store.state(for: "C1")?.primaryRemainingPercent)
+        XCTAssertTrue(cli.commands.isEmpty)
+        var seen = [AccountSnapshot]()
+        let sub = store.$states.sink { seen.append($0[0]) }
+        defer { sub.cancel() }
+        store.setNetworkAvailable(true)
+        await store.refresh(accountID: "C1")
+        XCTAssertEqual(cli.commands, [["login", "--status"], ["usage", "--json"], ["login", "--status"]])
+        XCTAssertTrue(seen.contains { $0.isRefreshing && $0.primaryRemainingPercent == sample.primaryRemainingPercent })
+        let failed = try XCTUnwrap(store.state(for: "C1"))
+        XCTAssertEqual(failed.status, .timeout)
+        XCTAssertEqual(failed.primaryRemainingPercent, sample.primaryRemainingPercent)
+        XCTAssertEqual(failed.secondaryRemainingPercent, 86)
+        XCTAssertEqual(failed.detailWindows, sample.detailWindows)
+        XCTAssertEqual(failed.lastUpdated, sample.lastUpdated)
+        XCTAssertTrue(seen.allSatisfy { $0.resetChanges.isEmpty && $0.status != .normal })
+        await reopened.waitForCacheIO()
+        XCTAssertEqual(try database.load(), rows)
+    }
+
+    func testChangedLoginOrLogoutNeverReusesPreviousQuotaAfterFailure() async throws {
+        for changedDuringRead in [false, true] {
+            let suite = "AgyChange." + UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let prefs = PreferencesStore(userDefaults: defaults)
+            let owner = changedDuringRead ? "first@example.org" : "old@example.org"
+            prefs.updateQuotaSnapshot(for: config.home, snapshot: .init(remainingPercent: 79,
+                resetAt: Date().addingTimeInterval(3600), lastUpdated: Date(), email: owner, provider: .antigravity))
+            let cli = FixtureCLI(changed: changedDuringRead, failUsage: true)
+            let store = AccountSnapshotStore(configs: [config], preferencesStore: prefs, loginAwareLoader: { config, onLogin in
+                await AntigravityAdapter(config: config, run: cli.run).fetchQuota(onLogin: onLogin)
+            })
+            var seen = [AccountSnapshot]()
+            let sub = store.$states.sink { seen.append($0[0]) }
+            defer { sub.cancel() }
+            await store.refresh(accountID: "C1")
+            let result = try XCTUnwrap(store.state(for: "C1"))
+            XCTAssertEqual(result.status, changedDuringRead ? .loginRequired : .timeout)
+            XCTAssertNil(result.primaryRemainingPercent)
+            XCTAssertNil(prefs.quotaSnapshot(for: config.home))
+            if !changedDuringRead { XCTAssertTrue(seen.allSatisfy { $0.email != owner }) }
+        }
+    }
+
+    func testCancelledLoginCannotDropCacheAfterGoingOffline() async throws {
+        let suite = "AgyCancelled." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = PreferencesStore(userDefaults: defaults)
+        let cached = StoredQuota(remainingPercent: 72, resetAt: Date().addingTimeInterval(3600),
+                                 lastUpdated: Date(), email: "first@example.org", provider: .antigravity)
+        prefs.updateQuotaSnapshot(for: config.home, snapshot: cached)
+        let (started, notify) = AsyncStream<Void>.makeStream()
+        let (resume, release) = AsyncStream<Void>.makeStream()
+        let store = AccountSnapshotStore(configs: [config], preferencesStore: prefs, loginAwareLoader: { config, onLogin in
+            notify.yield(())
+            for await _ in resume { break }
+            await onLogin("different@example.org")
+            return AccountSnapshot(id: config.id, status: .loginRequired, provider: config.provider)
+        })
+        let refresh = Task { await store.refresh(accountID: "C1") }
+        var events = started.makeAsyncIterator()
+        _ = await events.next()
+        store.setNetworkAvailable(false)
+        release.finish()
+        _ = await refresh.value
+        XCTAssertEqual(store.state(for: "C1")?.status, .offline)
+        XCTAssertNil(store.state(for: "C1")?.email)
+        XCTAssertEqual(prefs.quotaSnapshot(for: config.home), cached)
+    }
+
+    func testExpiredCacheNeverSynthesizesFullQuotaOrOverridesFreshReading() async throws {
+        let suite = "AgyExpiry." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = PreferencesStore(userDefaults: defaults)
+        prefs.updateQuotaSnapshot(for: config.home, snapshot: .init(remainingPercent: 75,
+            resetAt: Date().addingTimeInterval(-1), secondaryRemainingPercent: 43,
+            secondaryResetAt: Date().addingTimeInterval(3600), lastUpdated: Date().addingTimeInterval(-60),
+            email: "first@example.org", provider: .antigravity))
+        let cli = FixtureCLI(changed: false)
+        let store = AccountSnapshotStore(configs: [config], preferencesStore: prefs, loginAwareLoader: { config, onLogin in
+            await AntigravityAdapter(config: config, run: cli.run).fetchQuota(onLogin: onLogin)
+        })
+        var seen = [AccountSnapshot]()
+        let sub = store.$states.sink { seen.append($0[0]) }
+        defer { sub.cancel() }
+        await store.refreshAll()
+        let loading = try XCTUnwrap(seen.first { $0.isRefreshing && $0.email != nil })
+        XCTAssertNil(loading.primaryRemainingPercent)
+        XCTAssertNil(loading.primaryResetAt)
+        XCTAssertEqual(loading.secondaryRemainingPercent, 43)
+        XCTAssertEqual(store.state(for: "C1")?.primaryRemainingPercent, 45)
+        XCTAssertNil(store.state(for: "C1")?.secondaryRemainingPercent)
+        XCTAssertEqual(prefs.quotaSnapshot(for: config.home)?.primaryRemainingPercent, 45)
     }
 }

@@ -51,10 +51,14 @@ final class AppContainer {
         ])
         self.sources = sources
         accounts = AccountSnapshotStore(configs: preferences.accountConfigs, preferencesStore: preferences,
-                                claudeCacheService: claude, networkState: .pending) { config in
+                                        claudeCacheService: claude, networkState: .pending,
+                                        loginAwareLoader: { config, onLogin in
             guard let adapter = sources.adapter(for: config) else { return .notConfigured(id: config.id) }
+            if let current = adapter as? AntigravityAdapter {
+                return await current.fetchQuota(onLogin: onLogin)
+            }
             return await adapter.fetchQuota()
-        }
+        })
         check = { [weak accounts] config in
             guard await accounts?.canRefresh == true else {
                 return AccountSnapshot(id: config.id, status: .offline, errorMessage: "네트워크 연결 후 다시 확인해 주세요.",

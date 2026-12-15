@@ -27,13 +27,19 @@ public struct AntigravityAdapter: ProviderAdapter {
     }
 
     public func fetchQuota() async -> AccountSnapshot {
-        let worker = Task.detached(priority: .utility) { read() }
+        await fetchQuota(onLogin: { _ in })
+    }
+
+    /// Report the first identity while usage is pending. Only the second check authorizes a result.
+    package func fetchQuota(onLogin: @escaping @Sendable (String) async -> Void) async -> AccountSnapshot {
+        let worker = Task.detached(priority: .utility) { await read(onLogin: onLogin) }
         return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
     }
 
-    private func read() -> AccountSnapshot {
+    private func read(onLogin: @Sendable (String) async -> Void) async -> AccountSnapshot {
+        var verifiedEmail: String?
         func failure(_ status: AccountStatus, _ message: String) -> AccountSnapshot {
-            AccountSnapshot(id: config.id, status: status, errorMessage: message, provider: config.provider)
+            AccountSnapshot(id: config.id, email: verifiedEmail, status: status, errorMessage: message, provider: config.provider)
         }
         guard isCurrentHome else {
             return failure(.notConfigured, "현재 agy 로그인을 다시 연결해 주세요.")
@@ -43,20 +49,34 @@ public struct AntigravityAdapter: ProviderAdapter {
             let identity = try login()
             guard let ticket = local.beginRead(identity, generation: generation) else { throw CancellationError() }
             generation = ticket
+            await onLogin(identity)
+            try Task.checkCancellation()
             let requestedAt = Date()
-            let data = try run(["usage", "--json"])
-            var snapshot = try UsageReport.snapshot(data, accountID: config.id, email: identity,
-                                                    now: Date(), requestedAt: requestedAt)
-            let tier = snapshot.planType ?? local.plan(for: identity, generation: generation)
+            let result = Result {
+                let data = try run(["usage", "--json"])
+                var snapshot = try UsageReport.snapshot(data, accountID: config.id, email: identity,
+                                                        now: Date(), requestedAt: requestedAt)
+                snapshot.planType = snapshot.planType ?? local.plan(for: identity, generation: generation)
+                return snapshot
+            }
             try Task.checkCancellation()
             guard try login() == identity else { throw AntigravityCLI.Failure.login }
             try Task.checkCancellation()
-            guard local.verified(identity, generation: generation) else { throw CancellationError() }
-            snapshot.planType = tier
-            return snapshot
+            switch result {
+            case .success(let snapshot):
+                guard local.verified(identity, generation: generation) else { throw CancellationError() }
+                return snapshot
+            case .failure(let error):
+                // A verified failure can retain quota without opening a new session or token scope.
+                guard local.generation == generation else { throw CancellationError() }
+                verifiedEmail = identity
+                throw error
+            }
         } catch AntigravityCLI.Failure.missing {
+            verifiedEmail = nil
             return failure(.codexNotFound, "Antigravity CLI(agy)를 찾을 수 없습니다.")
         } catch AntigravityCLI.Failure.login {
+            verifiedEmail = nil
             local.signedOut(generation: generation)
             return failure(.loginRequired, "agy login으로 로그인 계정을 확인한 뒤 새로고침해 주세요.")
         } catch AntigravityCLI.Failure.timeout {

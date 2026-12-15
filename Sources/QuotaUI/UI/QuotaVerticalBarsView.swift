@@ -18,7 +18,7 @@ struct QuotaVerticalBarsView: View {
                               weight: .semibold, design: .monospaced))
                 .tracking(QuotaVerticalBarsMetrics.tracking)
                 .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+                .minimumScaleFactor(0.4)
                 .foregroundStyle(.white)
                 .frame(width: QuotaVerticalBarsMetrics.numberWidth)
             HStack(spacing: 1) {

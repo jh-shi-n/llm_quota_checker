@@ -12,6 +12,49 @@ import XCTest
 /// 디자인별 값 매핑과 기존 설정·레이아웃 호환 검증
 @MainActor
 final class NotchDisplayStyleTests: XCTestCase {
+    func testSlotPrecisionPersistsAcrossReorderAndRollsBackOnSaveFailure() throws {
+        let suite = "SlotPrecision." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let file = AppConfigurationFile(fileURL: root.appendingPathComponent("config.json"))
+        let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
+        XCTAssertTrue(store.quotaDecimalPlaces.isEmpty)
+        store.updateQuotaDecimalPlaces(1, for: "C2")
+        store.updateQuotaDecimalPlaces(2, for: "C3")
+        store.updateQuotaDecimalPlaces(3, for: "C4")
+        store.updateQuotaDecimalPlaces(1, for: "C5")
+        store.updateAccountDisplayOrder(["C3", "C4", "C1", "C2"])
+        let next = PreferencesStore(userDefaults: defaults, configurationFile: file)
+        XCTAssertEqual(next.accountDisplayOrder, ["C3", "C4", "C1", "C2"])
+        XCTAssertEqual(next.quotaDecimalPlaces, ["C2": 1, "C3": 2])
+        next.updateQuotaDecimalPlaces(0, for: "C2")
+        XCTAssertEqual(try file.read()?.settings?.quotaDecimalPlaces, ["C3": 2])
+        try Data("broken".utf8).write(to: file.fileURL)
+        next.updateQuotaDecimalPlaces(1, for: "C3")
+        XCTAssertNotNil(next.persistenceError)
+        XCTAssertEqual(next.quotaDecimalPlaces, ["C3": 2])
+    }
+
+    func testSlotPrecisionOnlyRoundsDisplayAndPreservesMissingValues() throws {
+        let account = AccountSnapshot(id: "C3", primaryRemainingPercent: 98.99333119392395,
+            secondaryRemainingPercent: 86.38194799423218, status: .normal, provider: .antigravity)
+        for (places, short, weekly) in [(0, "99", "86"), (1, "99.0", "86.4"), (2, "98.99", "86.38")] {
+            let display = NotchQuotaPresentation(account: account, decimalPlaces: places)
+            XCTAssertEqual(display.text(display.numberPercent), short)
+            XCTAssertEqual(display.text(display.overall), weekly)
+            XCTAssertEqual(display.text(nil), "—")
+            XCTAssertEqual(QuotaDonutView.percentText(try XCTUnwrap(display.fiveHour), decimalPlaces: places), short + "%")
+            XCTAssertEqual(display.fiveHour, account.primaryRemainingPercent)
+            XCTAssertEqual(display.overall, account.secondaryRemainingPercent)
+        }
+        XCTAssertEqual(QuotaDonutMetrics.compactValueText(0, decimalPlaces: 2), "0.00")
+        XCTAssertEqual(QuotaDonutMetrics.compactValueText(100, decimalPlaces: 2), "100.00")
+    }
+
     /// 반올림 전 값에 적용하는 20·50 경계와 비정상 수치 정규화 검증
     func testColorThresholdsAndClamping() {
         for value in [-10.0, 0, 19.99, .nan, .infinity, -.infinity] {

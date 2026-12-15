@@ -15,9 +15,9 @@ struct QuotaHorizontalBarsView: View {
             Text(presentation.text(presentation.numberPercent))
                 .font(.system(size: 15, weight: .semibold, design: .monospaced))
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.5)
                 .foregroundStyle(.white)
-                .frame(height: 18)
+                .frame(width: 34, height: 18)
             VStack(spacing: 2) {
                 QuotaBarView(value: presentation.fiveHour, vertical: false)
                 QuotaBarView(value: presentation.overall, vertical: false)

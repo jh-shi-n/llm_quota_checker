@@ -24,12 +24,13 @@ struct NotchQuotaGraphic: View {
 }
 
 private struct ScaledQuotaGraphic: View {
+    @Environment(\.quotaDecimalPlaces) private var decimalPlaces
     let account: AccountSnapshot
     let style: NotchDisplayStyle
     let diameter: CGFloat
 
     var body: some View {
-        graphic(NotchQuotaPresentation(account: account))
+        graphic(NotchQuotaPresentation(account: account, decimalPlaces: decimalPlaces))
             .scaleEffect(style.scale(forDiameter: diameter))
             .frame(width: diameter, height: diameter)
     }

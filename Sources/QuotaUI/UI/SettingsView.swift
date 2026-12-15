@@ -484,6 +484,31 @@ public struct SettingsView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         if let preferences = connectionPreferences {
+            Section("한도 소수점 자릿수") {
+                SettingsPreferencesHost(preferences: preferences) { store in
+                    ForEach(store.accountDisplayOrder, id: \.self) { slot in
+                        HStack {
+                            Text(SettingsAccountLabel.slot(slot)).monospaced()
+                            if let name = store.accountDisplayNames[slot] {
+                                Text(name).lineLimit(1).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Picker("\(slot) 한도 소수점 자릿수", selection: Binding(
+                                get: { store.quotaDecimalPlaces[slot, default: 0] },
+                                set: { store.updateQuotaDecimalPlaces($0, for: slot) }
+                            )) {
+                                Text("정수").tag(0)
+                                Text("1자리").tag(1)
+                                Text("2자리").tag(2)
+                            }
+                            .labelsHidden().pickerStyle(.segmented).frame(width: 190)
+                            .accessibilityIdentifier("quota-decimals-\(slot)")
+                        }
+                    }
+                }
+                Text("노치와 계정 상세에 표시할 잔여율을 슬롯별로 반올림합니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("활성 세션") {
                 SettingsPreferencesHost(preferences: preferences) { store in
                     Toggle("연결된 CLI 표시", isOn: Binding(get: { store.linkedSessions },

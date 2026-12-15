@@ -36,6 +36,7 @@ public struct StoredQuota: Codable, Equatable, Sendable {
     public package(set) var secondaryResetEvidence: ResetTimeEvidence?
     public package(set) var modelResetEvidence: [String: ResetTimeEvidence]?
     public let additionalWindows: [QuotaWindow]?
+    public let detailWindows: [QuotaWindow]?
     public let hasNoFixedLimit: Bool?
     public let provider: AccountProvider?
 
@@ -59,7 +60,7 @@ public struct StoredQuota: Codable, Equatable, Sendable {
         primaryResetEvidence: ResetTimeEvidence? = nil,
         secondaryResetEvidence: ResetTimeEvidence? = nil,
         modelResetEvidence: [String: ResetTimeEvidence]? = nil,
-        additionalWindows: [QuotaWindow]? = nil, hasNoFixedLimit: Bool? = nil,
+        additionalWindows: [QuotaWindow]? = nil, detailWindows: [QuotaWindow]? = nil, hasNoFixedLimit: Bool? = nil,
         provider: AccountProvider? = .codex
     ) {
         self.usedPercent = usedPercent.map(AccountSnapshot.clampPercent)
@@ -78,6 +79,7 @@ public struct StoredQuota: Codable, Equatable, Sendable {
         self.secondaryResetEvidence = secondaryResetEvidence
         self.modelResetEvidence = modelResetEvidence
         self.additionalWindows = additionalWindows
+        self.detailWindows = detailWindows
         self.hasNoFixedLimit = hasNoFixedLimit
         self.provider = provider
     }
@@ -96,6 +98,7 @@ public struct AppPreferencesPayload: Codable, Equatable, Sendable {
     public var launchAtLogin: Bool
     /// 이전 JSON의 필드 누락과 기존 멤버별 초기화 호출 호환
     public var accountDisplayNames: [String: String]? = nil
+    public var quotaDecimalPlaces: [String: Int]? = nil
     /// 이전 설정의 필드 누락을 허용하는 토큰 차트·보관 정책
     public var tokenUsageOptions: TokenUsageOptions? = nil
     /// 이전 설정의 필드 누락은 자동 Ping 미사용으로 처리
@@ -137,6 +140,7 @@ public struct AppPreferencesPayload: Codable, Equatable, Sendable {
         showAccountLabels: Bool,
         launchAtLogin: Bool,
         accountDisplayNames: [String: String]? = nil,
+        quotaDecimalPlaces: [String: Int]? = nil,
         tokenUsageOptions: TokenUsageOptions? = nil,
         automaticResetPingEnabled: Bool? = nil,
         automaticPingProviders: [String]? = nil,
@@ -154,6 +158,7 @@ public struct AppPreferencesPayload: Codable, Equatable, Sendable {
         self.showAccountLabels = showAccountLabels
         self.launchAtLogin = launchAtLogin
         self.accountDisplayNames = accountDisplayNames
+        self.quotaDecimalPlaces = quotaDecimalPlaces
         self.tokenUsageOptions = tokenUsageOptions
         self.automaticResetPingEnabled = automaticResetPingEnabled
         self.automaticPingProviders = automaticPingProviders
