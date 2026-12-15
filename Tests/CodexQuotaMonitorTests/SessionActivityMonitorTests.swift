@@ -5,6 +5,45 @@ import XCTest
 
 @MainActor
 final class SessionActivityMonitorTests: XCTestCase {
+    func testGrantChangeResetsBaselineAndSiblingNoticesRemainDistinct() async {
+        let account = makeAccount(id: "C1", home: "/tmp/monitor-grants", side: .left)
+        func sample(_ grant: UUID, _ status: SessionActivityStatus) -> SessionActivitySnapshot {
+            let agents = ["private-one", "private-two"].map { agent(id: $0, taskName: "Agent", status: status) }
+            let root = SessionActivityMainSession(threadID: "root", source: .cli, taskName: "Agent",
+                                                 status: .working, agents: agents)
+            var value = SessionActivitySnapshot(accountID: "C1", state: .available, sessions: [root])
+            value.grantID = grant
+            return value
+        }
+        let second = UUID()
+        let queue = SnapshotQueue(values: ["C1": [sample(UUID(), .working), sample(second, .waiting), sample(second, .working)]])
+        let recorder = TransitionRecorder()
+        let monitor = makeMonitor(accounts: [account], queue: queue, recorder: recorder)
+        await monitor.pollNow()
+        await monitor.pollNow()
+        XCTAssertTrue(recorder.events.isEmpty)
+        await monitor.pollNow()
+        XCTAssertEqual(recorder.events.count, 2)
+        XCTAssertEqual(Set(recorder.events.map(\.id)).count, 2)
+        XCTAssertTrue(recorder.events.allSatisfy { $0.grantID == second && !$0.id.contains("private") })
+    }
+
+    func testMissingTurnAndRecoveryDoNotRepeatWorking() async {
+        let account = makeAccount(id: "C1", home: "/tmp/turn-fixture", side: .left)
+        let values: [String?] = [nil, "first", nil, "first", "second"]
+        let snapshots = values.enumerated().map { i, turn in
+            SessionActivitySnapshot(accountID: "C1", state: .available, sessions: [
+                SessionActivityMainSession(threadID: "s", source: .cli, taskName: "fixture",
+                    status: i == 0 ? .waiting : .working, agents: [], turnID: turn)
+            ])
+        }
+        let recorder = TransitionRecorder()
+        let monitor = makeMonitor(accounts: [account], queue: SnapshotQueue(values: ["C1": snapshots]), recorder: recorder)
+        for _ in values { await monitor.pollNow() }
+        XCTAssertEqual(recorder.events.compactMap(\.turnID), ["first", "second"])
+        XCTAssertEqual(recorder.events.count, 2)
+    }
+
     /// 세션·하위 에이전트 상태 변화에 부모 세션 제목이 함께 전달되는지 검증
     func testTransitionsCarrySessionTitleForRootAndAgent() async {
         let account = makeAccount(id: "C1", home: "/tmp/monitor-title", side: .left)

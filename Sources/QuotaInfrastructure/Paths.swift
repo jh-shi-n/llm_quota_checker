@@ -8,7 +8,7 @@ public enum AppPaths {
         ).first ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support", isDirectory: true)
         return supportDirectory
-            .appendingPathComponent("CodexQuotaMonitor", isDirectory: true)
+            .appendingPathComponent(AppVersion.dataFolder, isDirectory: true)
             .appendingPathComponent("app.sqlite", isDirectory: false)
             .standardizedFileURL
     }

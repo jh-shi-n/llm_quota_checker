@@ -7,6 +7,9 @@ public struct AccountSnapshot: Identifiable, Codable, Equatable, Sendable {
     public var provider: AccountProvider = .codex
     /// 경로 변경 시 상세 화면 상태를 분리하는 비영속 슬롯 세대
     public var connectionID: UUID?
+    /// Non-reversible provider owner and revision of the verified local login.
+    public package(set) var ownerKey: String?
+    public package(set) var loginRevision: String?
     public var configurationGeneration = 0
     /// 최초 조회 전 대기와 실제 로딩의 비영속 구분
     public var isWaitingForRefresh = false

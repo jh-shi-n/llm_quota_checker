@@ -88,7 +88,10 @@ package final class SQLiteAccountTokenUsageStore: TokenUsageRepository {
                 let payload = try JSONDecoder().decode(Payload.self, from: data)
                 guard payload.version == 1, payload.fetchedAt <= now,
                       payload.fetchedAt.addingTimeInterval(Self.lifetime) > now else { return nil }
-                return try AccountTokenUsage(result: payload.result, fetchedAt: payload.fetchedAt, accountEmail: payload.email, source: payload.source ?? .server)
+                var usage = try AccountTokenUsage(result: payload.result, fetchedAt: payload.fetchedAt, accountEmail: payload.email, source: payload.source ?? .server)
+                usage.ownerKey = payload.ownerKey
+                usage.ownerPlan = payload.ownerPlan
+                return usage
             }
         }
     }
@@ -136,6 +139,8 @@ package final class SQLiteAccountTokenUsageStore: TokenUsageRepository {
         let version: Int
         let fetchedAt: Date
         let email: String?
+        let ownerKey: String?
+        let ownerPlan: String?
         let result: CodexJSONValue
         let source: AccountTokenUsage.Source?
 
@@ -145,6 +150,8 @@ package final class SQLiteAccountTokenUsageStore: TokenUsageRepository {
             source = snapshot.source
             fetchedAt = snapshot.fetchedAt
             email = snapshot.accountEmail
+            ownerKey = snapshot.ownerKey
+            ownerPlan = snapshot.ownerPlan
             var summary: [String: CodexJSONValue] = [:]
             if let value = snapshot.lifetimeTokens { summary["lifetimeTokens"] = .number(Double(value)) }
             if let value = snapshot.peakDailyTokens { summary["peakDailyTokens"] = .number(Double(value)) }

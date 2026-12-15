@@ -264,7 +264,7 @@ public final class AccountSnapshotStore: ObservableObject {
         let statusMatches = state.status == .normal || (allowLoading && state.status == .loading)
             || (allowFailure && [.timeout, .error].contains(state.status))
         let identityMatches = state.status == .loading && allowLoading
-            ? state.email == expected.email && state.planType == expected.planType
+            ? state.email == expected.email && state.planType == expected.planType && state.ownerKey == expected.ownerKey
             : state.acceptsIdentity(of: expected)
         return statusMatches && state.id == expected.id && state.configurationGeneration == expected.configurationGeneration
             && identityMatches && state.lastUpdated == expected.lastUpdated
@@ -290,7 +290,7 @@ public final class AccountSnapshotStore: ObservableObject {
             resetCredits: state.resetCredits, lastUpdated: state.lastUpdated, email: state.email, planType: state.planType,
             primaryResetEvidence: state.primaryResetEvidence, secondaryResetEvidence: state.secondaryResetEvidence,
             modelResetEvidence: modelEvidence(state), additionalWindows: state.additionalWindows, hasNoFixedLimit: state.hasNoFixedLimit,
-            provider: state.provider))
+            provider: state.provider, ownerKey: state.ownerKey, loginRevision: state.loginRevision))
     }
 
     /// Stable left-side C1/C2 snapshots for the notch layout.
@@ -622,7 +622,7 @@ public final class AccountSnapshotStore: ObservableObject {
             if state.provider.capabilities.usageRestrictions, state.codexUsageAccess != nil || previous?.codexUsageAccess != nil {
                 let owner = previous?.restrictionOwner ?? previous?.email
                 let transient = state.email == nil && shouldPreservePreviousSnapshot(for: state.status)
-                let matches = state.email != nil && state.email == owner
+                let matches = state.email != nil && state.email == owner && state.ownerKey == previous?.ownerKey
                     && (state.planType == nil || previous?.planType == nil || state.planType == previous?.planType)
                 let inherit = (transient || matches) && state.status != .loginRequired && state.status != .codexNotFound
                 state.codexUsageAccess = (state.codexUsageAccess ?? CodexUsageAccess())
@@ -662,6 +662,7 @@ public final class AccountSnapshotStore: ObservableObject {
         previous: AccountSnapshot?
     ) -> AccountSnapshot {
         guard let previous, let email = returned.email, !email.isEmpty, previous.email == email,
+              previous.ownerKey == returned.ownerKey,
               previous.provider == returned.provider,
               returned.planType == nil || returned.planType == previous.planType else { return returned }
         var state = returned
@@ -692,6 +693,7 @@ public final class AccountSnapshotStore: ObservableObject {
         var state = result.state
         state.connectionID = result.config.connectionID
         state.configurationGeneration = states[index].configurationGeneration
+        if state.status == .normal && state.ownerKey != states[index].ownerKey { observations.invalidate(state.id) }
         let observation = observations.observe(&state, previous: states[index], now: observationNow(),
                                                uptime: observationUptime(), interval: preferencesStore.refreshIntervalMinutes)
         if let stale = observation.staleBaseline {
@@ -732,7 +734,7 @@ public final class AccountSnapshotStore: ObservableObject {
                 primaryResetEvidence: state.primaryResetEvidence,
                 secondaryResetEvidence: state.secondaryResetEvidence,
                 modelResetEvidence: modelEvidence(state), additionalWindows: state.additionalWindows, hasNoFixedLimit: state.hasNoFixedLimit,
-                provider: state.provider
+                provider: state.provider, ownerKey: state.ownerKey, loginRevision: state.loginRevision
             )
         )
     }
@@ -761,7 +763,9 @@ public final class AccountSnapshotStore: ObservableObject {
         }
         guard !config.provider.capabilities.usesCurrentLogin,
               let snapshot = preferencesStore.quotaSnapshot(for: config.home),
-              (snapshot.provider ?? .codex) == config.provider else {
+              (snapshot.provider ?? .codex) == config.provider,
+              config.provider.capabilities.tokenUsage != .serverAccount || config.connectionID == nil ||
+                (snapshot.ownerKey != nil && snapshot.loginRevision != nil && snapshot.loginRevision == config.loginRevision) else {
             var state = AccountSnapshot.loading(id: config.id)
             if network == .offline { state.status = .offline }
             state.provider = config.provider
@@ -786,6 +790,8 @@ public final class AccountSnapshotStore: ObservableObject {
             provider: config.provider
         )
         state.connectionID = config.connectionID
+        state.ownerKey = snapshot.ownerKey
+        state.loginRevision = snapshot.loginRevision
         state.additionalWindows = snapshot.additionalWindows ?? []
         for model in state.additionalWindows {
             if let evidence = snapshot.modelResetEvidence?[model.id], evidence.matches(model.resetAt) {

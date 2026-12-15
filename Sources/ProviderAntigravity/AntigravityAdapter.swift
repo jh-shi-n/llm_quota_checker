@@ -82,9 +82,13 @@ public struct AntigravityAdapter: ProviderAdapter {
     }
 
     public func sessionActivity() async -> SessionActivitySnapshot {
-        guard isCurrentHome, let scope = local.scope else { return .unavailable(accountID: config.id) }
+        await sessions(verifiedEmail: nil)
+    }
+
+    package func sessions(verifiedEmail: String?) async -> SessionActivitySnapshot {
+        guard isCurrentHome, let scope = local.scope, verifiedEmail == nil || verifiedEmail == scope.email else { return .unavailable(accountID: config.id) }
         let worker = Task.detached(priority: .utility) {
-            AntigravitySessions.read(home: config.home, accountID: config.id, since: scope.since)
+            AntigravitySessions.read(home: config.home, accountID: config.id, since: scope.since, verifiedEmail: verifiedEmail)
         }
         let snapshot = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
         guard !Task.isCancelled, scope == local.scope else { return .unavailable(accountID: config.id) }

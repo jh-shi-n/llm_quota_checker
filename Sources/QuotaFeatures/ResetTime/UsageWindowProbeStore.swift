@@ -17,6 +17,7 @@ public final class UsageWindowProbeStore: ObservableObject {
         let generation: Int
         let email: String?
         let planType: String?
+        let ownerKey: String?
 
         /// 계정 슬롯과 설정 세대로 식별자 생성
         init(_ account: AccountSnapshot) {
@@ -26,12 +27,28 @@ public final class UsageWindowProbeStore: ObservableObject {
             generation = account.configurationGeneration
             email = account.email
             planType = account.planType
+            ownerKey = account.ownerKey
         }
     }
 
     @Published private var results: [Key: UsageWindowProbePresentationResult] = [:]
     @Published private var lastStartedAtByAccount: [Key: Date] = [:]
     @Published private var tasks: [Key: Operation] = [:]
+
+    public func runAutomatic(for account: AccountSnapshot, runner: @escaping UsageWindowProbeRunner) async -> UsageWindowProbePresentationResult {
+        var completed: UsageWindowProbePresentationResult?
+        guard let task = start(for: account, automatic: true, onFinish: { completed = $0 }, runner: runner) else {
+            let now = Date()
+            return .init(result: .init(accountID: account.id, status: .failure, startedAt: now, completedAt: now, failureCategory: .alreadyRunning))
+        }
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        guard !Task.isCancelled, let value = completed else {
+            let now = Date()
+            return .init(result: .init(accountID: account.id, status: .cancelled, startedAt: now, completedAt: now))
+        }
+        return value
+    }
+
     @Published private var confirming: Set<Key> = []
 
     /// 취소 후 재시작된 동일 계정 작업의 완료 처리 격리
@@ -82,7 +99,9 @@ public final class UsageWindowProbeStore: ObservableObject {
 
     /// 중복 실행 방지 및 화면 취소와 독립적인 Ping·한도 재조회 실행
     @discardableResult
-    package func start(for account: AccountSnapshot, runner: @escaping UsageWindowProbeRunner) -> Task<Void, Never>? {
+    package func start(for account: AccountSnapshot, automatic: Bool = false,
+                       onFinish: (@MainActor (UsageWindowProbePresentationResult) -> Void)? = nil,
+                       runner: @escaping UsageWindowProbeRunner) -> Task<Void, Never>? {
         let key = Key(account)
         let operationID = UUID()
         let logger = DiagnosticLogContext.active
@@ -96,6 +115,8 @@ public final class UsageWindowProbeStore: ObservableObject {
             return nil
         }
         let startedAt = Date()
+        let previous = (result: results[key], time: lastStartedAtByAccount[key])
+        results[key] = nil
         lastStartedAtByAccount = lastStartedAtByAccount.filter { $0.key.id != key.id || $0.key == key }
         lastStartedAtByAccount[key] = startedAt
         let task = Task { @MainActor in
@@ -114,6 +135,13 @@ public final class UsageWindowProbeStore: ObservableObject {
                 return
             }
             if presentation.result.accountID == account.id, presentation.isCurrentAccount {
+                onFinish?(presentation)
+                // A preflight skip did not send a request. Keep the last actual send intact.
+                if automatic && presentation.result.isCancelled {
+                    results[key] = previous.result
+                    lastStartedAtByAccount[key] = previous.time
+                    return
+                }
                 let resultKey: Key
                 if let refreshed = presentation.refreshedAccount, account.acceptsIdentity(of: refreshed) {
                     resultKey = Key(refreshed)

@@ -77,7 +77,9 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         checks: quotaMonitoring.checks,
         probe: { [weak self] account in
             guard let self else { return AccountDashboardDefaults.unavailableProbe(accountID: account.id, category: .notConfigured) }
-            return await self.runUsageWindowProbe(account, automatic: true)
+            return await self.preferences.services.probes.runAutomatic(for: account) { account in
+                await self.runUsageWindowProbe(account, automatic: true)
+            }
         },
         scheduled: { [weak self] alert in
             guard let self else { return }
@@ -161,16 +163,22 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
                 guard let index = preferences.visibleAccounts(accountStore.states)
                     .firstIndex(where: { $0.id == transition.accountID })
                 else { return }
-                sessionActivityDelivery.deliver(SessionActivityTransition(
+                guard let grant = container.sources.access.grants[transition.accountID],
+                      let grantID = transition.grantID, grantID == container.sources.access.grantIDs[transition.accountID],
+                      let id = transition.sessionID else { return }
+                var notice = SessionActivityTransition(
                     accountID: transition.accountID,
                     side: index < SlotLayout.perSide ? .left : .right,
-                    sessionID: transition.sessionID,
-                    agentLabel: transition.agentLabel,
-                    taskName: transition.taskName,
+                    sessionID: SessionOwner.key(user: id, workspace: transition.accountID),
+                    agentLabel: transition.agentLabel == nil ? nil : "하위 세션",
+                    taskName: nil,
                     status: transition.status,
-                    sessionTitle: transition.sessionTitle,
-                    turnID: transition.turnID
-                ))
+                    sessionTitle: grant.config.provider.displayName,
+                    turnID: SessionOwner.key(user: transition.turnID, workspace: transition.accountID)
+                )
+                notice.grantID = grantID
+                notice.agentKey = transition.agentKey
+                sessionActivityDelivery.deliver(notice)
             }
         )
         let notchLayoutManager = NotchLayoutManager(serviceStatus: serviceStatus, tokenUsagePreferences: preferences)
@@ -326,12 +334,17 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
             guard let adapter = container.sources.adapter(for: config), config.provider.capabilities.tokenUsage != nil else {
                 return .failure(.notConfigured)
             }
+            let revision = config.loginRevision
+            guard account.provider != .codex || (revision != nil && account.loginRevision == revision) else {
+                return .failure(.accountChanged)
+            }
             let result = await adapter.tokenUsage(expectedEmail: account.email)
+            guard revision == config.loginRevision else { return .failure(.accountChanged) }
             guard self.accountStore.configs.first(where: { $0.id == account.id }) == config,
                   let current = self.accountStore.state(for: account.id),
                   AccountIdentityGuard.accept(current, for: account) else { return .failure(.cancelled) }
             if case let .success(snapshot) = result, let email = account.email, snapshot.accountEmail != email {
-                return .failure(.protocolError("Account identity changed"))
+                return .failure(.accountChanged)
             }
             return result
         }
@@ -346,19 +359,18 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
                   config.configuredHome != nil,
                   self.accountStore.state(for: account.id)?.configurationGeneration == account.configurationGeneration,
                   self.accountStore.state(for: account.id)?.email == account.email else { return nil }
+            guard let owner = account.ownerKey, let revision = account.loginRevision,
+                  revision == config.loginRevision,
+                  self.accountStore.state(for: account.id)?.ownerKey == owner else {
+                return TokenUsageSnapshot(generatedAt: Date(), dailyPoints: [], availability: .unavailable, error: .ownerUnverified)
+            }
             let originalHome = config.home.resolvingSymlinksInPath()
-            let task = Task.detached(priority: .utility) {
-                await LocalTokenUsageProvider(calendar: AccountTokenUsage.reportingCalendar, historyDayCount: 1).snapshot(home: originalHome)
-            }
-            let snapshot = await withTaskCancellationHandler {
-                await task.value
-            } onCancel: {
-                task.cancel()
-            }
-            guard self.accountStore.configs.first(where: { $0.id == account.id }) == config,
-                  self.accountStore.state(for: account.id)?.configurationGeneration == account.configurationGeneration,
-                  self.accountStore.state(for: account.id)?.email == account.email else { return nil }
-            guard originalHome == config.home.resolvingSymlinksInPath() else { return nil }
+            let snapshot = await self.container.reader(account.id).read(home: originalHome, owner: owner,
+                switchedAt: self.container.switches[account.id])
+            guard self.accountStore.configs.contains(config), !Task.isCancelled, revision == config.loginRevision,
+                  let current = self.accountStore.state(for: account.id),
+                  AccountIdentityGuard.accept(current, for: account),
+                  originalHome == config.home.resolvingSymlinksInPath() else { return nil }
             return snapshot
         }
 
@@ -405,6 +417,13 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
 
         statesCancellable = accountStore.$states.sink { [weak self] states in
             if let self, !self.preferences.settingsLoadFailed, self.preferences.persistenceError == nil {
+                self.container.updateOwners(states)
+                let changed = self.container.sources.access.update(states: states, configs: self.accountStore.configs,
+                                                                   switches: self.container.switches)
+                if !changed.isEmpty {
+                    self.sessionActivityToastQueue.cancel(accountIDs: changed)
+                    Task { await sessionActivityMonitor.invalidate(changed) }
+                }
                 self.preferences.services.tokens.restore(
                     accounts: states,
                     homes: Self.configuredHomes(for: self.accountStore.configs),
@@ -476,11 +495,12 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
               config.provider == account.provider, config.connectionID == account.connectionID else {
             return .unavailable(accountID: account.id)
         }
-        let snapshot = await sessionActivityProvider.snapshot(accountID: config.id, home: config.home, provider: config.provider)
+        let snapshot = await sessionActivityProvider.snapshot(accountID: config.id, home: config.home,
+                                                              provider: config.provider, forAccountDetail: true)
         guard !Task.isCancelled, let current = accountStore.state(for: account.id),
               current.configurationGeneration == account.configurationGeneration,
               current.provider == account.provider, current.connectionID == account.connectionID,
-              !account.provider.capabilities.usesCurrentLogin || current.email == account.email else {
+              AccountIdentityGuard.accept(current, for: account) else {
             return .unavailable(accountID: account.id)
         }
         return snapshot
@@ -552,6 +572,7 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         if container.runningProbes[account.id] == ticket { container.activeProbes[account.id] = nil }
         let isCurrent = !terminating && container.runningProbes[account.id] == ticket && generation == accountStore.state(for: account.id)?.configurationGeneration
+            && accountStore.state(for: account.id).map { AccountIdentityGuard.accept($0, for: before) } == true
             && accountStore.configs.first(where: { $0.id == account.id }) == config
         guard result.isSuccess,
               isCurrent

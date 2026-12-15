@@ -77,6 +77,7 @@ public final class AppUpdateStore: ObservableObject {
     /// 수동 확인은 즉시 실행, 자동 확인은 마지막 성공 이후 24시간 간격 적용
     @discardableResult
     public func check(force: Bool = true) -> Task<Void, Never>? {
+        if AppVersion.isLocalTest { return nil }
         if let task { return task }
         if !force, let lastCheckedAt, latest != nil {
             let elapsed = now().timeIntervalSince(lastCheckedAt)

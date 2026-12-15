@@ -9,7 +9,7 @@ public enum AppUpdateState {
     /// 앱 데이터와 분리한 업데이트 상태 경로
     static var directory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("CodexQuotaMonitor/Updates", isDirectory: true)
+            .appendingPathComponent(AppVersion.dataFolder + "/Updates", isDirectory: true)
     }
 
     /// 설치 시도와 새 앱 실행을 연결하는 일회성 요청

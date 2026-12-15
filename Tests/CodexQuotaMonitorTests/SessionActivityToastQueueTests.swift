@@ -5,6 +5,24 @@ import XCTest
 
 @MainActor
 final class SessionActivityToastQueueTests: XCTestCase {
+    func testLoginChangeCancelsOnlyThatSlotsCurrentAndPendingToasts() {
+        let queue = SessionActivityToastQueue()
+        defer { queue.cancel() }
+        queue.enqueue(transition(accountID: "C1", side: .left, status: .working))
+        queue.enqueue(transition(accountID: "C2", side: .left, status: .working))
+        queue.enqueue(transition(accountID: "C1", side: .left, status: .completed))
+        queue.enqueue(transition(accountID: "C3", side: .right, status: .waiting))
+        queue.enqueue(transition(accountID: "C4", side: .right, status: .working))
+        queue.cancel(accountIDs: ["C1", "C4"])
+        XCTAssertEqual(queue.currentLeft?.transition?.accountID, "C2")
+        XCTAssertEqual(queue.currentRight?.transition?.accountID, "C3")
+        XCTAssertTrue(queue.pendingLeft.isEmpty)
+        XCTAssertTrue(queue.pendingRight.isEmpty)
+        queue.cancel(accountIDs: ["C2"])
+        XCTAssertNil(queue.currentLeft)
+        XCTAssertEqual(queue.currentRight?.transition?.accountID, "C3")
+    }
+
     /// 확인 불가 상태는 현재 알림·대기열·초과 요약에 추가하지 않는지 검증
     func testUnknownTransitionIsNotDisplayedOrQueued() async {
         let sleeper = ToastSleeperGate()

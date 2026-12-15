@@ -1,6 +1,10 @@
 import Foundation
 /// 앱 번들과 소스 실행의 일관된 버전 표시
 public enum AppVersion {
+    public static var isLocalTest: Bool {
+        Bundle.main.bundleIdentifier == "com.jh-shi-n.codexquotamonitor.localtest"
+    }
+    public static var dataFolder: String { isLocalTest ? "CodexQuotaMonitor-test" : "CodexQuotaMonitor" }
     public static let fallback = "0.8.2"
     public static var current: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? fallback

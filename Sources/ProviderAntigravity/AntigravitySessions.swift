@@ -20,7 +20,7 @@ enum AntigravitySessions {
         }
     }
 
-    static func read(home: URL, accountID: String, since: Date, now: Date = Date()) -> SessionActivitySnapshot {
+    static func read(home: URL, accountID: String, since: Date, now: Date = Date(), verifiedEmail: String? = nil) -> SessionActivitySnapshot {
         let unavailable = SessionActivitySnapshot.unavailable(accountID: accountID)
         // Foundation shortens /private/var to /var. SQLite NOFOLLOW needs a physical parent path.
         guard home.isFileURL, let parent = realpath(home.path, nil) else { return unavailable }
@@ -42,9 +42,22 @@ enum AntigravitySessions {
         defer { if let handle { sqlite3_close(handle) } }
         guard sqlite3_open_v2(path, &handle, flags, nil) == SQLITE_OK, let db = handle else { return unavailable }
         sqlite3_busy_timeout(db, 100)
+        var columns = Set<String>()
+        var info: OpaquePointer?
+        if sqlite3_prepare_v2(db, "PRAGMA table_info(conversation_summaries)", -1, &info, nil) == SQLITE_OK {
+            while sqlite3_step(info) == SQLITE_ROW {
+                if let key = sqlite3_column_text(info, 1) { columns.insert(String(cString: key)) }
+            }
+        }
+        sqlite3_finalize(info)
+        if verifiedEmail != nil && !columns.contains("account_email") {
+            // Older indexes have no per-conversation owner. A global login cannot identify a row.
+            return .empty(accountID: accountID, source: .cli)
+        }
+        let identity = verifiedEmail == nil ? "NULL" : "account_email"
         let sql = """
             SELECT conversation_id, parent_conversation_id, status, not_fully_idle,
-                   CAST(strftime('%s', last_modified_time) AS INTEGER) AS updated
+                   CAST(strftime('%s', last_modified_time) AS INTEGER) AS updated, \(identity)
             FROM conversation_summaries
             WHERE killed = 0 AND ((step_count > 0 AND updated BETWEEN ? AND ?)
                 OR status IN ('CASCADE_RUN_STATUS_RUNNING', 'CASCADE_RUN_STATUS_IN_PROGRESS'))
@@ -75,6 +88,7 @@ enum AntigravitySessions {
             let code = sqlite3_step(query)
             if code == SQLITE_DONE { break }
             guard code == SQLITE_ROW else { return unavailable }
+            if let verifiedEmail, text(5).lowercased() != verifiedEmail.lowercased() { continue }
             let id = text(0), parent = text(1)
             guard UUID(uuidString: id) != nil, seen.insert(id).inserted,
                   parent.isEmpty || UUID(uuidString: parent) != nil else { continue }

@@ -24,7 +24,7 @@ public struct LocalTokenUsageProvider: TokenUsageRangeProvider, Sendable {
     public static let defaultMaxLineBytes = defaultMaximumLineBytes
 
     private let now: @Sendable () -> Date
-    private let aggregator: TokenUsageAggregator
+    let aggregator: TokenUsageAggregator
 
     public init(
         calendar: Calendar = .autoupdatingCurrent,
@@ -124,19 +124,19 @@ public struct LocalTokenUsageProvider: TokenUsageRangeProvider, Sendable {
             error: result.error, recordedDates: recordedDates)
     }
 
-    private struct RolloutCandidate {
+    struct RolloutCandidate {
         let url: URL
         let directoryDate: Date?
     }
 
     /// 후보 파일과 전체 탐색의 완전성 상태
-    private struct RolloutScan {
+    struct RolloutScan {
         let files: [RolloutCandidate]
         let error: TokenUsageSnapshotError?
     }
 
     /// 상한 초과·탐색 실패를 부분 정상 통계와 구분하는 후보 수집
-    private func rolloutCandidates(
+    func rolloutCandidates(
         in sessionsURL: URL,
         referenceDate: Date,
         fileManager: FileManager
@@ -226,6 +226,9 @@ public struct LocalTokenUsageProvider: TokenUsageRangeProvider, Sendable {
             return
         }
         if normalizedType(root["type"]) == "session_meta", let payload = root["payload"] as? [String: Any] {
+            let owner = SessionOwner.key(user: payload["creator_user_id"] as? String, workspace: payload["creator_account_id"] as? String)
+            if owner == nil || (state.ownerKey != nil && state.ownerKey != owner) { state.ambiguousOwner = true }
+            state.ownerKey = owner
             if let id = nonemptyString(payload["id"]) { state.sessionIDs.insert(id) }
             if let parent = nonemptyString(payload["parent_thread_id"]) {
                 state.parentThreadIDs.insert(parent)
@@ -664,6 +667,8 @@ public struct LocalTokenUsageProvider: TokenUsageRangeProvider, Sendable {
 
 /// 원문을 보관하지 않는 파일별 누적 토큰·날짜 상태
 package struct TokenRolloutAccumulator: Sendable {
+    var ownerKey: String?
+    var ambiguousOwner = false
     var sessionIDs = Set<String>()
     var parentThreadIDs = Set<String>()
     var responseThreadIDs = Set<String>()

@@ -130,6 +130,24 @@ public final class SessionActivityToastQueue: ObservableObject {
         enqueue(toast, side: side)
     }
 
+    /// Drop only messages for slots whose login changed. Preserve other timers and FIFO order.
+    public func cancel(accountIDs: Set<String>) {
+        func affected(_ toast: SessionActivityToast) -> Bool {
+            guard let transition = toast.transition else { return false }
+            return accountIDs.contains(transition.accountID)
+        }
+        pendingLeft.removeAll(where: affected)
+        pendingRight.removeAll(where: affected)
+        if let currentLeft, affected(currentLeft) {
+            leftTask?.cancel()
+            finish(side: .left, generation: leftGeneration)
+        }
+        if let currentRight, affected(currentRight) {
+            rightTask?.cancel()
+            finish(side: .right, generation: rightGeneration)
+        }
+    }
+
     /// Cancels both lane tasks and clears all visible/pending messages. Task
     /// generations fence a late non-cooperative sleeper completion.
     public func cancel() {

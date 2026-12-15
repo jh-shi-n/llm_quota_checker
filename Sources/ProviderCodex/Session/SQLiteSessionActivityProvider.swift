@@ -86,11 +86,10 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
     """
 
     /// 선택 열의 존재 여부를 반영한 제한 스레드 조회문 구성
-    private static func boundedThreadProjectionSQL(modelExpression: String, reasoningEffortExpression: String) -> String {
+    private static func boundedThreadProjectionSQL(modelExpression: String, reasoningEffortExpression: String, identity: String, titles: String) -> String {
         """
     \(relatedIDsCTE)
-    SELECT t.id, t.updated_at, t.archived, t.name, t.title, t.agent_role,
-           t.agent_nickname, t.agent_path, t.thread_source, \(modelExpression), \(reasoningEffortExpression)
+    SELECT t.id, t.updated_at, t.archived, \(titles), t.thread_source, \(modelExpression), \(reasoningEffortExpression), \(identity)
     FROM threads AS t
     JOIN related_ids AS related ON related.id = t.id
     ORDER BY t.updated_at DESC, t.id ASC
@@ -113,12 +112,19 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
     private let recentActivityWindow: TimeInterval
     private let now: @Sendable () -> Date
     private let connectionProbe: (@Sendable (SQLiteSessionActivityConnectionState) async -> Void)?
+    private let verifiedOwner: String?
+    private let forAccountDetail: Bool
+    private let switchedAt: Date?
     private let projectionProbe: (@Sendable (SQLiteSessionActivityProjectionCounts) async -> Void)?
 
     public init(
         recentActivityWindow: TimeInterval = SQLiteSessionActivityProvider.defaultRecentActivityWindow,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        verifiedOwner: String? = nil, switchedAt: Date? = nil, forAccountDetail: Bool = false
     ) {
+        self.verifiedOwner = verifiedOwner
+        self.forAccountDetail = forAccountDetail
+        self.switchedAt = switchedAt
         self.recentActivityWindow = max(0, recentActivityWindow)
         self.now = now
         self.connectionProbe = nil
@@ -135,6 +141,9 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
     ) {
         self.recentActivityWindow = max(0, recentActivityWindow)
         self.now = now
+        self.verifiedOwner = nil
+        self.forAccountDetail = false
+        self.switchedAt = nil
         self.connectionProbe = connectionProbe
         self.projectionProbe = projectionProbe
     }
@@ -281,11 +290,32 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
         upperBound: TimeInterval
     ) -> [ThreadRow]? {
         let availableColumns = availableThreadColumns(database)
-        return readRows(
+        let canVerify = availableColumns.isSuperset(of: ["creator_user_id", "creator_account_id", "created_at"])
+        let titles: String
+        if verifiedOwner == nil {
+            titles = "t.name, t.title, t.agent_role, t.agent_nickname, t.agent_path"
+        } else if forAccountDetail && canVerify {
+            // Codex sometimes copies the first prompt into the default title.
+            // Keep the registered session name, but never use a prompt or preview as its label.
+            let guards = ["first_user_message", "preview"].filter(availableColumns.contains)
+            func label(_ column: String) -> String {
+                guard availableColumns.contains(column) else { return "NULL" }
+                let checks = guards.map { "trim(t.\(column)) <> trim(coalesce(t.\($0), ''))" }
+                if checks.isEmpty { return "t.\(column)" }
+                return "CASE WHEN \(checks.joined(separator: " AND ")) THEN t.\(column) END"
+            }
+            let title = guards.count == 2 ? label("title") : "NULL"
+            titles = "\(label("name")), \(title), t.agent_role, t.agent_nickname, t.agent_path"
+        } else {
+            titles = "NULL, NULL, NULL, NULL, NULL"
+        }
+        let rows: [ThreadRow]? = readRows(
             database,
             sql: Self.boundedThreadProjectionSQL(
                 modelExpression: availableColumns.contains("model") ? "t.model" : "NULL",
-                reasoningEffortExpression: availableColumns.contains("reasoning_effort") ? "t.reasoning_effort" : "NULL"
+                reasoningEffortExpression: availableColumns.contains("reasoning_effort") ? "t.reasoning_effort" : "NULL",
+                identity: canVerify && verifiedOwner != nil ? "t.creator_user_id, t.creator_account_id, t.created_at" : "NULL, NULL, NULL",
+                titles: titles
             ),
             bind: { statement in
                 self.bindActivityBounds(
@@ -297,19 +327,30 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
             }
         ) { statement in
             guard let id = text(statement, index: 0) else { return nil }
+            let ownerKey = SessionOwner.key(user: text(statement, index: 11), workspace: text(statement, index: 12))
+            let canReadLabels = verifiedOwner == nil || (forAccountDetail && ownerKey == verifiedOwner)
             return ThreadRow(
                 id: id,
                 updatedAt: timestamp(statement, index: 1),
                 archived: sqlite3_column_int(statement, 2) != 0,
-                name: text(statement, index: 3),
-                title: text(statement, index: 4),
-                role: text(statement, index: 5),
-                nickname: text(statement, index: 6),
-                agentPath: text(statement, index: 7),
+                name: canReadLabels ? text(statement, index: 3) : nil,
+                title: canReadLabels ? text(statement, index: 4) : nil,
+                role: canReadLabels ? text(statement, index: 5) : nil,
+                nickname: canReadLabels ? text(statement, index: 6) : nil,
+                agentPath: canReadLabels ? text(statement, index: 7) : nil,
                 source: text(statement, index: 8),
                 model: text(statement, index: 9),
-                reasoningEffort: text(statement, index: 10)
+                reasoningEffort: text(statement, index: 10),
+                ownerKey: ownerKey,
+                created: timestamp(statement, index: 13)
             )
+        }
+        guard let verifiedOwner else { return rows }
+        return rows?.filter { row in
+            guard row.ownerKey == verifiedOwner else { return false }
+            if let switchedAt, (row.created ?? .distantPast) < switchedAt,
+               (row.updatedAt ?? .distantFuture) >= switchedAt { return false }
+            return true
         }
     }
 
@@ -393,7 +434,11 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
             threadsByID[thread.id] = thread
         }
 
-        let orderedEdges = edges.sorted(by: edgeComesBefore)
+        let parents = Dictionary(grouping: edges, by: \.childID)
+        let orderedEdges = edges.filter { edge in
+            verifiedOwner == nil || (threadsByID[edge.parentID] != nil && threadsByID[edge.childID] != nil
+                && Set(parents[edge.childID, default: []].map(\.parentID)).count == 1)
+        }.sorted(by: edgeComesBefore)
         var edgesByParent: [String: [EdgeRow]] = [:]
         for edge in orderedEdges {
             edgesByParent[edge.parentID, default: []].append(edge)
@@ -637,6 +682,8 @@ private struct ThreadRow {
     let source: String?
     let model: String?
     let reasoningEffort: String?
+    let ownerKey: String?
+    let created: Date?
 }
 
 private struct RootCandidate {

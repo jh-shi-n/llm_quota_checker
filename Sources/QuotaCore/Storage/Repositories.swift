@@ -37,6 +37,8 @@ public struct StoredQuota: Codable, Equatable, Sendable {
     public package(set) var modelResetEvidence: [String: ResetTimeEvidence]?
     public let additionalWindows: [QuotaWindow]?
     public let hasNoFixedLimit: Bool?
+    public let ownerKey: String?
+    public let loginRevision: String?
     public let provider: AccountProvider?
 
     public var primaryUsedPercent: Double? { usedPercent }
@@ -60,7 +62,7 @@ public struct StoredQuota: Codable, Equatable, Sendable {
         secondaryResetEvidence: ResetTimeEvidence? = nil,
         modelResetEvidence: [String: ResetTimeEvidence]? = nil,
         additionalWindows: [QuotaWindow]? = nil, hasNoFixedLimit: Bool? = nil,
-        provider: AccountProvider? = .codex
+        provider: AccountProvider? = .codex, ownerKey: String? = nil, loginRevision: String? = nil
     ) {
         self.usedPercent = usedPercent.map(AccountSnapshot.clampPercent)
         self.remainingPercent = remainingPercent.map(AccountSnapshot.clampPercent)
@@ -80,6 +82,8 @@ public struct StoredQuota: Codable, Equatable, Sendable {
         self.additionalWindows = additionalWindows
         self.hasNoFixedLimit = hasNoFixedLimit
         self.provider = provider
+        self.ownerKey = ownerKey
+        self.loginRevision = loginRevision
     }
 }
 

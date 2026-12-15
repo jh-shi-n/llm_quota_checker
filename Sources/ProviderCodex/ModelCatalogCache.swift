@@ -10,7 +10,7 @@ public final class ModelCatalogCache: @unchecked Sendable {
     private var keys = [String: URL]()
 
     public init(directory: URL = (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-        ?? FileManager.default.temporaryDirectory).appendingPathComponent("CodexQuotaMonitor")) {
+        ?? FileManager.default.temporaryDirectory).appendingPathComponent(AppVersion.dataFolder)) {
         root = directory
     }
 

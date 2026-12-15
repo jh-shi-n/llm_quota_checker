@@ -10,6 +10,8 @@ public struct SessionActivityTransition: Equatable, Sendable, Identifiable {
     public let sessionID: String?
     public let sessionTitle: String?
     public let turnID: String?
+    package var grantID: UUID?
+    package var agentKey: String?
     public let agentLabel: String?
     public let taskName: String?
     public let status: SessionActivityStatus
@@ -18,12 +20,12 @@ public struct SessionActivityTransition: Equatable, Sendable, Identifiable {
         var fields = [
             accountID,
             side.rawValue,
-            sessionID ?? "",
-            agentLabel ?? "",
-            taskName ?? "",
+            SessionOwner.key(user: sessionID, workspace: accountID) ?? "",
+            agentLabel == nil ? "main" : agentKey ?? "agent",
+            grantID?.uuidString ?? "",
             status.rawValue,
         ]
-        if let turnID { fields.append(turnID) }
+        if let key = SessionOwner.key(user: turnID, workspace: accountID) { fields.append(key) }
         return fields.joined(separator: "|")
     }
 
@@ -136,6 +138,15 @@ public actor SessionActivityMonitor {
     /// Replaces configured homes while retaining baselines only for accounts
     /// whose standardized home is unchanged. In-flight old results are
     /// discarded by the configuration revision check.
+    public func invalidate(_ slots: Set<String>) {
+        configurationRevision += 1
+        for id in slots {
+            currentSnapshots[id] = nil
+            comparisonSnapshots[id] = nil
+            needsRecoveryBaseline.insert(id)
+        }
+    }
+
     public func reconfigure(accounts newAccounts: [AccountConfig]) {
         configurationRevision += 1
         let oldByID = Dictionary(accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -147,7 +158,8 @@ public actor SessionActivityMonitor {
         for (id, snapshot) in currentSnapshots {
             guard let oldConfig = oldByID[id],
                   let newConfig = newByID[id],
-                  oldConfig.home == newConfig.home else {
+                  oldConfig.home == newConfig.home, oldConfig.provider == newConfig.provider,
+                  oldConfig.connectionID == newConfig.connectionID else {
                 continue
             }
             preservedSnapshots[id] = snapshot
@@ -156,7 +168,8 @@ public actor SessionActivityMonitor {
         for (id, snapshot) in comparisonSnapshots {
             guard let oldConfig = oldByID[id],
                   let newConfig = newByID[id],
-                  oldConfig.home == newConfig.home else {
+                  oldConfig.home == newConfig.home, oldConfig.provider == newConfig.provider,
+                  oldConfig.connectionID == newConfig.connectionID else {
                 continue
             }
             preservedComparisons[id] = snapshot
@@ -299,19 +312,34 @@ public actor SessionActivityMonitor {
             return
         }
 
-        let previous = comparisonSnapshots[account.id]
+        let candidate = comparisonSnapshots[account.id]
+        let previous = candidate?.snapshot.grantID == snapshot.grantID ? candidate : nil
         let isRecovery = needsRecoveryBaseline.remove(account.id) != nil
-        comparisonSnapshots[account.id] = Comparison(snapshot: snapshot, polledAt: polledAt)
+        // A bounded tail can temporarily miss the active turn. Retain its identity until a real change.
+        let prior = Dictionary((previous?.snapshot.sessions ?? []).map { ($0.id, $0) }, uniquingKeysWith: { lhs, _ in lhs })
+        let sessions = snapshot.sessions.map { session in
+            guard session.turnID == nil, session.status == .working,
+                  let old = prior[session.id], old.status == .working, let turn = old.turnID else { return session }
+            return SessionActivityMainSession(threadID: session.id, source: session.source, taskName: session.taskName,
+                status: session.status, agents: session.agents, isActive: session.isActive,
+                lastActivityAt: session.lastActivityAt, turnID: turn, turnEventAt: old.turnEventAt,
+                model: session.model, reasoningEffort: session.reasoningEffort)
+        }
+        var normalized = SessionActivitySnapshot(accountID: account.id, state: snapshot.state,
+                                                 sessions: sessions, source: snapshot.source)
+        normalized.grantID = snapshot.grantID
+        comparisonSnapshots[account.id] = Comparison(snapshot: normalized, polledAt: polledAt)
         guard let previous, !isRecovery else { return }
 
-        for transition in Self.transitions(
+        for var transition in Self.transitions(
             from: previous.snapshot,
-            to: snapshot,
+            to: normalized,
             account: account,
             since: previous.polledAt
         ) {
             guard isGenerationCurrent(generation, revision: revision),
                   !Task.isCancelled else { return }
+            transition.grantID = snapshot.grantID
             await onTransition(transition)
         }
     }
@@ -437,7 +465,7 @@ public actor SessionActivityMonitor {
                         account: account,
                         sessionID: sessionID,
                         sessionTitle: sessionTitle,
-                        agentLabel: agent.displayName,
+                        agentID: agent.threadID, agentLabel: agent.displayName,
                         taskName: agent.taskName,
                         status: agent.status
                     )
@@ -452,7 +480,7 @@ public actor SessionActivityMonitor {
                     account: account,
                     sessionID: sessionID,
                     sessionTitle: sessionTitle,
-                    agentLabel: agent.displayName,
+                    agentID: agent.threadID, agentLabel: agent.displayName,
                     taskName: agent.taskName,
                     status: .unknown
                 )
@@ -466,11 +494,12 @@ public actor SessionActivityMonitor {
         account: AccountConfig,
         sessionID: String?,
         sessionTitle: String?,
+        agentID: String,
         agentLabel: String,
         taskName: String,
         status: SessionActivityStatus
     ) -> SessionActivityTransition {
-        SessionActivityTransition(
+        var result = SessionActivityTransition(
             accountID: account.id,
             side: account.position,
             sessionID: sessionID,
@@ -479,6 +508,8 @@ public actor SessionActivityMonitor {
             status: status,
             sessionTitle: sessionTitle
         )
+        result.agentKey = SessionOwner.key(user: agentID, workspace: account.id)
+        return result
     }
 
     private static func normalizedAccounts(_ input: [AccountConfig]) -> [AccountConfig] {

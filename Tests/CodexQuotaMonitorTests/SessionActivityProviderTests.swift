@@ -6,6 +6,61 @@ import SQLite3
 import XCTest
 
 final class SessionActivityProviderTests: XCTestCase {
+    func testOwnerFilteringExcludesOtherWorkspaceSessions() async throws {
+        let home = try makeTemporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try makeDatabase(at: home, threads: [
+            .init(id: "a", updatedAt: 1_999_920, archived: false, name: "first", title: "chosen", role: nil, nickname: nil, source: "cli"),
+            .init(id: "b", updatedAt: 1_999_920, archived: false, name: "other", role: nil, nickname: nil, source: "cli")
+        ], edges: [])
+        try execute("""
+            ALTER TABLE threads ADD COLUMN creator_user_id TEXT DEFAULT 'u';
+            ALTER TABLE threads ADD COLUMN creator_account_id TEXT DEFAULT 'a';
+            ALTER TABLE threads ADD COLUMN created_at REAL DEFAULT 1999910;
+            UPDATE threads SET creator_account_id='b' WHERE id='b';
+            """, at: home)
+        let owner = try XCTUnwrap(SessionOwner.key(user: "u", workspace: "a"))
+        let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) },
+                                                     verifiedOwner: owner)
+        let result = await provider.snapshot(accountID: "C1", home: home)
+        XCTAssertEqual(result.sessions.map(\.id), ["a"])
+        XCTAssertEqual(result.sessions.first?.title, "Codex session")
+    }
+
+    func testVerifiedDetailRestoresSessionNameWithoutExposingPromptsOrOtherWorkspaces() async throws {
+        let home = try makeTemporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try makeDatabase(at: home, threads: [
+            .init(id: "a", updatedAt: 1_999_920, archived: false, name: "Renamed", title: "Original", role: nil, nickname: nil, source: "cli"),
+            .init(id: "b", updatedAt: 1_999_920, archived: false, name: "Other", role: nil, nickname: nil, source: "cli"),
+            .init(id: "c", updatedAt: 1_999_920, archived: false, name: nil, title: "Safe title", role: nil, nickname: nil, source: "cli"),
+            .init(id: "d", updatedAt: 1_999_920, archived: false, name: " first input ", title: "preview text", role: nil, nickname: nil, source: "cli"),
+            .init(id: "child", updatedAt: 1_999_922, archived: false, name: "Task", role: "Worker", nickname: "Nora", source: "subagent")
+        ], edges: [.init(parent: "a", child: "child", status: "running")])
+        try execute("""
+            ALTER TABLE threads ADD COLUMN creator_user_id TEXT DEFAULT 'u';
+            ALTER TABLE threads ADD COLUMN creator_account_id TEXT DEFAULT 'a';
+            ALTER TABLE threads ADD COLUMN created_at REAL DEFAULT 1999910;
+            ALTER TABLE threads ADD COLUMN first_user_message TEXT DEFAULT 'first input';
+            ALTER TABLE threads ADD COLUMN preview TEXT DEFAULT 'preview text';
+            UPDATE threads SET creator_account_id='b' WHERE id='b';
+            """, at: home)
+        let owner = try XCTUnwrap(SessionOwner.key(user: "u", workspace: "a"))
+        for detail in [false, true, false] {
+            let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) },
+                                                        verifiedOwner: owner, forAccountDetail: detail)
+            let result = await provider.snapshot(accountID: "C1", home: home)
+            let names = Dictionary(uniqueKeysWithValues: result.sessions.map { ($0.id, $0.title) })
+            XCTAssertEqual(Set(names.keys), ["a", "c", "d"])
+            XCTAssertEqual(names["a"], detail ? "Renamed" : "Codex session")
+            XCTAssertEqual(names["c"], detail ? "Safe title" : "Codex session")
+            XCTAssertEqual(names["d"], "Codex session")
+            let child = try XCTUnwrap(result.sessions.first { $0.id == "a" }?.agents.first)
+            XCTAssertEqual(child.displayName, detail ? "Nora" : "Agent")
+            XCTAssertEqual(child.taskName, detail ? "Task" : "Agent")
+        }
+    }
+
     func testSupportedLocalSourcesReturnEveryRootAndExcludeWebAndUnknown() async throws {
         let home = try makeTemporaryHome()
         try makeDatabase(

@@ -72,6 +72,7 @@ public struct CLIActivitySection: View {
                 loader: loadSessionActivity,
                 onSnapshot: { loaded in
                     guard !Task.isCancelled else { return }
+                    if loaded.state == .unavailable { presentationModel.reset() }
                     snapshot = loaded
                     presentationModel.update(snapshot: loaded)
                     isLoading = false
@@ -110,11 +111,13 @@ public struct CLIActivitySection: View {
         let connection: UUID?
         let generation: Int
         let currentLogin: String?
+        let owner: String?
+        let loginRevision: String?
     }
 
     private var scope: Scope {
         Scope(id: account.id, connection: account.connectionID, generation: account.configurationGeneration,
-              currentLogin: account.provider.capabilities.usesCurrentLogin ? account.email : nil)
+              currentLogin: account.email, owner: account.ownerKey, loginRevision: account.loginRevision)
     }
 
     private struct LinkRequest: Equatable {

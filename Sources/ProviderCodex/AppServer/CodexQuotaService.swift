@@ -4,6 +4,8 @@ import Foundation
 /// A quota snapshot containing the rolling five-hour primary quota and the
 /// overall secondary quota when the server supplies it.
 public struct CodexQuota: Equatable, Sendable {
+    var ownerKey: String?
+    var loginRevision: String?
     public var usageAccess: CodexUsageAccess?
     var hasQuotaWindows = true
     public var primaryWindowMinutes: Double?
@@ -167,10 +169,16 @@ public struct CodexQuotaService: Sendable {
         await report(for: config).result
     }
 
+    private struct Identity: Sendable {
+        let email: String
+        let plan: String?
+        let ownerKey: String?
+        let loginRevision: String?
+    }
+
     private struct Report: Sendable {
         var result: Result<CodexQuota, CodexQuotaServiceError>
-        var email: String?
-        var plan: String?
+        var identity: Identity?
     }
 
     private func report(for config: AccountConfig) async -> Report {
@@ -194,16 +202,20 @@ public struct CodexQuotaService: Sendable {
     }
 
     private func reportSync(for config: AccountConfig, cancellation: CodexQuotaFetchCancellation?) -> Report {
-        var identity: (email: String, plan: String?)?
+        var identity: Identity?
         let result = fetchSync(for: config, cancellation: cancellation, identity: &identity)
-        return Report(result: result, email: identity?.email, plan: identity?.plan)
+        // The limits request can fail after account/read succeeded. Never reuse a stale login.
+        if let identity, identity.loginRevision != config.loginRevision, cancellation?.isCancelled != true {
+            return Report(result: .failure(.accountChanged))
+        }
+        return Report(result: result, identity: identity)
     }
 
     /// 취소 token을 확인하며 동기 프로토콜 조회 수행
     private func fetchSync(
         for config: AccountConfig,
         cancellation: CodexQuotaFetchCancellation?,
-        identity: inout (email: String, plan: String?)?
+        identity: inout Identity?
     ) -> Result<CodexQuota, CodexQuotaServiceError> {
         guard cancellation?.isCancelled != true else { return .failure(.cancelled) }
         guard config.isConfigured else {
@@ -235,6 +247,7 @@ public struct CodexQuotaService: Sendable {
             try validateResponse(initializeResponse, requestName: "initialize")
 
             // Read identity before requesting limits so a timeout cannot discard a verified account.
+            let revision = config.loginRevision
             for request in CodexProtocol.accountRequests { try process.send(request) }
             guard let accountResponse = try process.readResponses(for: [1], until: deadline)[1] else {
                 throw CodexQuotaServiceError.timeout
@@ -242,7 +255,8 @@ public struct CodexQuotaService: Sendable {
             try validateResponse(accountResponse, requestName: "account/read")
             if let account = accountResponse.result?.objectValue?["account"]?.objectValue,
                let email = account["email"]?.stringValue, !email.isEmpty {
-                identity = (email, account["planType"]?.stringValue)
+                identity = Identity(email: email, plan: account["planType"]?.stringValue,
+                                    ownerKey: Self.owner(accountResponse), loginRevision: revision)
             }
             if cancellation?.isCancelled == true { throw CodexProcessError.cancelled }
             try process.send(CodexProtocol.rateLimitsRequest)
@@ -252,7 +266,14 @@ public struct CodexQuotaService: Sendable {
             try validateResponse(rateLimitsResponse, requestName: "account/rateLimits/read")
 
             if cancellation?.isCancelled == true { throw CodexProcessError.cancelled }
-            return .success(try parseQuota(accountResponse: accountResponse, rateLimitsResponse: rateLimitsResponse))
+            var value = try parseQuota(accountResponse: accountResponse, rateLimitsResponse: rateLimitsResponse)
+            guard config.loginRevision == revision else {
+                identity = nil
+                return .failure(.accountChanged)
+            }
+            value.loginRevision = revision
+            value.ownerKey = Self.owner(accountResponse)
+            return .success(value)
         } catch let error as CodexQuotaServiceError {
             return .failure(cancellation?.isCancelled == true ? .cancelled : error)
         } catch let error as CodexProcessError {
@@ -308,7 +329,9 @@ public struct CodexQuotaService: Sendable {
             guard cancellation?.isCancelled != true else { throw CodexProcessError.cancelled }
             guard let result = response.result else { throw CodexQuotaServiceError.malformedResponse("Missing usage result") }
             let email = accountResponse.result?.objectValue?["account"]?.objectValue?["email"]?.stringValue
-            return .success(try AccountTokenUsage(result: result, accountEmail: email))
+            var usage = try AccountTokenUsage(result: result, accountEmail: email)
+            usage.ownerKey = Self.owner(accountResponse)
+            return .success(usage)
         } catch let error as CodexQuotaServiceError { return .failure(error) }
         catch let error as CodexProcessError { return .failure(map(error)) }
         catch { return .failure(.transport(error.localizedDescription)) }
@@ -353,6 +376,8 @@ public struct CodexQuotaService: Sendable {
                 errorMessage: quota.usageAccess?.message
             )
             state.hasNoFixedLimit = !quota.hasQuotaWindows && quota.usageAccess?.isBlocked != true
+            state.ownerKey = quota.ownerKey
+            state.loginRevision = quota.loginRevision
             state.codexUsageAccess = quota.usageAccess
             return state
         case let .failure(error):
@@ -377,12 +402,17 @@ public struct CodexQuotaService: Sendable {
             case .processCrashed, .malformedResponse, .protocolError, .transport, .cancelled:
                 status = .error
             }
-            return AccountSnapshot(
+            var state = AccountSnapshot(
                 id: config.id,
-                email: report.email, planType: report.plan,
+                email: report.identity?.email, planType: report.identity?.plan,
                 status: status,
                 errorMessage: error.localizedDescription
             )
+            if status == .timeout || status == .error {
+                state.ownerKey = report.identity?.ownerKey
+                state.loginRevision = report.identity?.loginRevision
+            }
+            return state
         }
     }
 
@@ -398,6 +428,12 @@ public struct CodexQuotaService: Sendable {
         guard message.hasResult else {
             throw CodexQuotaServiceError.malformedResponse("Missing result for \(requestName)")
         }
+    }
+
+    private static func owner(_ response: CodexMessage) -> String? {
+        let fields = response.result?.objectValue
+        return SessionOwner.key(user: fields?["userId"]?.stringValue,
+            workspace: fields?["workspaceRouting"]?.objectValue?["chatgptAccountId"]?.stringValue)
     }
 
     private func parseQuota(

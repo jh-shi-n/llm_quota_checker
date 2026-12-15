@@ -43,7 +43,7 @@ struct AccountTokenUsageView: View {
                 + (store.hasFailed(for: account) ? "\n로컬 집계 실패 · 마지막 정상 결과가 있으면 유지합니다." : "")
         }
         var lines = [
-            "당일 사용량: 서버 값을 우선 표기, 0이거나 값을 받아오지 못할 경우 로컬 사용량 표기",
+            "당일 서버 사용량이 제공되지 않을 때만 해당 계정의 로컬 사용량을 표시합니다.",
             "해당 앱과 연결된 계정의 기록을 이용합니다.",
             "날짜는 UTC 기준이며, 미제공 내역은 0과 구분합니다."
         ]
@@ -133,10 +133,10 @@ struct AccountTokenUsageView: View {
         }
         .environment(\.calendar, AccountUsageCalendar.calendar)
         .environment(\.timeZone, AccountUsageCalendar.calendar.timeZone)
-        .task(id: "\(account.id)-\(account.configurationGeneration)-\(account.email ?? "")") {
+        .task(id: "\(account.id)-\(account.configurationGeneration)-\(account.email ?? "")-\(account.ownerKey ?? "")-\(account.planType ?? "")") {
             await store.refresh(for: account)?.value
         }
-        .onChange(of: "\(account.id)-\(account.configurationGeneration)-\(account.email ?? "")") { _, _ in
+        .onChange(of: "\(account.id)-\(account.configurationGeneration)-\(account.email ?? "")-\(account.ownerKey ?? "")-\(account.planType ?? "")") { _, _ in
             selectedDate = nil
             weekOffset = 0
             isUsageHelpPresented = false

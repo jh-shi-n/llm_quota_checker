@@ -257,7 +257,8 @@ public final class AutomaticResetPingCoordinator {
 
     /// A transient failure may retry identity verification, never authorize sending a Ping.
     private func canContinue(_ expected: AccountSnapshot, _ current: AccountSnapshot) -> Bool {
-        guard expected.provider == current.provider, expected.connectionID == current.connectionID else { return false }
+        guard expected.provider == current.provider, expected.connectionID == current.connectionID,
+              current.ownerKey == nil || current.ownerKey == expected.ownerKey else { return false }
         if current.status == .timeout || current.status == .error || current.status == .loading {
             return expected.id == current.id && expected.configurationGeneration == current.configurationGeneration
                 && (current.email == nil || current.email == expected.email)

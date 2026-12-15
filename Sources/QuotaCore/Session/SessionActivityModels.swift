@@ -436,6 +436,8 @@ public extension SessionActivityMainSession {
 }
 
 public struct SessionActivitySnapshot: Equatable, Sendable {
+    /// Ephemeral grant identity used to separate notification baselines after a login switch.
+    package var grantID: UUID?
     public let accountID: String
     public let state: SessionActivitySnapshotState
     public let source: SessionActivitySource

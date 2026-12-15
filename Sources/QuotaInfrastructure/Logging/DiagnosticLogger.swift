@@ -84,7 +84,7 @@ public final class DiagnosticLogger: DiagnosticSink, @unchecked Sendable {
         timerEnabled: Bool = true
     ) {
         let resolvedDirectory = (directory ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/CodexQuotaMonitor", isDirectory: true)).standardizedFileURL
+            .appendingPathComponent("Library/Logs/" + AppVersion.dataFolder, isDirectory: true)).standardizedFileURL
         self.directory = resolvedDirectory
         self.processStorageLock = Self.processLocks.lock(for: resolvedDirectory.path)
         self.now = now

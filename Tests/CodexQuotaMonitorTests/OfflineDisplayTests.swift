@@ -147,9 +147,16 @@ final class OfflineDisplayTests: XCTestCase {
             let tokenDatabase = fixture.root.appendingPathComponent("usage.sqlite")
             let updated = Date().addingTimeInterval(-60)
             let expired = updated.addingTimeInterval(30)
+            let owner = provider == .codex ? SessionOwner.key(user: "u", workspace: "w") : nil
+            if provider == .codex {
+                try FileManager.default.createDirectory(at: fixture.home, withIntermediateDirectories: true)
+                try Data().write(to: fixture.configs[0].authFile)
+            }
             try SQLiteQuotaSnapshotStore(databaseURL: database).save([fixture.home.path: .init(
-                usedPercent: 73, resetAt: expired, lastUpdated: updated, email: "first", provider: provider)])
-            let usage = try fixture.usage(total: 120)
+                usedPercent: 73, resetAt: expired, lastUpdated: updated, email: "first", provider: provider,
+                ownerKey: owner, loginRevision: fixture.configs[0].loginRevision)])
+            var usage = try fixture.usage(total: 120)
+            usage.ownerKey = owner
             try SQLiteAccountTokenUsageStore(databaseURL: tokenDatabase).save(usage, home: fixture.home.path)
             let preferences = fixture.makePreferences(database: database)
             let store = AccountSnapshotStore(configs: fixture.configs, preferencesStore: preferences, networkState: .pending)

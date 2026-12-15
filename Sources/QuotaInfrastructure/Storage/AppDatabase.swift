@@ -44,6 +44,14 @@ package final class AppDatabase: @unchecked Sendable {
             default: throw CocoaError(.fileWriteUnknown)
             }
         }
+        if try run("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'") {
+            if try run("SELECT 1 FROM meta WHERE key='schema_version' AND value NOT IN ('1','2')") {
+                throw CocoaError(.fileReadUnsupportedScheme)
+            }
+            if try run("SELECT 1 FROM meta WHERE key='schema_version' AND value='1'") {
+                try backupVersionOne(db)
+            }
+        }
         _ = try run("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         let migrated = try run("SELECT 1 FROM meta WHERE key='migrated' AND value='1'")
         let old = url.deletingLastPathComponent().appendingPathComponent("token-usage.sqlite")
@@ -75,9 +83,30 @@ package final class AppDatabase: @unchecked Sendable {
                 }
             }
         }
-        _ = try run("INSERT OR REPLACE INTO meta VALUES ('schema_version','1'),('migrated','1')")
+        _ = try run("INSERT OR REPLACE INTO meta VALUES ('schema_version','2'),('migrated','1')")
         _ = try run("COMMIT")
         ready = true
         self.connections = nil
+    }
+
+    /// Copy a consistent snapshot including committed WAL pages before changing v1.
+    /// V2 keeps the table layout and adds owner metadata to the versioned payloads.
+    private func backupVersionOne(_ db: OpaquePointer) throws {
+        let backup = url.appendingPathExtension("v1.bak")
+        let temp = url.appendingPathExtension(UUID().uuidString)
+        try PrivateSQLiteFiles.prepare(temp)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        var target: OpaquePointer?
+        defer { if let target { sqlite3_close(target) } }
+        guard let physical = realpath(temp.deletingLastPathComponent().path, nil) else { throw CocoaError(.fileWriteUnknown) }
+        defer { free(physical) }
+        let path = String(cString: physical) + "/" + temp.lastPathComponent
+        guard sqlite3_open_v2(path, &target, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
+              let handle = sqlite3_backup_init(target, "main", db, "main") else { throw CocoaError(.fileWriteUnknown) }
+        let code = sqlite3_backup_step(handle, -1)
+        guard sqlite3_backup_finish(handle) == SQLITE_OK, code == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
+        if !FileManager.default.fileExists(atPath: backup.path) {
+            try FileManager.default.moveItem(at: temp, to: backup)
+        }
     }
 }

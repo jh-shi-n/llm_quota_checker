@@ -48,6 +48,7 @@ package struct SessionProcess: Equatable, Sendable {
 
     /// Follow shell/launcher layers, stopping at the nearest recognized CLI.
     package func links(thread: String, targets: [String: @Sendable (String) -> Bool],
+                       verified: [Int32: (process: SessionProcess, id: String, label: String, status: SessionActivityStatus)]? = nil,
                        children: (Int32) -> [Self] = Self.children) -> [SessionActivityAgent] {
         var seen: Set<Int32> = [pid]
         var result = [SessionActivityAgent]()
@@ -57,6 +58,12 @@ package struct SessionProcess: Equatable, Sendable {
                 guard seen.insert(child.pid).inserted else { continue }
                 let matches = targets.filter { $0.value(child.executable) }
                 if matches.count == 1, let label = matches.keys.first {
+                    if let verified {
+                        guard let target = verified[child.pid], target.process == child else { continue }
+                        result.append(.init(threadID: target.id, parentThreadID: thread, taskName: target.label,
+                                            status: target.status, isExternal: true))
+                        continue
+                    }
                     let id = "external:\(thread):\(child.pid):\(child.started)"
                     result.append(SessionActivityAgent(threadID: id, parentThreadID: thread,
                                                        taskName: label, status: .working, isExternal: true))

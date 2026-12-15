@@ -57,6 +57,7 @@ public enum AppErrorCode: String, CaseIterable, Codable, Sendable {
     case tokenRead = "TOK-006"
     case tokenCancelled = "TOK-007"
     case tokenReadLimit = "TOK-008"
+    case tokenOwner = "TOK-009"
     case quotaCacheRead = "DB-001"
     case quotaCacheWrite = "DB-002"
     case tokenCacheRead = "DB-003"
@@ -270,6 +271,7 @@ extension TokenUsageSnapshotError: AppErrorCodeProviding {
         case .fileLimitExceeded: .tokenFileLimit
         case .rolloutReadFailed: .tokenRead
         case .cancelled: .tokenCancelled
+        case .ownerUnverified: .tokenOwner
         case .readLimitExceeded: .tokenReadLimit
         }
     }

@@ -6,6 +6,32 @@ import Foundation
 import XCTest
 
 final class CodexQuotaServiceTests: XCTestCase {
+    func testLimitTimeoutRetainsWorkspaceOnlyWhileLoginIsUnchanged() throws {
+        let home = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = AccountConfig(id: "C1", home: home, position: .left)
+        try Data("{}".utf8).write(to: config.authFile)
+        let responses = [
+            0: CodexMessage(id: 0, result: .object([:])),
+            1: CodexMessage(id: 1, result: .object([
+                "account": .object(["email": .string("user@test"), "planType": .string("team")]),
+                "userId": .string("user"), "workspaceRouting": .object(["chatgptAccountId": .string("workspace")])
+            ]))
+        ]
+        let transport = RecordingTransport(responses: responses)
+        let service = CodexQuotaService(locator: FixedCodexLocator(url: home.appendingPathComponent("codex")),
+                                        processFactory: { transport })
+        let timeout = service.stateSync(for: config)
+        XCTAssertEqual(timeout.status, .timeout)
+        XCTAssertEqual(timeout.ownerKey, SessionOwner.key(user: "user", workspace: "workspace"))
+        XCTAssertEqual(timeout.loginRevision, config.loginRevision)
+        transport.beforeLimits = { try Data("changed".utf8).write(to: config.authFile, options: .atomic) }
+        let changed = service.stateSync(for: config)
+        XCTAssertEqual(changed.status, .loginRequired)
+        XCTAssertNil(changed.email)
+        XCTAssertNil(changed.ownerKey)
+    }
+
     func testVerifiedIdentitySurvivesOnlyLimitFailureAndMissingBucketIsNotUnlimited() throws {
         let home = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: home) }
@@ -655,6 +681,7 @@ private struct FixedCodexLocator: CodexLocating {
 }
 
 private final class RecordingTransport: CodexProcessTransport, @unchecked Sendable {
+    var beforeLimits: (() throws -> Void)?
     let responses: [Int: CodexMessage]
     let responsesByRequestIDs: [Set<Int>: [Int: CodexMessage]]
     let launchError: CodexProcessError?
@@ -685,6 +712,7 @@ private final class RecordingTransport: CodexProcessTransport, @unchecked Sendab
     }
 
     func readResponses(for ids: Set<Int>, until deadline: Date) throws -> [Int: CodexMessage] {
+        if ids == [2] { try beforeLimits?() }
         readIDs.append(ids.sorted())
         if let readError { throw readError }
         if let responses = responsesByRequestIDs[ids] { return responses }

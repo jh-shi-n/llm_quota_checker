@@ -9,6 +9,6 @@ public enum AccountIdentityGuard {
         if allowInitialIdentity && expected.status == .loading && expected.email == nil && expected.planType == nil {
             return true
         }
-        return expected.email == result.email && expected.planType == result.planType
+        return expected.ownerKey == result.ownerKey && expected.email == result.email && expected.planType == result.planType
     }
 }

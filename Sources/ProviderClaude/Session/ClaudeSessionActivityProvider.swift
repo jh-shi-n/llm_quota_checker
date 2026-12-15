@@ -22,7 +22,9 @@ public struct ClaudeSessionActivityProvider: SessionActivityProvider {
     }
 
     /// JSON 허용 필드·파일 크기·프로세스 생존·세션 ID 검증
-    public func read(accountID: String, home: URL, now: Date = Date()) -> SessionActivitySnapshot {
+    public func read(accountID: String, home: URL, now: Date = Date(), verifiedEmail: String? = nil) -> SessionActivitySnapshot {
+        let owner = verifiedEmail.flatMap { ClaudeTranscriptMetadata.owner(home: home, email: $0) }
+        if verifiedEmail != nil && owner == nil { return .unavailable(accountID: accountID) }
         let directory = home.appendingPathComponent("sessions")
         guard FileManager.default.fileExists(atPath: directory.path) else { return .empty(accountID: accountID, source: .cli) }
         do {
@@ -41,6 +43,7 @@ public struct ClaudeSessionActivityProvider: SessionActivityProvider {
                       isAlive(pid, object["procStart"] as? String),
                       let id = object["sessionId"] as? String, UUID(uuidString: id) != nil,
                       seen.insert(id).inserted else { continue }
+                if let owner, !ClaudeTranscriptMetadata.matchesOwner(home: home, sessionID: id, owner: owner) { continue }
                 let status: SessionActivityStatus
                 switch object["status"] as? String {
                 case "busy": status = .working
@@ -56,6 +59,9 @@ public struct ClaudeSessionActivityProvider: SessionActivityProvider {
                     taskName: SessionActivityMetadataSanitizer.text(object["name"] as? String) ?? "Claude session",
                     status: status, agents: [], isActive: true, lastActivityAt: validUpdated,
                     model: metadata?.model, reasoningEffort: metadata?.effort))
+            }
+            if let verifiedEmail, ClaudeTranscriptMetadata.owner(home: home, email: verifiedEmail) != owner {
+                return .unavailable(accountID: accountID)
             }
             return SessionActivitySnapshot(accountID: accountID, state: .available,
                 sessions: SessionActivityMainSession.ordered(sessions), source: .cli)

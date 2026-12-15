@@ -6,6 +6,23 @@ import XCTest
 
 @MainActor
 final class AccountStoreTests: XCTestCase {
+    func testLimitTimeoutKeepsUnexpiredQuotaOnlyWithinTheVerifiedWorkspace() async {
+        var initial = AccountState(id: "C1", email: "user@test", planType: "team",
+                                   primaryUsedPercent: 23, primaryResetAt: .distantFuture, status: .normal)
+        initial.ownerKey = SessionOwner.key(user: "user", workspace: "first")
+        var timeout = AccountState(id: "C1", email: initial.email, planType: initial.planType, status: .timeout)
+        timeout.ownerKey = initial.ownerKey
+        var switched = timeout
+        switched.ownerKey = SessionOwner.key(user: "user", workspace: "second")
+        let loader = RestrictionSequenceLoader(states: [initial, timeout, switched])
+        let store = AccountStore(configs: [makeConfigs()[0]]) { _ in await loader.next() }
+        _ = await store.refresh(accountID: "C1", forceFresh: true)
+        _ = await store.refresh(accountID: "C1", forceFresh: true)
+        XCTAssertEqual(store.state(for: "C1")?.primaryUsedPercent, 23)
+        _ = await store.refresh(accountID: "C1", forceFresh: true)
+        XCTAssertNil(store.state(for: "C1")?.primaryUsedPercent)
+    }
+
     func testOnlyUnexpiredWindowsFromVerifiedAccountSurviveFailure() async {
         let initial = AccountState(id: "C1", email: "user@test", planType: "team",
             primaryUsedPercent: 23, secondaryUsedPercent: 35, primaryResetAt: .distantPast,

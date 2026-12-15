@@ -7,6 +7,29 @@ import XCTest
 
 @MainActor
 final class AntigravityLocalDataTests: XCTestCase {
+    func testSessionsRequireMatchingOwner() throws {
+        let home = try root()
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(home.appendingPathComponent("conversation_summaries.db").path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let sql = """
+        CREATE TABLE conversation_summaries(conversation_id TEXT, parent_conversation_id TEXT, status TEXT,
+          not_fully_idle INT,last_modified_time TEXT,killed INT,step_count INT,title TEXT,preview TEXT);
+        INSERT INTO conversation_summaries VALUES ('\(UUID().uuidString)','','CASCADE_RUN_STATUS_IDLE',0,
+          '2026-01-10 00:00:00',0,1,'chosen','private');
+        """
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+        func rows() -> [SessionActivityMainSession] {
+            AntigravitySessions.read(home: home, accountID: "C3", since: .distantPast, now: now,
+                                     verifiedEmail: email).sessions
+        }
+        XCTAssertTrue(rows().isEmpty)
+        XCTAssertEqual(sqlite3_exec(db, "ALTER TABLE conversation_summaries ADD COLUMN account_email TEXT DEFAULT 'different'", nil, nil, nil), SQLITE_OK)
+        XCTAssertTrue(rows().isEmpty)
+        XCTAssertEqual(sqlite3_exec(db, "UPDATE conversation_summaries SET account_email='\(email)'", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(rows().count, 1)
+    }
+
     private let email = "tester@example.invalid"
     private let now = ISO8601DateFormatter().date(from: "2026-01-10T00:01:00Z")!
 

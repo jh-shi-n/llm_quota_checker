@@ -32,8 +32,8 @@ final class AccountTokenFallbackTests: XCTestCase {
         XCTAssertNil(model.day(at: AccountUsageCalendar.date("2026-10-24")).tokens)
     }
 
-    /// 서버의 당일 0은 로컬로 보완하고 양수로 갱신되면 서버 우선 복원 검증
-    func testServerZeroLoadsLocalUntilPositiveServerUsageArrives() async throws {
+    /// 서버의 당일 0과 로컬 추정치를 구분하고 양수로 갱신되면 서버 우선 복원 검증
+    func testServerZeroClearsLocalFallback() async throws {
         let reference = now
         let store = AccountTokenUsageStore(now: { reference })
         let account = AccountState(id: "C1", status: .normal)
@@ -47,18 +47,18 @@ final class AccountTokenFallbackTests: XCTestCase {
         XCTAssertNotNil(store.localTodaySnapshot(for: account))
         store.loader = { _ in .success(zero) }
         await store.refresh(for: account, force: true)?.value
-        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(calls, 1)
         XCTAssertEqual(store.snapshot(for: account), zero)
-        XCTAssertEqual(store.localTodaySnapshot(for: account), local)
+        XCTAssertNil(store.localTodaySnapshot(for: account))
         let model = AccountUsageCalendar(snapshot: zero, localToday: local, now: now)
-        XCTAssertEqual(model.day(at: nil).tokens, 900)
-        XCTAssertTrue(model.day(at: nil).isLocal)
+        XCTAssertEqual(model.day(at: nil).tokens, 0)
+        XCTAssertFalse(model.day(at: nil).isLocal)
         XCTAssertEqual(AccountUsageCalendar(snapshot: zero, now: now).day(at: nil).tokens, 0)
 
         let positive = try usage([("2026-10-26", 100)])
         store.loader = { _ in .success(positive) }
         await store.refresh(for: account, force: true)?.value
-        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(calls, 1)
         XCTAssertNil(store.localTodaySnapshot(for: account))
         let updated = AccountUsageCalendar(snapshot: positive, localToday: local, now: now)
         XCTAssertEqual(updated.day(at: nil).tokens, 100)

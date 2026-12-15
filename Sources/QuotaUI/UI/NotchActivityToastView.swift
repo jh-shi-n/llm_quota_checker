@@ -28,6 +28,10 @@ public final class NotchActivityPresentationModel: ObservableObject {
     @Published public private(set) var displayedWidth: CGFloat?
     @Published public private(set) var phase: NotchActivityPresentationPhase
     public private(set) var events: [NotchActivityPresentationEvent] = []
+    private func record(_ event: NotchActivityPresentationEvent) {
+        guard NSClassFromString("XCTestCase") != nil else { return }
+        events.append(event)
+    }
     public var onPresentationChange: (@MainActor () -> Void)?
 
     private var requestedToast: SessionActivityToast?
@@ -131,7 +135,7 @@ public final class NotchActivityPresentationModel: ObservableObject {
         displayedToast = toast
         displayedWidth = width
         phase = .entering
-        events.append(.entry(id: toast.id, duration: Self.entryAnimationDuration))
+        record(.entry(id: toast.id, duration: Self.entryAnimationDuration))
         notifyChange()
         scheduleEntry(for: toast, generation: generation)
     }
@@ -141,7 +145,7 @@ public final class NotchActivityPresentationModel: ObservableObject {
         generation: Int
     ) {
         phase = .exiting
-        events.append(.exit(id: toast.id, duration: Self.exitAnimationDuration))
+        record(.exit(id: toast.id, duration: Self.exitAnimationDuration))
         notifyChange()
         scheduleExit(for: toast, generation: generation)
     }
@@ -182,7 +186,7 @@ public final class NotchActivityPresentationModel: ObservableObject {
                 self.displayedWidth = nil
                 self.phase = .idle
                 self.lifecycleTask = nil
-                self.events.append(.removed(id: toast.id))
+                self.record(.removed(id: toast.id))
                 self.notifyChange()
                 return
             }
@@ -190,7 +194,7 @@ public final class NotchActivityPresentationModel: ObservableObject {
             self.displayedToast = replacement
             self.displayedWidth = self.requestedWidth
             self.phase = .entering
-            self.events.append(
+            self.record(
                 .entry(id: replacement.id, duration: Self.entryAnimationDuration)
             )
             self.notifyChange()

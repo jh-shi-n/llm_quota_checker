@@ -27,6 +27,8 @@ public struct AccountTokenUsage: Equatable, Sendable {
     }
     public let fetchedAt: Date
     public let accountEmail: String?
+    public package(set) var ownerKey: String?
+    package var ownerPlan: String?
     public let lifetimeTokens: Int64?
     public let peakDailyTokens: Int64?
     /// nil은 서버 미제공, 빈 배열은 서버가 반환한 빈 목록

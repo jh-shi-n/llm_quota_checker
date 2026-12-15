@@ -13,7 +13,7 @@ public final class AppConfigurationFile: SettingsRepository {
     public static var defaultFileURL: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        return support.appendingPathComponent("CodexQuotaMonitor/config.json")
+        return support.appendingPathComponent(AppVersion.dataFolder + "/config.json")
     }
 
     /// 실제 사용자 파일 또는 격리된 테스트 파일 연결
