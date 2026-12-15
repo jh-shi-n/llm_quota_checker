@@ -9,6 +9,7 @@ struct SettingsRecord: Codable, Equatable {
         // Preserve display preferences on empty slots during migration.
         var emptyName: String?
         var emptyVisible: Bool?
+        var quotaDecimalPlaces: Int?
     }
 
     let schemaVersion: Int
@@ -38,7 +39,8 @@ struct SettingsRecord: Codable, Equatable {
             guard let slot = slots.first(where: { "C\($0.index)" == id }) else { return nil }
             return Entry(index: slot.index, connection: slot.connection,
                          emptyName: slot.connection == nil ? settings.accountDisplayNames?[id] : nil,
-                         emptyVisible: slot.connection == nil ? settings.enabledAccountIDs.contains(id) : nil)
+                         emptyVisible: slot.connection == nil ? settings.enabledAccountIDs.contains(id) : nil,
+                         quotaDecimalPlaces: settings.quotaDecimalPlaces?[id])
         }
         refreshIntervalMinutes = settings.refreshIntervalMinutes
         resetReminderMinutes = settings.resetReminderMinutes
@@ -157,12 +159,15 @@ struct SettingsRecord: Codable, Equatable {
         else { throw CocoaError(.fileReadCorruptFile) }
         var names = [String: String]()
         for slot in ordered { names["C\(slot.index)"] = slot.connection?.displayName ?? slot.emptyName }
+        var places = [String: Int]()
+        for slot in ordered { places["C\(slot.index)"] = slot.quotaDecimalPlaces }
         let payload = AppPreferencesPayload(
             accountPaths: ordered.map { $0.connection?.folderPath ?? "" },
             enabledAccountIDs: ordered.filter { $0.connection?.isVisible ?? $0.emptyVisible ?? true }.map { "C\($0.index)" },
             accountDisplayOrder: slots.map { "C\($0.index)" }, refreshIntervalMinutes: refreshIntervalMinutes,
             resetReminderMinutes: resetReminderMinutes, activityNotificationDurationSeconds: activityNotificationDurationSeconds,
             linkedSessions: linkedSessions, showAccountLabels: showAccountLabels, launchAtLogin: launchAtLogin, accountDisplayNames: names,
+            quotaDecimalPlaces: places.isEmpty ? nil : places,
             tokenUsageOptions: tokenUsageOptions, automaticResetPingEnabled: automaticResetPingEnabled,
             automaticPingProviders: automaticPingProviders,
             automaticRefreshEnabled: automaticRefreshEnabled, notchDisplayStyle: notchDisplayStyle, pingModel: pingModel)

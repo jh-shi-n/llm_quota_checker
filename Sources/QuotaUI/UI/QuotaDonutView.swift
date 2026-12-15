@@ -200,6 +200,17 @@ public struct QuotaLoadingAnimationState: Equatable, Sendable {
     }
 }
 
+private struct QuotaDecimalPlacesKey: EnvironmentKey {
+    static let defaultValue = 0
+}
+
+extension EnvironmentValues {
+    var quotaDecimalPlaces: Int {
+        get { self[QuotaDecimalPlacesKey.self] }
+        set { self[QuotaDecimalPlacesKey.self] = newValue }
+    }
+}
+
 public enum QuotaDonutMetrics {
     public static let ringWidth: CGFloat = 3.5
     public static let hoverScale: CGFloat = 1.07
@@ -215,8 +226,8 @@ public enum QuotaDonutMetrics {
 
     /// Compact menu-bar content uses digits only so 100 remains legible inside
     /// a 20–22pt ring. Tooltip/detail presentation keeps the percent sign.
-    public static func compactValueText(_ value: Double) -> String {
-        String(format: "%.0f", QuotaColors.clampedPercent(value))
+    public static func compactValueText(_ value: Double, decimalPlaces: Int = 0) -> String {
+        String(format: "%.*f", min(2, max(0, decimalPlaces)), QuotaColors.clampedPercent(value))
     }
 
     /// Explicit text colors for surfaces whose background is fixed outside
@@ -290,6 +301,16 @@ public struct QuotaDonutView: View {
     }
 
     public var body: some View {
+        if let tokenUsagePreferences {
+            SettingsPreferencesHost(preferences: tokenUsagePreferences) { store in
+                quotaButton(decimalPlaces: store.quotaDecimalPlaces[account.id, default: 0])
+            }
+        } else {
+            quotaButton(decimalPlaces: 0)
+        }
+    }
+
+    private func quotaButton(decimalPlaces: Int) -> some View {
         Button {
             isDetailPresented = true
         } label: {
@@ -299,14 +320,15 @@ public struct QuotaDonutView: View {
                 diameter: diameterOverride ?? QuotaDonutMetrics.diameter(forMenuBarHeight: menuBarHeight),
                 showAccountLabel: showAccountLabels
             )
+            .environment(\.quotaDecimalPlaces, decimalPlaces)
             .contentShape(RoundedRectangle(cornerRadius: displayStyle == .ring ? 100 : 0))
         }
         .buttonStyle(.appGraphic)
         .scaleEffect(isHovered ? QuotaDonutMetrics.hoverScale : 1)
         .animation(.easeOut(duration: 0.12), value: isHovered)
         .onHover { isHovered = $0 }
-        .help(tooltip)
-        .accessibilityLabel(tooltip)
+        .help(tooltip(decimalPlaces))
+        .accessibilityLabel(tooltip(decimalPlaces))
         .overlay {
             TransientPopoverPresenter(isPresented: $isDetailPresented) {
                 AccountDetailView(services: dashboardServices,
@@ -325,6 +347,7 @@ public struct QuotaDonutView: View {
                     serviceStatus: serviceStatus, tokenUsagePreferences: tokenUsagePreferences
                 )
                 .environment(\.accountDisplayNames, accountDisplayNames)
+                .environment(\.quotaDecimalPlaces, decimalPlaces)
                 .id(account.configurationGeneration)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -332,11 +355,11 @@ public struct QuotaDonutView: View {
         }
     }
 
-    private var tooltip: String {
+    private func tooltip(_ decimalPlaces: Int) -> String {
         let state = QuotaDonutState(account: account)
         let presentation = QuotaDonutPresentation(account: account)
-        let fiveHour = account.notchRemaining.short.map(Self.percentText) ?? "—"
-        let overall = presentation.ringPercent.map(Self.percentText) ?? "—"
+        let fiveHour = account.notchRemaining.short.map { Self.percentText($0, decimalPlaces: decimalPlaces) } ?? "—"
+        let overall = presentation.ringPercent.map { Self.percentText($0, decimalPlaces: decimalPlaces) } ?? "—"
         let name = AccountDisplayName.resolved(accountDisplayNames[account.id], slotID: account.id)
         let quotaText = "5h \(fiveHour) · Overall \(overall)"
         if account.status == .offline { return "\(name) · \(quotaText) · 오프라인" }
@@ -361,7 +384,7 @@ public struct QuotaDonutView: View {
         }
     }
 
-    static func percentText(_ value: Double) -> String {
-        String(format: "%.0f%%", QuotaColors.clampedPercent(value))
+    static func percentText(_ value: Double, decimalPlaces: Int = 0) -> String {
+        QuotaDonutMetrics.compactValueText(value, decimalPlaces: decimalPlaces) + "%"
     }
 }

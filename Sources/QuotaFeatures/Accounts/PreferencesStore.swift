@@ -76,6 +76,7 @@ public final class PreferencesStore: ObservableObject {
     }
 
     @Published public private(set) var launchAtLogin: Bool
+    @Published public private(set) var quotaDecimalPlaces: [String: Int] = [:]
     @Published public private(set) var notchDisplayStyle: NotchDisplayStyle
     @Published public private(set) var linkedSessions: Bool
     @Published public private(set) var showAccountLabels: Bool
@@ -232,7 +233,12 @@ public final class PreferencesStore: ObservableObject {
             persistenceError = loadError
         }
         pingModel = savedSettings?.pingModel ?? .automatic
-        if loadError == nil { automaticPingProviders = Set(savedSettings?.automaticPingProviders ?? []) }
+        if loadError == nil {
+            automaticPingProviders = Set(savedSettings?.automaticPingProviders ?? [])
+            quotaDecimalPlaces = (savedSettings?.quotaDecimalPlaces ?? [:]).filter {
+                Self.stableAccountIDs.contains($0.key) && (1...2).contains($0.value)
+            }
+        }
         let values = savedSettings?.preferenceValues
         let readSetting: (String) -> Any? = { key in
             if loadError != nil { return nil }
@@ -728,6 +734,15 @@ public final class PreferencesStore: ObservableObject {
         persist()
     }
 
+    /// 슬롯의 표시 자릿수만 변경한다. 기본값인 정수 표시는 설정 파일에서 생략한다.
+    public func updateQuotaDecimalPlaces(_ places: Int, for slot: String) {
+        guard !settingsLoadFailed, Self.stableAccountIDs.contains(slot), (0...2).contains(places),
+              quotaDecimalPlaces[slot, default: 0] != places else { return }
+        let previous = quotaDecimalPlaces
+        quotaDecimalPlaces[slot] = places == 0 ? nil : places
+        if !persist() { quotaDecimalPlaces = previous }
+    }
+
     /// 노치 디자인 저장 및 저장 실패 시 기존 설정 복원
     public func updateNotchDisplayStyle(_ style: NotchDisplayStyle) {
         guard !settingsLoadFailed else { return }
@@ -799,7 +814,8 @@ public final class PreferencesStore: ObservableObject {
             resetReminderMinutes: resetReminderMinutes,
             activityNotificationDurationSeconds: activityNotificationDurationSeconds,
             linkedSessions: linkedSessions ? true : nil, showAccountLabels: showAccountLabels, launchAtLogin: launchAtLogin,
-            accountDisplayNames: accountDisplayNames, tokenUsageOptions: tokenUsageOptions,
+            accountDisplayNames: accountDisplayNames, quotaDecimalPlaces: quotaDecimalPlaces.isEmpty ? nil : quotaDecimalPlaces,
+            tokenUsageOptions: tokenUsageOptions,
             automaticResetPingEnabled: automaticResetPingEnabled,
             automaticPingProviders: automaticPingProviders.isEmpty ? nil : automaticPingProviders.sorted(),
             automaticRefreshEnabled: automaticRefreshEnabled, notchDisplayStyle: notchDisplayStyle.rawValue, pingModel: pingModel)
@@ -808,6 +824,7 @@ public final class PreferencesStore: ObservableObject {
     /// 인코딩 실패 시 직전 정상 설정 복원
     private func restore(_ value: AppPreferencesPayload) {
         pingModel = value.pingModel ?? .automatic
+        quotaDecimalPlaces = value.quotaDecimalPlaces ?? [:]
         tokenUsageOptions = value.tokenUsageOptions ?? TokenUsageOptions()
         accountPaths = value.accountPaths
         enabledAccountIDs = value.enabledAccountIDs

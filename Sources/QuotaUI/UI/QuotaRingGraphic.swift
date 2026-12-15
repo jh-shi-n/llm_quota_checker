@@ -15,6 +15,7 @@ struct QuotaRingGraphic: View {
     let fixedAppearance: QuotaAppearance?
 
     @Environment(\.accountDisplayNames) private var accountDisplayNames
+    @Environment(\.quotaDecimalPlaces) private var decimalPlaces
     @Environment(\.colorScheme) private var colorScheme
     @State private var loadingRotation = 0.0
     @State private var loadingAnimationState = QuotaLoadingAnimationState()
@@ -35,6 +36,11 @@ struct QuotaRingGraphic: View {
     var body: some View {
         let state = QuotaDonutState(account: account)
         let presentation = QuotaDonutPresentation(account: account)
+        // Leave the ring's inner edge clear even for six characters in a 20 pt slot.
+        let ringWidth: CGFloat = decimalPlaces > 0 ? 1.6 : QuotaDonutMetrics.ringWidth
+        let textWidth: CGFloat = decimalPlaces > 0
+            ? (showAccountLabel ? 0.73 : 0.85)
+            : (showAccountLabel ? 0.88 : 0.96)
         let progress = presentation.ringPercent.map { $0 / 100 } ?? 0
         let appearance = fixedAppearance ?? (colorScheme == .dark ? .dark : .light)
 
@@ -42,7 +48,7 @@ struct QuotaRingGraphic: View {
             Circle()
                 .stroke(
                     presentation.trackColor(for: appearance).swiftUIColor,
-                    style: StrokeStyle(lineWidth: QuotaDonutMetrics.ringWidth, lineCap: .round)
+                    style: StrokeStyle(lineWidth: ringWidth, lineCap: .round)
                 )
 
             if state.isLoading {
@@ -50,7 +56,7 @@ struct QuotaRingGraphic: View {
                     .trim(from: 0, to: 0.28)
                     .stroke(
                         Color.accentColor.opacity(0.76),
-                        style: StrokeStyle(lineWidth: QuotaDonutMetrics.ringWidth, lineCap: .round)
+                        style: StrokeStyle(lineWidth: ringWidth, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90 + loadingRotation))
             } else if let percent = presentation.ringPercent, percent > 0 {
@@ -58,7 +64,7 @@ struct QuotaRingGraphic: View {
                     .trim(from: 0, to: progress)
                     .stroke(
                         presentation.ringColor?.swiftUIColor ?? QuotaColors.swiftUIColor(for: percent),
-                        style: StrokeStyle(lineWidth: QuotaDonutMetrics.ringWidth, lineCap: .round)
+                        style: StrokeStyle(lineWidth: ringWidth, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
             } else if state.showsErrorRing {
@@ -66,7 +72,7 @@ struct QuotaRingGraphic: View {
                     .trim(from: 0, to: 0.25)
                     .stroke(
                         QuotaColors.swiftUIColor(for: 0),
-                        style: StrokeStyle(lineWidth: QuotaDonutMetrics.ringWidth, lineCap: .round)
+                        style: StrokeStyle(lineWidth: ringWidth, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
             }
@@ -78,9 +84,9 @@ struct QuotaRingGraphic: View {
                         .minimumScaleFactor(0.65)
                 } else if let percent = presentation.centerPercent {
                     Text(
-                        showAccountLabel
-                            ? QuotaDonutView.percentText(percent)
-                            : QuotaDonutMetrics.compactValueText(percent)
+                        showAccountLabel && decimalPlaces == 0
+                            ? QuotaDonutView.percentText(percent, decimalPlaces: decimalPlaces)
+                            : QuotaDonutMetrics.compactValueText(percent, decimalPlaces: decimalPlaces)
                     )
                         .font(.system(
                             size: max(
@@ -90,7 +96,7 @@ struct QuotaRingGraphic: View {
                             weight: .semibold,
                             design: .monospaced
                         ))
-                        .minimumScaleFactor(showAccountLabel ? 0.55 : 0.7)
+                        .minimumScaleFactor(decimalPlaces > 0 ? 0.35 : (showAccountLabel ? 0.55 : 0.7))
                         .lineLimit(1)
                 }
 
@@ -104,7 +110,8 @@ struct QuotaRingGraphic: View {
             .foregroundStyle(fixedAppearance.map {
                 QuotaDonutMetrics.centerTextColor(for: $0).swiftUIColor
             } ?? .primary)
-            .frame(width: diameter * (showAccountLabel ? 0.88 : 0.96), height: diameter * (showAccountLabel ? 0.78 : 0.88))
+            .frame(width: diameter * textWidth,
+                   height: diameter * (showAccountLabel ? 0.78 : 0.88))
         }
         .frame(width: diameter, height: diameter)
         .onAppear {

@@ -9,10 +9,11 @@
 - An unofficial, independent app built with Codex/Claude
 - App version **0.8.0** · Build **45** · [Latest stable release](https://github.com/jh-shi-n/llm_quota_checker/releases/latest) · [All releases](https://github.com/jh-shi-n/llm_quota_checker/releases)
 
-## Gemini quotas and linked CLI sessions in 0.8.0
+## Gemini quotas and linked CLI sessions
 
 - **Gemini** — Sign in with `agy login` in Antigravity CLI. In Settings → Accounts → Account setup, select **Gemini · 현재 agy 로그인 연결**. The app reads five-hour and weekly quotas and reset times via `agy usage --json` without a model turn. The separate Claude/GPT pool appears only in details.
-- **Account changes** — The app checks the current login before and after each query and discards results if it changes. Gemini quotas are fetched again on launch. Ping, token history and a standalone session list are unavailable for Gemini.
+- **Account changes** — The app checks the agy login before and after each quota query and clears the previous quota on logout or account change. On restart, it restores the last successful quota from the app’s `app.sqlite` only after the login matches. Offline startup waits for verification.
+- **Quota precision** — In Settings → Display → **한도 소수점 자릿수**, select zero (default), one or two decimal places for each slot (C1–C4). Rounding applies to the notch and account details. Stored values and reset detection retain full precision.
 - **Linked CLIs** — Enable **연결된 CLI 표시** in Settings → Display → Active sessions. This option defaults to off. While details are open, the app uses local process relationships and session identifiers to show Codex → Claude, Codex → Antigravity and Claude → Codex calls, including parallel calls. This detector does not read command arguments or prompts.
 - **Coverage** — Child rows show the running CLI name. The model cannot be inferred from agy alone. Brief or detached calls, in-process API requests and ambiguous parents such as multi-threaded servers may be absent.
 - **Rollback** — Before the first Gemini connection, the app backs up existing settings to `config.pre-0.8.backup.json` in the settings directory. To downgrade, quit, save a copy of the current config and restore that backup as `config.json`.

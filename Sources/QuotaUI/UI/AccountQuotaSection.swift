@@ -9,6 +9,7 @@ import SwiftUI
 /// 제공자별 예정 시각 표시 기준을 적용한 두 할당량 카드
 public struct AccountQuotaSection: View {
     public let account: AccountSnapshot
+    @Environment(\.quotaDecimalPlaces) private var decimalPlaces
 
     /// 현재 계정의 할당량·예정 시각 스냅샷 연결
     public init(account: AccountSnapshot) {
@@ -87,7 +88,7 @@ public struct AccountQuotaSection: View {
                         HStack {
                             Text(Self.modelTitle(window.id)).lineLimit(1)
                             Spacer()
-                            Text(window.remaining.map { "\(Int($0.rounded()))% 남음" } ?? "—")
+                            Text(window.remaining.map { "\(QuotaDonutView.percentText($0, decimalPlaces: decimalPlaces)) 남음" } ?? "—")
                             let reset = account.status == .offline ? window.resetAt.flatMap { $0 > context.date ? $0 : nil } : window.resetAt
                             Text(AccountDashboardFormatting.remainingTimeText(until: reset, now: context.date))
                                 .foregroundStyle(.secondary)
@@ -178,7 +179,7 @@ public struct AccountQuotaSection: View {
                 .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(subtitle), \(remaining.map { QuotaDonutView.percentText($0) } ?? "—")")
+        .accessibilityLabel("\(subtitle), \(remaining.map { QuotaDonutView.percentText($0, decimalPlaces: decimalPlaces) } ?? "—")")
     }
 }
 
@@ -186,6 +187,7 @@ public struct AccountQuotaSection: View {
 /// compact dual-window donut.
 struct DashboardQuotaRing: View {
     let remainingPercent: Double?
+    @Environment(\.quotaDecimalPlaces) private var decimalPlaces
 
     var body: some View {
         let value = remainingPercent.map(QuotaColors.clampedPercent)
@@ -202,8 +204,10 @@ struct DashboardQuotaRing: View {
                     )
                     .rotationEffect(.degrees(-90))
                 VStack(spacing: 0) {
-                    Text(QuotaDonutView.percentText(value))
+                    Text(QuotaDonutView.percentText(value, decimalPlaces: decimalPlaces))
                         .font(.system(size: 19, weight: .semibold, design: .rounded))
+                        .lineLimit(1).minimumScaleFactor(0.55)
+                        .frame(maxWidth: 52)
                     Text("남음")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -214,6 +218,6 @@ struct DashboardQuotaRing: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .accessibilityLabel("Quota \(value.map { QuotaDonutView.percentText($0) } ?? "unavailable")")
+        .accessibilityLabel("Quota \(value.map { QuotaDonutView.percentText($0, decimalPlaces: decimalPlaces) } ?? "unavailable")")
     }
 }
