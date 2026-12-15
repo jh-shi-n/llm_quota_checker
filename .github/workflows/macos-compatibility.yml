@@ -35,8 +35,13 @@ jobs:
           swift --version
           xcrun --show-sdk-version
       - name: Run tests
-        run: swift test
+        shell: bash
+        run: |
+          set -o pipefail
+          swift test 2>&1 | python3 scripts/build_tests.py --check-ci
       - name: Package and verify release app
+        env:
+          QUOTA_FULL_SUITE_PASSED: '1'
         run: |
           scripts/package_app.sh --output "$RUNNER_TEMP/CodexQuotaChecker.app"
           codesign --verify --deep --strict "$RUNNER_TEMP/CodexQuotaChecker.app"

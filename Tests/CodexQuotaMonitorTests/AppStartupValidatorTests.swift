@@ -10,7 +10,9 @@ import XCTest
 /// 개발 빌드 리소스에 의존하지 않는 앱 시작 검증
 final class AppStartupValidatorTests: XCTestCase {
     @MainActor func testPackagedApplicationWhenSupplied() throws {
-        guard let path = ProcessInfo.processInfo.environment["QUOTA_PACKAGED_APP"] else { return }
+        guard let path = ProcessInfo.processInfo.environment["QUOTA_PACKAGED_APP"], !path.isEmpty else {
+            throw XCTSkip("배포 앱 경로 미지정")
+        }
         let bundle = try XCTUnwrap(Bundle(url: URL(fileURLWithPath: path)))
         try AppStartupValidator.validate(bundle: bundle)
         XCTAssertNotNil(AppUpdateInstaller.helperResourceURL(installedResources: bundle.resourceURL, isApplication: true))

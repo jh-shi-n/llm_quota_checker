@@ -80,6 +80,11 @@ if [[ -e "$target_app" ]]; then
     fi
 fi
 
+# 전체 검사 직후의 GitHub Actions 패키징에서만 선별 검사 중복 실행 방지
+if [[ "${GITHUB_ACTIONS:-}" != "true" || "${QUOTA_FULL_SUITE_PASSED:-}" != "1" ]]; then
+    python3 "$script_dir/build_tests.py"
+fi
+
 # 스피너 종료와 터미널의 진행 표시 줄 정리
 stop_build_progress() {
     [[ -n "$spinner_pid" ]] || return 0
