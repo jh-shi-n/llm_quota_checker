@@ -124,7 +124,7 @@ final class AppUpdateInstallerTests: XCTestCase {
     /// 패키징 스크립트 산출 ZIP·독립 서명·리소스 번들·codesign 통합 검증
     func testPackagedReleaseArchiveWhenProvided() throws {
         let environment = ProcessInfo.processInfo.environment
-        guard let path = environment["CODEX_UPDATE_ARCHIVE_SMOKE"] else { throw XCTSkip("배포 ZIP 경로 미지정") }
+        guard let path = environment["CODEX_UPDATE_ARCHIVE_SMOKE"], !path.isEmpty else { throw XCTSkip("배포 ZIP 경로 미지정") }
         let archive = URL(fileURLWithPath: path)
         let signature = try Data(contentsOf: URL(fileURLWithPath: path + ".sig"))
         try AppUpdateInstaller.verifyReleaseSignature(archive, signature: signature)
@@ -133,6 +133,13 @@ final class AppUpdateInstallerTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let version = environment["CODEX_UPDATE_ARCHIVE_VERSION"] ?? "0.1.0"
         let prepared = try AppUpdateInstaller.unpack(archive, directory: directory, version: version, installedVersion: "0.0.0")
+        if let appPath = environment["QUOTA_PACKAGED_APP"], !appPath.isEmpty {
+            let app = URL(fileURLWithPath: appPath)
+            for file in ["Contents/Info.plist", "Contents/MacOS/CodexQuotaMonitor", "Contents/Resources"] {
+                XCTAssertTrue(FileManager.default.contentsEqual(atPath: app.appendingPathComponent(file).path,
+                    andPath: prepared.app.appendingPathComponent(file).path), "배포 앱과 ZIP 내 파일 불일치 \(file)")
+            }
+        }
         let resources = prepared.app.appendingPathComponent("Contents/Resources/CodexQuotaMonitor_QuotaInfrastructure.bundle")
         XCTAssertTrue(FileManager.default.fileExists(atPath: resources.path))
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: prepared.app.appendingPathComponent("Contents/MacOS/CodexQuotaMonitor").path))
