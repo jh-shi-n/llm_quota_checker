@@ -1,19 +1,20 @@
 import Foundation
 import QuotaCore
 
-/// The popover never receives an address, command, folder path or session title.
+/// Show the current login without passing commands, folder paths or session titles to the popover.
 public struct ServiceMenuSection: Identifiable, Equatable, Sendable {
     public struct Entry: Identifiable, Equatable, Sendable {
         public let id: String
         public let displayName: String
         public let verified: Bool
+        public let email: String?
         public let activity: String?
     }
 
     public let id: ProviderID
     public private(set) var accounts: [Entry]
     public let enabled: Bool?
-    public var pingText: String { enabled.map { $0 ? "켬" : "끔" } ?? "미지원" }
+    public var pingText: String? { enabled.map { $0 ? "On" : "Off" } }
 
     static func sections(
         slots: [Slot], states: [AccountSnapshot], snapshots: [String: SessionActivitySnapshot],
@@ -26,9 +27,12 @@ public struct ServiceMenuSection: Identifiable, Equatable, Sendable {
             let id = "C\(slot.index)"
             let state = states.first { $0.id == id && $0.connectionID == connection.id && $0.provider == provider }
             let verified = state?.status == .normal
+            // In-flight and offline snapshots may still contain the previous login.
+            let email = verified ? state?.email?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
             let snapshot = snapshots[id]
             let entry = Entry(id: id, displayName: AccountDisplayName.resolved(connection.displayName, slotID: id),
-                              verified: verified, activity: verified && snapshot?.accountID == id ? activity(snapshot) : nil)
+                              verified: verified, email: email?.isEmpty == false ? email : nil,
+                              activity: verified && snapshot?.accountID == id ? activity(snapshot) : nil)
             if let index = result.firstIndex(where: { $0.id == provider }) {
                 result[index].accounts.append(entry)
             } else {
