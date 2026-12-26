@@ -37,7 +37,7 @@ public final class PreferencesStore: ObservableObject {
     private var draftEnabled: [String]?
     private var draftOrder: [String]?
     public private(set) var accountPaths: [String] {
-        get { draftPaths ?? slots.map { $0.connection?.folderPath ?? "" } }
+        get { draftPaths ?? slots.map(\.path) }
         set { draftPaths = newValue }
     }
     public private(set) var accountDisplayNames: [String: String] {
@@ -104,8 +104,10 @@ public final class PreferencesStore: ObservableObject {
 
     private var cacheKeys: [String: String] {
         var result = [String: String]()
-        for connection in slots.compactMap(\.connection) {
-            result[connection.folderPath] = configurationFile == nil ? connection.folderPath : connection.id.uuidString
+        // A path-keyed legacy host can supply its own account configs, including offline paths.
+        // The app's v3 database accepts only confirmed UUIDs.
+        for slot in slots where !slot.path.isEmpty {
+            result[slot.path] = configurationFile == nil ? slot.path : slot.connection?.id.uuidString
         }
         return result
     }
@@ -151,6 +153,17 @@ public final class PreferencesStore: ObservableObject {
 
     @Published public private(set) var cacheError: String?
     private var cacheMigrationError: String?
+    private var cacheCleanupError: String?
+    private var cacheWriteErrors = [String: String]()
+    public var cacheRetryTitle: String {
+        if needsCacheRestore { return "캐시 복원 재시도" }
+        return cacheWriteErrors.isEmpty ? "캐시 정리 재시도" : "캐시 저장 재시도"
+    }
+    @Published public private(set) var restoringCache = false
+    @Published public private(set) var retryingCache = false
+    private var restoreAfterConfirmation = false
+    public var needsCacheRestore: Bool { cacheMigrationError != nil }
+    public var hasPendingConnections: Bool { slots.contains { $0.pendingPath != nil } }
     private let quotaStore: (any QuotaSnapshotRepository)?
     private var cacheTaskID = 0
     private var cacheTask: Task<Void, Never>?
@@ -206,7 +219,9 @@ public final class PreferencesStore: ObservableObject {
                 savedSettings = document.settings
                 self.hasRegisteredAccount = document.installation?.hasRegisteredAccount ?? false
                 self.firstAccountRegisteredAt = document.installation?.firstAccountRegisteredAt
-                guard self.hasRegisteredAccount || self.firstAccountRegisteredAt == nil else {
+                self.accountPathsWereRemoved = document.accountPathsWereRemoved == true
+                guard self.hasRegisteredAccount || self.firstAccountRegisteredAt == nil,
+                      !accountPathsWereRemoved || (hasRegisteredAccount && document.settings?.accountPaths.contains(where: { !$0.isEmpty }) != true) else {
                     throw CocoaError(.coderReadCorrupt)
                 }
             }
@@ -296,7 +311,9 @@ public final class PreferencesStore: ObservableObject {
         self.quotaSnapshotsStorage = Self.decodedQuotaSnapshots(rawQuotaSnapshots, homeDirectory: self.homeDirectory)
 
         isFirstLaunch = !configurationFileWasPresentAtLaunch && !hasRegisteredAccount && !hasRegisteredAccounts
-        slots = SettingsMigrator.slots(for: currentPayload, previous: slots)
+        slots = SettingsMigrator.slots(for: currentPayload, previous: slots,
+            validator: AccountPathValidator(homeDirectory: self.homeDirectory, fileSystem: fileSystem),
+            defaultProvider: configurationFile == nil && defaultPaths != nil ? .codex : nil)
         if loadError == nil, persist(), configurationFile != nil || bundle != nil {
             if configurationFile != nil, let legacy = userDefaults.data(forKey: Keys.settingsBundle), bundle != nil {
                 userDefaults.set(legacy, forKey: Keys.settingsBundle + ".backup")
@@ -308,37 +325,90 @@ public final class PreferencesStore: ObservableObject {
                 userDefaults.removeObject(forKey: key)
             }
         }
-        if let quotaStore, !settingsLoadFailed, persistenceError == nil {
-            let keys = cacheKeys
-            let legacy = Dictionary(uniqueKeysWithValues: quotaSnapshotsStorage.compactMap { path, value in
-                keys[path].map { ($0, value) }
-            })
-            let previous = cacheTask
-            cacheTask = Task { [weak self] in
-                await previous?.value
-                do {
-                    let restored = try await DatabaseWorkQueue.perform {
-                        if let rawQuotaSnapshots { _ = try JSONDecoder().decode([String: QuotaSnapshot].self, from: rawQuotaSnapshots) }
-                        let existing = try quotaStore.load(now: Date())
-                        let missing = legacy.filter { existing[$0.key] == nil && !$0.key.isEmpty }
-                        if !missing.isEmpty { try quotaStore.save(missing, now: Date()) }
-                        let loaded = try quotaStore.load(now: Date())
-                        guard missing.allSatisfy({ loaded[$0.key] == $0.value || ($0.value.lastUpdated ?? Date()).addingTimeInterval(CachePolicy.lifetime) <= Date() }) else {
-                            throw CocoaError(.fileReadCorruptFile)
-                        }
-                        return loaded
-                    }
-                    guard let self else { return }
-                    for (path, key) in keys where !self.modifiedCachePaths.contains(path) && self.cacheKeys[path] == key {
-                        if let snapshot = restored[key] { self.quotaSnapshotsStorage[path] = snapshot }
-                    }
-                    if rawQuotaSnapshots != nil && (bundle != nil || self.configurationFile != nil) { self.userDefaults.removeObject(forKey: Keys.lastSuccessfulQuotaSnapshots) }
-                    self.cleanupQuotaSnapshots()
-                    self.onQuotaSnapshotsRestored?()
-                } catch {
-                    self?.cacheMigrationError = AppOperationFailure(.quotaCacheRead, "할당량 캐시를 복원하지 못했습니다.", underlying: error).localizedDescription
-                    self?.cacheError = self?.cacheMigrationError
+        if configurationFile != nil {
+            quotaSnapshotsStorage = quotaSnapshotsStorage.filter { path, value in
+                matchesConnection(path: path, snapshot: value)
+            }
+        }
+        restoreQuotaSnapshots()
+    }
+
+    private func matchesConnection(path: String, snapshot: QuotaSnapshot) -> Bool {
+        guard let connection = slots.compactMap(\.connection).first(where: { $0.folderPath == path }) else { return false }
+        return connection.provider == (snapshot.provider ?? .codex)
+    }
+
+    public func retryCacheOperation() {
+        guard !restoringCache, !retryingCache, !settingsLoadFailed, persistenceError == nil, let quotaStore else { return }
+        retryingCache = true
+        for (path, key) in cacheKeys where cacheWriteErrors[key] != nil {
+            if let value = quotaSnapshotsStorage[path] {
+                enqueueCacheWrite(key: key) { try quotaStore.save([key: value], now: Date()) }
+            } else {
+                enqueueCacheWrite(key: key) { try quotaStore.remove(path: key) }
+            }
+        }
+        if needsCacheRestore { restoreQuotaSnapshots() }
+        else { cleanupQuotaSnapshots() }
+        Task { [weak self] in
+            await self?.waitForCacheIO()
+            self?.retryingCache = false
+        }
+    }
+
+    private func restoreQuotaSnapshots() {
+        guard let quotaStore, !settingsLoadFailed, persistenceError == nil, !restoringCache else { return }
+        restoringCache = true
+        let keys = cacheKeys
+        let raw = userDefaults.data(forKey: Keys.lastSuccessfulQuotaSnapshots)
+        let source = Self.decodedQuotaSnapshots(raw, homeDirectory: homeDirectory)
+        let legacy = Dictionary(uniqueKeysWithValues: source.compactMap { path, value -> (String, QuotaSnapshot)? in
+            guard let key = keys[path], !modifiedCachePaths.contains(path),
+                  configurationFile == nil || matchesConnection(path: path, snapshot: value) else { return nil }
+            return (key, value)
+        })
+        let previous = cacheTask
+        cacheTaskID += 1
+        cacheTask = Task { [weak self] in
+            await previous?.value
+            defer {
+                self?.restoringCache = false
+                if self?.restoreAfterConfirmation == true {
+                    self?.restoreAfterConfirmation = false
+                    self?.restoreQuotaSnapshots()
                 }
+            }
+            do {
+                let (restored, readable) = try await DatabaseWorkQueue.perform {
+                    let readable = raw.map { (try? JSONDecoder().decode([String: QuotaSnapshot].self, from: $0)) != nil } ?? true
+                    let existing = try quotaStore.load(now: Date())
+                    let missing = legacy.filter { existing[$0.key] == nil && !$0.key.isEmpty }
+                    if !missing.isEmpty { try quotaStore.save(missing, now: Date()) }
+                    let loaded = try quotaStore.load(now: Date())
+                    guard missing.allSatisfy({ loaded[$0.key] == $0.value ||
+                        ($0.value.lastUpdated ?? Date()).addingTimeInterval(CachePolicy.lifetime) <= Date() })
+                    else { throw CocoaError(.fileReadCorruptFile) }
+                    return (loaded, readable)
+                }
+                guard let self else { return }
+                for (path, key) in keys where !self.modifiedCachePaths.contains(path) && self.cacheKeys[path] == key {
+                    guard let snapshot = restored[key],
+                          self.configurationFile == nil || self.matchesConnection(path: path, snapshot: snapshot) else { continue }
+                    self.quotaSnapshotsStorage[path] = snapshot
+                }
+                if readable, let raw, self.userDefaults.data(forKey: Keys.lastSuccessfulQuotaSnapshots) == raw,
+                   self.cacheKeys == keys, !self.hasPendingConnections,
+                   self.committedBundle != nil || self.configurationFile != nil {
+                    self.userDefaults.removeObject(forKey: Keys.lastSuccessfulQuotaSnapshots)
+                }
+                self.cacheMigrationError = readable ? nil : AppErrorCode.quotaCacheRead.message(
+                    "이전 캐시를 읽지 못해 원본을 보존했습니다. 복원 가능한 저장 자료만 표시합니다.")
+                self.publishCacheError()
+                self.cleanupQuotaSnapshots()
+                self.onQuotaSnapshotsRestored?()
+            } catch {
+                self?.cacheMigrationError = AppOperationFailure(.quotaCacheRead, "할당량 캐시를 복원하지 못했습니다.", underlying: error).localizedDescription
+                self?.cacheError = self?.cacheMigrationError
             }
         }
     }
@@ -386,7 +456,7 @@ public final class PreferencesStore: ObservableObject {
         quotaSnapshotsStorage[normalizedPath] = snapshot
         modifiedCachePaths.insert(normalizedPath)
         if !settingsLoadFailed, persistenceError == nil, let quotaStore, let key = cacheKeys[normalizedPath] {
-            enqueueCacheWrite { try quotaStore.save([key: snapshot], now: Date()) }
+            enqueueCacheWrite(key: key) { try quotaStore.save([key: snapshot], now: Date()) }
         }
         cleanupQuotaSnapshots()
     }
@@ -400,7 +470,7 @@ public final class PreferencesStore: ObservableObject {
         guard !normalizedPath.isEmpty else { return }
         quotaSnapshotsStorage.removeValue(forKey: normalizedPath)
         modifiedCachePaths.insert(normalizedPath)
-        if !settingsLoadFailed, persistenceError == nil, let quotaStore, let key = cacheKeys[normalizedPath] { enqueueCacheWrite { try quotaStore.remove(path: key) } }
+        if !settingsLoadFailed, persistenceError == nil, let quotaStore, let key = cacheKeys[normalizedPath] { enqueueCacheWrite(key: key) { try quotaStore.remove(path: key) } }
     }
 
     public func removeQuotaSnapshot(for accountPath: URL) {
@@ -419,16 +489,28 @@ public final class PreferencesStore: ObservableObject {
     }
 
     /// 순서가 필요한 캐시 쓰기의 직렬 실행과 오류 전달
-    private func enqueueCacheWrite(_ operation: @escaping @Sendable () throws -> Void) {
+    private func enqueueCacheWrite(key: String? = nil, _ operation: @escaping @Sendable () throws -> Void) {
         let previous = cacheTask
         cacheTaskID += 1
         cacheTask = Task { [weak self] in
             await previous?.value
             do {
                 try await DatabaseWorkQueue.perform(operation)
-                self?.cacheError = self?.cacheMigrationError
-            } catch { self?.cacheError = AppOperationFailure(.quotaCacheWrite, "할당량 캐시 저장·정리에 실패했습니다.", underlying: error).localizedDescription }
+                if let key { self?.cacheWriteErrors[key] = nil }
+                else { self?.cacheCleanupError = nil }
+            } catch {
+                let message = AppOperationFailure(.quotaCacheWrite, "할당량 캐시 저장·정리에 실패했습니다.", underlying: error).localizedDescription
+                if let key { self?.cacheWriteErrors[key] = message }
+                else { self?.cacheCleanupError = message }
+            }
+            self?.publishCacheError()
         }
+    }
+
+    private func publishCacheError() {
+        let registered = Set(cacheKeys.values)
+        cacheWriteErrors = cacheWriteErrors.filter { registered.contains($0.key) }
+        cacheError = cacheMigrationError ?? cacheWriteErrors.values.first ?? cacheCleanupError
     }
 
     /// 시작 복원·직렬 저장 완료의 테스트 및 종료 대기 경계
@@ -575,12 +657,17 @@ public final class PreferencesStore: ObservableObject {
         }
         var providers = [String: AccountProvider]()
         for (index, path) in normalized.enumerated() where !path.isEmpty {
-            guard path != accountPaths[index] else {
+            let confirming = slots[index].pendingPath == path && choices[path] != nil
+            guard path != accountPaths[index] || confirming else {
                 if let choice = choices[path], choice != slots[index].connection?.provider {
                     accountPathError = Self.providerConflict
                     return false
                 }
                 continue
+            }
+            guard validateAccountPath(path) == .valid else {
+                accountPathError = "연결할 폴더에 접근할 수 없습니다."
+                return false
             }
             let matches = ProviderRegistry.detect(URL(fileURLWithPath: path))
             guard let provider = choices[path] ?? (matches.count == 1 ? matches.first : nil),
@@ -628,7 +715,7 @@ public final class PreferencesStore: ObservableObject {
         let existing = accountPaths.firstIndex { path in
             !path.isEmpty && URL(fileURLWithPath: path).resolvingSymlinksInPath().path == resolved
         }
-        if let existing, let provider, slots[existing].connection?.provider != provider {
+        if let existing, let provider, let saved = slots[existing].connection?.provider, saved != provider {
             accountPathError = Self.providerConflict
             return nil
         }
@@ -638,10 +725,21 @@ public final class PreferencesStore: ObservableObject {
         }
         var paths = accountPaths
         if existing == nil { paths[index] = normalized }
+        var choices: [String: AccountProvider] = [:]
+        if slots[index].pendingPath != nil {
+            let matches = ProviderRegistry.detect(URL(fileURLWithPath: paths[index]))
+            guard let selection = provider ?? (matches.count == 1 ? matches.first : nil) else {
+                accountPathError = "연결할 서비스를 선택해 주세요."
+                return nil
+            }
+            choices[paths[index]] = selection
+        } else {
+            choices[paths[index]] = provider
+        }
         let id = Self.stableAccountIDs[index]
         var enabled = enabledAccountIDs
         if !enabled.contains(id) { enabled.append(id) }
-        return registerAccountPaths(paths, enabledIDs: enabled, now: now, choices: provider.map { [normalized: $0] } ?? [:]) ? id : nil
+        return registerAccountPaths(paths, enabledIDs: enabled, now: now, choices: choices) ? id : nil
     }
 
     /// 변경된 경로만 검증하고 모든 슬롯을 하나의 설정 묶음으로 반영
@@ -776,7 +874,8 @@ public final class PreferencesStore: ObservableObject {
             hasRegisteredAccount: hasRegisteredAccount, firstAccountRegisteredAt: firstAccountRegisteredAt,
             accountPathsWereRemoved: accountPathsWereRemoved ? true : nil)
         do {
-            let nextSlots = SettingsMigrator.slots(for: candidate.settings, previous: slots, choices: choices)
+            let nextSlots = SettingsMigrator.slots(for: candidate.settings, previous: slots, choices: choices,
+                validator: AccountPathValidator(homeDirectory: homeDirectory, fileSystem: fileSystem))
             if let configurationFile {
                 try configurationFile.saveV3(settings: candidate.settings, history: InstallationHistory(
                     hasRegisteredAccount: candidate.hasRegisteredAccount, firstAccountRegisteredAt: candidate.firstAccountRegisteredAt
@@ -787,11 +886,18 @@ public final class PreferencesStore: ObservableObject {
             for old in slots.compactMap(\.connection) where !nextSlots.contains(where: { $0.connection?.id == old.id }) {
                 removeQuotaSnapshot(for: old.folderPath)
             }
+            let resolvedPending = slots.contains { previous in
+                previous.pendingPath != nil && nextSlots.contains { $0.index == previous.index && $0.pendingPath == nil }
+            }
             quotaStore?.configure(slots: nextSlots)
             committedBundle = candidate
             slots = nextSlots
             endSlotEdit()
             persistenceError = nil
+            if resolvedPending {
+                if restoringCache { restoreAfterConfirmation = true }
+                else { restoreQuotaSnapshots() }
+            }
             cleanupQuotaSnapshots()
             return true
         } catch {

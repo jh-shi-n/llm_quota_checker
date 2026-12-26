@@ -585,6 +585,74 @@ final class PreferencesStoreTests: XCTestCase {
         }
     }
 
+    func testBrokenDefaultsCacheDoesNotBlockSQLiteOrWriteRetry() async throws {
+        try await withFixture { defaults, root, database in
+            let home = try makeDirectory(at: root.appendingPathComponent("home"))
+            let corrupt = Data("broken".utf8)
+            defaults.set([home.path, "", "", ""], forKey: PreferenceKeys.accountPaths)
+            defaults.set(corrupt, forKey: PreferenceKeys.lastSuccessfulQuotaSnapshots)
+            let cache = SQLiteQuotaSnapshotStore(databaseURL: database)
+            let snapshot = StoredQuota(usedPercent: 27, lastUpdated: Date())
+            try cache.save([home.path: snapshot])
+            let store = PreferencesStore(userDefaults: defaults, quotaDatabaseURL: database)
+            await store.waitForCacheIO()
+            XCTAssertEqual(store.quotaSnapshot(for: home), snapshot)
+            XCTAssertTrue(store.needsCacheRestore)
+            XCTAssertEqual(defaults.data(forKey: PreferenceKeys.lastSuccessfulQuotaSnapshots), corrupt)
+            try FileManager.default.removeItem(at: database)
+            try Data("broken database".utf8).write(to: database)
+            let fresh = StoredQuota(usedPercent: 39, lastUpdated: Date())
+            store.updateQuotaSnapshot(for: home, snapshot: fresh)
+            await store.waitForCacheIO()
+            try FileManager.default.removeItem(at: database)
+            store.retryCacheOperation()
+            XCTAssertTrue(store.retryingCache)
+            store.retryCacheOperation()
+            await store.waitForCacheIO()
+            XCTAssertEqual(try cache.load()[home.path], fresh)
+            XCTAssertTrue(store.needsCacheRestore)
+            XCTAssertEqual(defaults.data(forKey: PreferenceKeys.lastSuccessfulQuotaSnapshots), corrupt)
+            defaults.set(try JSONEncoder().encode([home.path: snapshot]), forKey: PreferenceKeys.lastSuccessfulQuotaSnapshots)
+            for _ in 0..<100 where store.retryingCache { await Task.yield() }
+            XCTAssertFalse(store.retryingCache)
+            store.retryCacheOperation()
+            await store.waitForCacheIO()
+            XCTAssertNil(store.cacheError)
+            XCTAssertEqual(store.quotaSnapshot(for: home), fresh)
+        }
+    }
+
+    func testCacheRestoreRetryReimportsOnlyMatchingUnmodifiedPaths() async throws {
+        try await withFixture { defaults, root, _ in
+            let blocked = root.appendingPathComponent("blocked")
+            try Data("not a directory".utf8).write(to: blocked)
+            let database = blocked.appendingPathComponent("quota.sqlite")
+            let first = try makeDirectory(at: root.appendingPathComponent("one"))
+            let second = try makeDirectory(at: root.appendingPathComponent("two"))
+            let old = StoredQuota(usedPercent: 20, lastUpdated: Date())
+            defaults.set([first.path, second.path, "", ""], forKey: PreferenceKeys.accountPaths)
+            defaults.set(try JSONEncoder().encode([first.path: old, second.path: old]),
+                         forKey: PreferenceKeys.lastSuccessfulQuotaSnapshots)
+            let store = PreferencesStore(userDefaults: defaults, quotaDatabaseURL: database)
+            await store.waitForCacheIO()
+            XCTAssertTrue(store.needsCacheRestore)
+            XCTAssertNotNil(store.cacheError)
+            try FileManager.default.removeItem(at: blocked)
+            try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: false)
+            let newer = StoredQuota(usedPercent: 45, lastUpdated: Date())
+            store.updateQuotaSnapshot(for: first, snapshot: newer)
+            store.retryCacheOperation()
+            store.retryCacheOperation()
+            await store.waitForCacheIO()
+            XCTAssertFalse(store.needsCacheRestore)
+            XCTAssertNil(store.cacheError)
+            XCTAssertNil(defaults.data(forKey: PreferenceKeys.lastSuccessfulQuotaSnapshots))
+            let restored = try SQLiteQuotaSnapshotStore(databaseURL: database).load()
+            XCTAssertEqual(restored[first.path], newer)
+            XCTAssertEqual(restored[second.path], old)
+        }
+    }
+
     /// 이관 DB 접근 실패 시 기존 캐시 원본 유지와 일반 설정 변경 허용 검증
     func testFailedQuotaMigrationRetainsLegacyBytesWithoutBlockingSettings() async throws {
         try await withFixture { defaults, root, _ in
@@ -626,7 +694,11 @@ final class PreferencesStoreTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: database), corrupt)
             XCTAssertEqual(defaults.mutationKeys, mutations)
             try FileManager.default.removeItem(at: database)
-            store.updateQuotaSnapshot(for: root, snapshot: snapshot)
+            store.cleanupQuotaSnapshots()
+            await store.waitForCacheIO()
+            XCTAssertNotNil(store.cacheError)
+            XCTAssertEqual(store.cacheRetryTitle, "캐시 저장 재시도")
+            store.retryCacheOperation()
             await store.waitForCacheIO()
             XCTAssertNil(store.cacheError)
             XCTAssertEqual(defaults.mutationKeys, mutations)

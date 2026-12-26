@@ -144,6 +144,7 @@ public struct SettingsView: View {
     private let onSendNotificationTest: () -> Void
     private let onOpenNotificationSettings: () -> Void
     private let onConnectAccount: () -> Void
+    private var onConfirmLegacy: (Int) -> Void = { _ in }
     private var connectionPreferences: PreferencesStore?
     private var loadModelSlugs: @Sendable () async -> [String] = { [] }
     @State private var legacyHomes = Set<URL>()
@@ -158,6 +159,7 @@ public struct SettingsView: View {
     @MainActor
     public init(
         connectionPreferences: PreferencesStore? = nil,
+        onConfirmLegacy: @escaping (Int) -> Void = { _ in },
         loadModelSlugs: @escaping @Sendable () async -> [String] = { [] },
         refreshIntervalMinutes: Binding<Int>,
         accountPaths: Binding<[String]>,
@@ -192,6 +194,7 @@ public struct SettingsView: View {
         self._automaticRefreshEnabled = automaticRefreshEnabled
         self._resetReminderMinutes = resetReminderMinutes
         self.connectionPreferences = connectionPreferences
+        self.onConfirmLegacy = onConfirmLegacy
         self.loadModelSlugs = loadModelSlugs
         self._accountPaths = accountPaths
         self._launchAtLogin = launchAtLogin
@@ -417,11 +420,13 @@ public struct SettingsView: View {
             }
             ForEach(0..<Self.accountPathCount, id: \.self) { index in
                 VStack(alignment: .leading, spacing: 4) {
+                    let stored = connectionPreferences?.slots.first { $0.index == index + 1 }
+                    let pending = stored?.pendingPath == accountPathsDraft.paths[index]
                     HStack {
                         Text(SettingsAccountLabel.slot("C\(index + 1)"))
                             .font(.caption.weight(.semibold)).frame(width: 36)
-                        Text(connectionPreferences?.slots.first { $0.index == index + 1 }?.connection?.provider.displayName
-                             ?? SettingsAccountLabel.providerBadge(path: Self.paddedAccountPaths(accountPaths)[index]))
+                        Text(pending ? "확인 필요" : (stored?.connection?.provider.displayName
+                             ?? SettingsAccountLabel.providerBadge(path: Self.paddedAccountPaths(accountPaths)[index])))
                             .font(.caption2)
                             .padding(.horizontal, 6).padding(.vertical, 3)
                             .background(.quaternary, in: Capsule())
@@ -429,6 +434,12 @@ public struct SettingsView: View {
                             .textFieldStyle(.roundedBorder)
                             .onSubmit(commitAccountPathsDraft)
                         Button("폴더 선택") { chooseAccountDirectory(at: index) }
+                    }
+                    if pending {
+                        HStack {
+                            Text("이전 폴더의 서비스를 확인할 때까지 조회를 보류합니다.").font(.caption)
+                            Button("서비스 확인") { onConfirmLegacy(index) }
+                        }
                     }
                     if let validation = accountPathsDraft.validationErrors[index],
                        let message = validation.userMessage {

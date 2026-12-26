@@ -47,6 +47,10 @@ extension CodexQuotaMonitorAppDelegate {
             [weak self, probeRunner = container.probeRunner, launchAtLoginService, delivery = quotaResetNotifications.delivery, appUpdates] store in
             SettingsView(
                 connectionPreferences: store,
+                onConfirmLegacy: { [weak self] index in
+                    guard let self else { return }
+                    self.applyAccountPaths(self.preferences.accountPaths, confirm: index)
+                },
                 loadModelSlugs: { await probeRunner.bundledModelSlugs() },
                 refreshIntervalMinutes: Binding(
                     get: { [weak self] in self?.preferences.refreshIntervalMinutes ?? 5 },
@@ -157,7 +161,8 @@ extension CodexQuotaMonitorAppDelegate {
     }
 
     /// 설정 화면의 경로 저장 후 서비스·표시 갱신 시작
-    func applyAccountPaths(_ paths: [String]) {
+    func applyAccountPaths(_ paths: [String], confirm: Int? = nil) {
+        let previous = preferences.slots
         if let message = preferences.duplicatePathError(paths) {
             AppErrorPresenter.present(title: "계정 경로를 확인해 주세요", message: message)
             return
@@ -165,17 +170,31 @@ extension CodexQuotaMonitorAppDelegate {
         var choices = [String: AccountProvider]()
         for (index, value) in paths.enumerated() where preferences.accountPaths.indices.contains(index) {
             let path = preferences.normalizedAccountPath(value)
-            guard !path.isEmpty, path != preferences.accountPaths[index] else { continue }
+            let pending = index == confirm && previous[index].pendingPath == path
+            guard !path.isEmpty, pending || path != preferences.accountPaths[index] else { continue }
+            guard preferences.validateAccountPath(path) == .valid else {
+                AppErrorPresenter.present(title: "계정 경로를 확인해 주세요", message: "폴더가 없거나 접근할 수 없습니다.")
+                return
+            }
             let matches = ProviderRegistry.detect(URL(fileURLWithPath: path))
-            guard matches.count > 1 else { continue }
+            if pending && matches.isEmpty {
+                AppErrorPresenter.present(title: "서비스를 확인하지 못했습니다",
+                                          message: "폴더 접근 권한과 로그인 상태를 확인하거나 다른 폴더를 선택해 주세요.")
+                return
+            }
+            guard pending || matches.count > 1 else { continue }
             let alert = NSAlert()
             alert.messageText = "연결할 서비스를 선택해 주세요"
             alert.informativeText = path
-            for provider in matches { alert.addButton(withTitle: provider.displayName) }
             alert.addButton(withTitle: "취소")
-            let choice = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            for provider in matches { alert.addButton(withTitle: provider.displayName) }
+            let choice = alert.runModal().rawValue - NSApplication.ModalResponse.alertSecondButtonReturn.rawValue
             guard matches.indices.contains(choice) else { return }
             choices[path] = matches[choice]
+        }
+        guard previous == preferences.slots else {
+            AppErrorPresenter.present(title: "계정 정보가 변경되었습니다", message: "현재 경로를 확인하고 다시 적용해 주세요.")
+            return
         }
         let accepted = paths.contains(where: { !$0.isEmpty })
             ? preferences.registerAccountPaths(paths, choices: choices) : preferences.updateAccountPaths(paths)
@@ -319,8 +338,11 @@ private struct StorageStatusView: View {
     @ObservedObject var preferences: PreferencesStore
 
     var body: some View {
-        if preferences.persistenceError != nil || preferences.cacheError != nil || preferences.tokenHistoryError != nil {
+        if preferences.persistenceError != nil || preferences.cacheError != nil || preferences.tokenHistoryError != nil || preferences.hasPendingConnections {
             VStack(alignment: .leading, spacing: 6) {
+                if preferences.hasPendingConnections {
+                    Text("이전 계정 폴더가 있습니다. 계정 탭에서 서비스를 확인해 주세요.").foregroundStyle(.orange)
+                }
                 if let error = preferences.persistenceError {
                     Text(error).foregroundStyle(.red)
                     if preferences.settingsLoadFailed {
@@ -329,8 +351,11 @@ private struct StorageStatusView: View {
                 }
                 if let error = preferences.cacheError {
                     Text(error).foregroundStyle(.orange)
-                    Button("캐시 정리 재시도") { preferences.cleanupQuotaSnapshots() }
-                        .buttonStyle(.appAction)
+                    Button(preferences.cacheRetryTitle) {
+                        preferences.retryCacheOperation()
+                    }
+                    .buttonStyle(.appAction)
+                    .disabled(preferences.restoringCache || preferences.retryingCache)
                 }
                 if let error = preferences.tokenHistoryError {
                     Text(error).foregroundStyle(.orange)
