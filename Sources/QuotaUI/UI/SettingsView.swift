@@ -408,7 +408,7 @@ public struct SettingsView: View {
             if let configs = connectionPreferences?.accountConfigs {
                 let legacyCandidates = configs.filter { $0.isConfigured && $0.provider.capabilities.legacyCleanup }
                 ForEach(legacyCandidates.filter { legacyHomes.contains($0.home) }) { config in
-                    Button("\(config.id) 이전 버전 파일 정리") { clean(config.home); Task { await reloadLegacyHomes() } }
+                    Button("\(SettingsAccountLabel.slot(config.id)) 이전 버전 파일 정리") { clean(config.home); Task { await reloadLegacyHomes() } }
                 }
                 if Set(configs.filter(\.isConfigured).map(\.provider)).count < configs.filter(\.isConfigured).count {
                     Text("한 기기에서 같은 서비스의 유료 계정을 여러 개 사용할 때는 서비스 이용 규정을 확인해 주세요.")

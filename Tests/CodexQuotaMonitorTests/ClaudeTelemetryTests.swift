@@ -18,11 +18,11 @@ final class ClaudeTelemetryTests: XCTestCase {
         let file = home.appendingPathComponent("settings.json")
         let original: [String: Any] = ["env":["CUSTOM":"fixture", "OTEL_METRICS_EXPORTER":"console"], "statusLine":["type":"command","command":"cat"]]
         try JSONSerialization.data(withJSONObject: original).write(to: file)
-        try ClaudeTelemetryConnection.install(home: home, endpoint: URL(string: "http://127.0.0.1:43187/test/v1/metrics")!)
+        try ClaudeTelemetryConnection.install(home: home, endpoint: URL(string: "http://127.0.0.1:43187/2DCA49D6-6575-4CF4-9FB9-035711DC3401/v1/metrics")!)
         XCTAssertTrue(ClaudeTelemetryConnection.isInstalled(home: home))
         let settings = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         XCTAssertEqual((settings["env"] as? [String: String])?["OTEL_METRICS_EXPORTER"], "console,otlp")
-        try ClaudeTelemetryConnection.remove(home: home)
+        try XCTUnwrap(LegacyCleanup(home: home)).apply(approved: true)
         XCTAssertEqual(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? NSDictionary, original as NSDictionary)
     }
 }

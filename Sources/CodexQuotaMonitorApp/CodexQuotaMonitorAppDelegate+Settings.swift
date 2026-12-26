@@ -348,7 +348,7 @@ private struct StorageStatusView: View {
 }
 
 extension CodexQuotaMonitorAppDelegate {
-    /// 사용자가 확인한 목록만 복원하거나 삭제한다.
+    /// 사용자가 확인한 연결만 해제하고 원본을 별도로 보관한다.
     static func cleanLegacyFiles(home: URL) {
         let alert = NSAlert()
         guard let cleanup = LegacyCleanup(home: home) else {
@@ -357,15 +357,21 @@ extension CodexQuotaMonitorAppDelegate {
             return
         }
         alert.messageText = "이전 버전 파일을 정리할까요?"
-        alert.informativeText = ([home.path, "목록에 있는 settings.json은 기존 설정으로 복원하고 나머지 파일은 삭제합니다."]
-            + cleanup.affectedFiles).joined(separator: "\n")
+        alert.informativeText = ([home.path, "이전 앱이 설정한 항목만 복원합니다. 한도·세션·통계 파일은 그대로 둡니다."]
+            + cleanup.affectedFiles + ["원본 백업", cleanup.backupURL.path]).joined(separator: "\n")
         alert.addButton(withTitle: "취소")
         alert.addButton(withTitle: "정리")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         do {
             try cleanup.apply(approved: true)
         }
-        catch { AppErrorPresenter.present(title: "정리를 완료하지 못했습니다", message: "파일과 설정 변경 여부를 확인해 주세요.") }
+        catch {
+            var message = "사용 중이거나 변경된 파일을 확인한 뒤 다시 시도하세요."
+            if FileManager.default.fileExists(atPath: cleanup.backupURL.path) {
+                message += "\n자동 복원이 끝나지 않았습니다. 원본 백업을 확인하세요.\n\(cleanup.backupURL.path)"
+            }
+            AppErrorPresenter.present(title: "정리를 완료하지 못했습니다", message: message)
+        }
     }
 
 }

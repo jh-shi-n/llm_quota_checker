@@ -1,5 +1,3 @@
-import QuotaCore
-import QuotaInfrastructure
 // 기존 수집 설정 확인 및 사용자 승인 후 복원
 import Foundation
 
@@ -18,41 +16,38 @@ public enum ClaudeTelemetryConnection {
 
     /// 원본 설정·수집 경로의 정상 백업 복원
     static func read(home: URL) -> Manifest? {
-        guard let data = try? Data(contentsOf: file(home: home)), data.count <= 16384 else { return nil }
-        let allowed: Set<String> = [
-            "CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_METRICS_EXPORTER", "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
-            "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
-            "OTEL_METRICS_INCLUDE_SESSION_ID", "OTEL_METRICS_INCLUDE_ACCOUNT_UUID", "OTEL_METRIC_EXPORT_INTERVAL"
+        guard let data = LegacyCleanupFiles(home)?.read("telemetry-connection.json")?.data else { return nil }
+        return decode(data)
+    }
+
+    static func decode(_ data: Data) -> Manifest? {
+        guard data.count <= 16384, let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
+              let url = URL(string: manifest.endpoint), let token = url.path.split(separator: "/").first,
+              UUID(uuidString: String(token)) != nil,
+              manifest.endpoint == "http://127.0.0.1:43187/\(token)/v1/metrics" else { return nil }
+        let exporters = (manifest.original["OTEL_METRICS_EXPORTER"] ?? "").split(separator: ",")
+            .filter { $0 != "none" }.map(String.init)
+        let expected = [
+            "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+            "OTEL_METRICS_EXPORTER": Set(exporters + ["otlp"]).sorted().joined(separator: ","),
+            "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL": "http/json",
+            "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": manifest.endpoint,
+            "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": "cumulative",
+            "OTEL_METRICS_INCLUDE_SESSION_ID": "true",
+            "OTEL_METRICS_INCLUDE_ACCOUNT_UUID": "true",
+            "OTEL_METRIC_EXPORT_INTERVAL": "10000"
         ]
-        guard let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
-              !manifest.endpoint.isEmpty, manifest.installed["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"] == manifest.endpoint,
-              Set(manifest.installed.keys).isSubset(of: allowed),
-              Set(manifest.original.keys).isSubset(of: allowed) else { return nil }
+        guard manifest.installed == expected, Set(manifest.original.keys).isSubset(of: expected.keys)
+        else { return nil }
         return manifest
     }
 
     /// 환경 설정의 활성 연결 여부 확인
     public static func isInstalled(home: URL) -> Bool {
         guard let manifest = read(home: home),
-              let data = try? Data(contentsOf: home.appendingPathComponent("settings.json")),
+              let data = LegacyCleanupFiles(home)?.read("settings.json")?.data,
               let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let env = settings["env"] as? [String: String] else { return false }
         return manifest.installed.allSatisfy { env[$0.key] == $0.value }
-    }
-
-    /// 사용자가 변경한 키는 덮어쓰지 않는 설치 환경 복원
-    public static func remove(home: URL) throws {
-        guard let manifest = read(home: home) else { throw ClaudeQuotaError.invalidData }
-        let file = home.appendingPathComponent("settings.json")
-        let before = try Data(contentsOf: file)
-        guard var settings = try JSONSerialization.jsonObject(with: before) as? [String: Any],
-              var env = settings["env"] as? [String: String],
-              manifest.installed.allSatisfy({ env[$0.key] == $0.value }) else { throw ClaudeQuotaError.settingsChanged }
-        for key in manifest.installed.keys { env[key] = manifest.original[key] }
-        settings["env"] = env.isEmpty && manifest.originalEnvPresent != true ? nil : env
-        guard try Data(contentsOf: file) == before else { throw ClaudeQuotaError.settingsChanged }
-        if settings.isEmpty && manifest.settingsExisted == false { try FileManager.default.removeItem(at: file) }
-        else { try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys]).write(to: file, options: [.atomic]) }
-        try FileManager.default.removeItem(at: Self.file(home: home))
     }
 }

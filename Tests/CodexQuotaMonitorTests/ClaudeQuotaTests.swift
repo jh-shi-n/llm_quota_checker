@@ -231,7 +231,7 @@ final class ClaudeQuotaTests: XCTestCase {
         process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 0)
         XCTAssertEqual(captured, data)
-        try ClaudeStatusLineConnection.remove(home: home)
+        try XCTUnwrap(LegacyCleanup(home: home)).apply(approved: true)
         let restored = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as? NSDictionary)
         XCTAssertEqual(restored, original as NSDictionary)
     }
@@ -242,12 +242,12 @@ final class ClaudeQuotaTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: home) }
         let settings = home.appendingPathComponent("settings.json")
         for _ in 0..<2 { try ClaudeStatusLineConnection.install(home: home, appExecutable: home, cliExecutable: try XCTUnwrap(cli.executable)) }
-        try ClaudeStatusLineConnection.remove(home: home)
+        try XCTUnwrap(LegacyCleanup(home: home)).apply(approved: true)
         XCTAssertFalse(FileManager.default.fileExists(atPath: settings.path))
         try ClaudeStatusLineConnection.install(home: home, appExecutable: home, cliExecutable: try XCTUnwrap(cli.executable))
         let edited = Data("{\"statusLine\":{\"type\":\"command\",\"command\":\"custom\"}}".utf8)
         try edited.write(to: settings)
-        XCTAssertThrowsError(try ClaudeStatusLineConnection.remove(home: home))
+        XCTAssertNil(LegacyCleanup(home: home))
         XCTAssertEqual(try Data(contentsOf: settings), edited)
         XCTAssertThrowsError(try ClaudeStatusLineConnection.install(home: home, appExecutable: home, cliExecutable: try XCTUnwrap(cli.executable)))
     }
@@ -302,7 +302,7 @@ final class ClaudeQuotaTests: XCTestCase {
         let state = ClaudeQuotaService(cli: cli).stateSync(for: config)
         XCTAssertEqual(state.primaryUsedPercent, 12)
         XCTAssertFalse(state.errorMessage?.contains("수집 실행파일") == true)
-        try ClaudeStatusLineConnection.remove(home: home)
+        try XCTUnwrap(LegacyCleanup(home: home)).apply(approved: true)
         XCTAssertFalse(ClaudeStatusLineConnection.needsRepair(home: home))
     }
 
