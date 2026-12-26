@@ -94,6 +94,7 @@ public final class AccountConnectionGuide: ObservableObject {
     public var selectedCount: Int { candidates.filter(\.selected).count }
     public var savedCount: Int { candidates.filter(\.isSaved).count }
     public var connectedCount: Int { candidates.filter { $0.status == .connected }.count }
+    public var failedCount: Int { candidates.filter { $0.status == .failed }.count }
     public var results: [Candidate] {
         guard page == .complete else { return candidates }
         return candidates.filter(\.isSaved).sorted { ($0.slot ?? "") < ($1.slot ?? "") }

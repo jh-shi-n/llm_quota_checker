@@ -43,7 +43,7 @@ struct ResetCreditsBadge: View {
                         confirmingCredit = nil
                     }
                 } message: {
-                    Text("\(account.email ?? account.id) 계정의 리셋권 1개를 사용해 초기화 가능한 한도를 초기화합니다. 사용한 리셋권은 되돌릴 수 없습니다.")
+                    Text("\(account.email ?? account.id) 계정의 리셋권 1개를 사용합니다.\n초기화할 수 있는 한도만 초기화됩니다.\n사용한 리셋권은 되돌릴 수 없습니다.")
                 }
         }
     }

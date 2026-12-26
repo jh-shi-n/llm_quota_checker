@@ -120,6 +120,7 @@ final class AccountConnectionGuideTests: XCTestCase {
             XCTAssertEqual(guide.page, .accounts)
             XCTAssertEqual(guide.candidates.map(\.status), [.connected, .failed, .connected])
             XCTAssertEqual(guide.savedCount, 2)
+            XCTAssertEqual(guide.failedCount, 1)
             let failed = guide.candidates[1]
             XCTAssertNil(failed.account)
             XCTAssertEqual(failed.canSaveFolder, !failedWrite)
@@ -132,6 +133,8 @@ final class AccountConnectionGuideTests: XCTestCase {
             XCTAssertEqual(f.events, ["check claude", "register claude"])
             XCTAssertEqual(guide.page, .complete)
             XCTAssertEqual(guide.savedCount, 3)
+            XCTAssertEqual(guide.failedCount, 0)
+            XCTAssertEqual(guide.results.compactMap(\.slot), ["C1", "C2", "C3"])
             XCTAssertEqual(f.updates, 2)
         }
     }

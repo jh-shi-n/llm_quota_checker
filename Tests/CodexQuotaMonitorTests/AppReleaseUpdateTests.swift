@@ -96,7 +96,7 @@ final class AppReleaseUpdateTests: XCTestCase {
         let request = AppUpdateNotification.request(for: version)
         let category = AppUpdateNotification.category
         XCTAssertEqual(request.content.categoryIdentifier, category.identifier)
-        XCTAssertEqual(category.actions.map(\.title), ["업데이트하기", "나중에", "이 버전 건너뛰기"])
+        XCTAssertEqual(category.actions.map(\.title), ["업데이트 설정 열기", "나중에", "이 버전 건너뛰기"])
         for action in AppUpdateNoticeAction.allCases {
             let decoded = AppUpdateNotification.response(identifier: request.identifier,
                 category: category.identifier, actionID: action.rawValue)
@@ -377,6 +377,27 @@ final class AppReleaseUpdateTests: XCTestCase {
         XCTAssertEqual(store.nextCheckDelay, 900)
         store.setNetworkAvailable(false)
         XCTAssertNil(store.nextCheckDelay)
+    }
+
+    func testExpiredInstallActionRefreshesMetadataWithoutStartingAnInstall() async throws {
+        for drift in [86_400.0, -60] {
+            let clock = TestClock()
+            let source = ReleaseSource(release: try GitHubAppReleaseClient.decode(payload()))
+            let store = AppUpdateStore(currentVersion: "0.0.9", defaults: try isolatedDefaults(),
+                fetch: { try await source.read() }, now: { clock.date })
+            await store.check()?.value
+            XCTAssertTrue(store.updateAvailable)
+            clock.advance(drift)
+            XCTAssertFalse(store.updateAvailable)
+            store.install()
+            XCTAssertTrue(store.isChecking)
+            XCTAssertFalse(store.isInstalling)
+            await store.check(force: false)?.value
+            let calls = await source.calls
+            XCTAssertEqual(calls, 2)
+            XCTAssertTrue(store.updateAvailable)
+            XCTAssertFalse(store.isInstalling)
+        }
     }
 
     func testLegacyAndStaleCachesRequireFreshMetadata() async throws {

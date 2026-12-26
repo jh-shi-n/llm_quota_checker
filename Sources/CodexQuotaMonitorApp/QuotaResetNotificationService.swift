@@ -48,7 +48,7 @@ final class QuotaResetNotificationService: NSObject, UNUserNotificationCenterDel
 
     /// 설정 화면의 사용자 동작에 따른 권한 요청·재확인
     func retryAuthorization() {
-        Task { await delivery.requestAuthorization() }
+        Task { await delivery.handleAuthorizationButton() }
     }
 
     /// 설정 화면의 사용자 동작에 따른 테스트 알림 전달

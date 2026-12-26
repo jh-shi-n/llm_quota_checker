@@ -7,7 +7,7 @@ package enum AppUpdateNoticeAction: String, CaseIterable, Sendable {
 
     package var title: String {
         switch self {
-        case .open: "업데이트하기"
+        case .open: "업데이트 설정 열기"
         case .later: "나중에"
         case .skip: "이 버전 건너뛰기"
         }

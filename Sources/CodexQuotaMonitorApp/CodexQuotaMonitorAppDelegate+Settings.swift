@@ -139,7 +139,7 @@ extension CodexQuotaMonitorAppDelegate {
                 appUpdateStore: AnyView(AppUpdateSettingsSection(store: appUpdates)),
                 navigation: settingsNavigation,
                 canClean: { LegacyCleanup(home: $0) != nil },
-                clean: Self.cleanLegacyFiles
+                clean: { [weak self] home in self?.cleanLegacyFiles(home: home) }
             )
             .safeAreaInset(edge: .top) { StorageStatusView(preferences: store) }
         }
@@ -292,7 +292,7 @@ extension CodexQuotaMonitorAppDelegate {
     private func presentLaunchAtLoginApproval() {
         let alert = NSAlert()
         alert.messageText = "로그인 시 자동 실행 승인"
-        alert.informativeText = "앱이 등록되었습니다. 시스템 설정 > 로그인 항목에서 승인해 주세요."
+        alert.informativeText = "앱이 등록되었습니다.\n시스템 설정에서 ‘로그인 항목’을 여세요.\n앱의 자동 실행을 승인하세요."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "로그인 항목 열기")
         alert.addButton(withTitle: "취소")
@@ -337,12 +337,12 @@ private struct StorageStatusView: View {
         if preferences.persistenceError != nil || preferences.cacheError != nil || preferences.tokenHistoryError != nil || preferences.hasPendingConnections {
             VStack(alignment: .leading, spacing: 6) {
                 if preferences.hasPendingConnections {
-                    Text("이전 계정 폴더가 있습니다. 계정 탭에서 서비스를 확인해 주세요.").foregroundStyle(.orange)
+                    Text("이전 계정 폴더가 있습니다.\n계정 탭에서 서비스를 확인하세요.").foregroundStyle(.orange)
                 }
                 if let error = preferences.persistenceError {
                     Text(error).foregroundStyle(.red)
                     if preferences.settingsLoadFailed {
-                        Text("원본 설정을 보존했습니다. 손상된 설정을 복구한 뒤 앱을 다시 실행해 주세요.")
+                        Text("원본 설정을 보존했습니다.\n손상된 설정을 복구하세요.\n앱을 다시 실행하세요.")
                     }
                 }
                 if let error = preferences.cacheError {
@@ -370,7 +370,11 @@ private struct StorageStatusView: View {
 
 extension CodexQuotaMonitorAppDelegate {
     /// 사용자가 확인한 연결만 해제하고 원본을 별도로 보관한다.
-    static func cleanLegacyFiles(home: URL) {
+    private func cleanLegacyFiles(home: URL) {
+        let original = preferences.slots
+        guard preferences.accountConfigs.contains(where: {
+            $0.isConfigured && $0.provider.capabilities.legacyCleanup && $0.home == home
+        }) else { return }
         let alert = NSAlert()
         guard let cleanup = LegacyCleanup(home: home) else {
             alert.messageText = "정리할 수 있는 이전 버전 파일이 없습니다."
@@ -378,18 +382,22 @@ extension CodexQuotaMonitorAppDelegate {
             return
         }
         alert.messageText = "이전 버전 파일을 정리할까요?"
-        alert.informativeText = ([home.path, "이전 앱이 설정한 항목만 복원합니다. 한도·세션·통계 파일은 그대로 둡니다."]
+        alert.informativeText = ([home.path, "이전 앱이 설정한 항목만 복원합니다.\n한도, 세션, 통계 파일은 그대로 둡니다."]
             + cleanup.affectedFiles + ["원본 백업", cleanup.backupURL.path]).joined(separator: "\n")
         alert.addButton(withTitle: "취소")
         alert.addButton(withTitle: "정리")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         do {
+            guard preferences.slots == original else {
+                AppErrorPresenter.present(title: "계정 정보가 변경되었습니다", message: "계정 폴더를 확인한 뒤 다시 시도하세요.")
+                return
+            }
             try cleanup.apply(approved: true)
         }
         catch {
             var message = "사용 중이거나 변경된 파일을 확인한 뒤 다시 시도하세요."
             if FileManager.default.fileExists(atPath: cleanup.backupURL.path) {
-                message += "\n자동 복원이 끝나지 않았습니다. 원본 백업을 확인하세요.\n\(cleanup.backupURL.path)"
+                message += "\n자동 복원이 끝나지 않았습니다.\n원본 백업을 확인하세요.\n\(cleanup.backupURL.path)"
             }
             AppErrorPresenter.present(title: "정리를 완료하지 못했습니다", message: message)
         }

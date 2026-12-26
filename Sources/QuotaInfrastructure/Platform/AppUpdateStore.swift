@@ -291,7 +291,13 @@ public final class AppUpdateStore: ObservableObject {
 
     /// 사용자 선택 시 검증된 배포 파일 준비·교체 도구 실행 후 현재 앱 종료
     public func install() {
-        guard updateAvailable, let latest, !isInstalling, !isChecking else { return }
+        guard isOnline, !isInstalling, !isChecking else { return }
+        guard updateAvailable, let latest else {
+            // A visible install action can outlive its metadata after sleep or a clock change.
+            // Refresh only. Installation still requires another deliberate click.
+            if hasNewerRelease && !recent(lastCheckedAt, interval: 86_400) { check() }
+            return
+        }
         let id = UUID()
         installationID = id
         isInstalling = true

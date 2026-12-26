@@ -116,10 +116,18 @@ final class SettingsConsolidationTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         XCTAssertEqual(SettingsAccountLabel.providerBadge(path: "  "), "비어 있음")
-        XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.path), "Codex")
+        XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.path), "미확인")
         try Data().write(to: root.appendingPathComponent(".credentials.json"))
         XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.path), "Claude")
         try Data().write(to: root.appendingPathComponent("auth.json"))
+        XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.path), "선택 필요")
+        let confirmed = Slot(index: 1, connection: Connection(folderPath: root.path, provider: .claude))
+        let pending = Slot(index: 2, pendingPath: root.path)
+        XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.path, stored: confirmed), "Claude")
+        XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.path, stored: pending), "확인 필요")
+        XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.appendingPathComponent("new").path, stored: confirmed), "미확인")
+        XCTAssertEqual(SettingsAccountLabel.providerBadge(path: "partial"), "미확인")
+        try FileManager.default.removeItem(at: root.appendingPathComponent(".credentials.json"))
         XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.path), "Codex")
     }
 
@@ -169,6 +177,36 @@ final class SettingsConsolidationTests: XCTestCase {
         draft.replace(at: 0, text: "/external")
         draft.synchronize(paths: ["/new", "/connected", "", ""])
         XCTAssertEqual(draft.paths, ["/new", "/connected", "", ""])
+    }
+
+    func testChangedAccountPathNeedsExplicitResolutionBeforeCommitOrCleanup() throws {
+        var draft = SettingsView.AccountPathsDraft(paths: ["/old", "/unchanged"])
+        XCTAssertTrue(draft.canClean(at: 0, saved: "/old"))
+        XCTAssertFalse(draft.canClean(at: 0, saved: "/new"))
+        draft.replace(at: 0, text: "")
+        XCTAssertFalse(draft.canClean(at: 0, saved: "/old"))
+        draft.synchronize(paths: ["/new", "/unchanged", "/added"])
+        XCTAssertTrue(draft.edited)
+        XCTAssertEqual(draft.conflicts, [0])
+        XCTAssertFalse(draft.canClean(at: 0, saved: "/new"))
+        XCTAssertTrue(draft.canClean(at: 1, saved: "/unchanged"))
+        XCTAssertEqual(draft.paths[2], "/added")
+        XCTAssertNil(draft.commit(validator: .live))
+        var keep = draft
+        keep.resolve(0, keepDraft: true)
+        XCTAssertEqual(try XCTUnwrap(keep.commit(validator: .live)), ["", "/unchanged", "/added", ""])
+        XCTAssertFalse(keep.canClean(at: 0, saved: "/new"))
+        keep.synchronize(paths: ["", "/unchanged", "/added"])
+        XCTAssertTrue(keep.conflicts.isEmpty)
+        XCTAssertFalse(keep.edited)
+        draft.resolve(0, keepDraft: false)
+        XCTAssertEqual(draft.paths[0], "/new")
+        XCTAssertTrue(draft.canClean(at: 0, saved: "/new"))
+        XCTAssertFalse(draft.edited)
+        draft.replace(at: 1, text: "/same")
+        draft.synchronize(paths: ["/new", "/same", "/added"])
+        XCTAssertTrue(draft.conflicts.isEmpty)
+        XCTAssertFalse(draft.edited)
     }
 
     /// 슬롯 순서 변경과 무관한 이름·표시 여부·경로 연결 유지 검증

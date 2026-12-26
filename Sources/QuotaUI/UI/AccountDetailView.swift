@@ -276,11 +276,11 @@ public struct AccountDetailView: View {
 
     private var activityHelp: String {
         if account.provider.capabilities.usesCurrentLogin {
-            return "이 Mac에서 최근 15분간 활동한 Antigravity CLI 세션입니다. 대화 내용은 표시하지 않습니다."
+            return "이 Mac에서 최근 15분간 활동한 세션입니다.\nAntigravity CLI 세션만 표시합니다.\n대화 내용은 표시하지 않습니다."
         }
         return account.provider.capabilities.sessionActivity == .liveProcess
-            ? "선택한 Claude 폴더의 실행 중 CLI 세션을 표시합니다. 대화 내용은 읽지 않습니다."
-            : "해당 계정의 최근 15분 CLI 활동을 표시합니다. Codex Desktop 앱 활동은 표시되지 않을 수 있습니다."
+            ? "선택한 Claude 폴더에서 실행 중인 CLI 세션입니다.\n대화 내용은 읽지 않습니다."
+            : "이 계정의 최근 15분간 CLI 활동입니다.\nCodex Desktop 활동은 표시되지 않을 수 있습니다."
     }
 
     private var statusColor: Color {

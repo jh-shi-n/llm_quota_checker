@@ -1252,11 +1252,11 @@ final class QuotaPresentationTests: XCTestCase {
         XCTAssertEqual(SettingsView.launchAtLoginLabel, "로그인 시 자동 실행")
         XCTAssertEqual(SettingsView.refreshIntervalOptions, [1, 5, 10, 30])
         XCTAssertEqual(SettingsView.notificationPermissionSectionTitle, "알림 권한 및 테스트")
-        XCTAssertEqual(SettingsView.notificationTestRecordText(requestedAt: nil), "요청된 테스트 없습니다")
+        XCTAssertEqual(SettingsView.notificationTestRecordText(requestedAt: nil), "테스트 기록 없음")
         let record = SettingsView.notificationTestRecordText(requestedAt: Date(timeIntervalSince1970: 0))
         XCTAssertTrue(record.hasPrefix("요청 전송됨 ["))
         XCTAssertTrue(record.hasSuffix("]"))
-        XCTAssertEqual(SettingsView.notificationTestRecordText(requestedAt: Date(), outcome: .testFailed, error: "권한 없음"), "요청 실패 : 권한 없음")
+        XCTAssertEqual(SettingsView.notificationTestRecordText(requestedAt: Date(), outcome: .testFailed, error: "권한 없음"), "요청 실패\n권한 없음")
         XCTAssertTrue(SettingsView.notificationTestRecordText(requestedAt: Date(), outcome: .idle).hasPrefix("요청 전송 중 ["))
     }
 

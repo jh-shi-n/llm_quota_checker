@@ -81,15 +81,22 @@ public struct AccountSetupView: View {
     private var accountList: some View {
         let finished = guide.page == .complete
         let connected = guide.connectedCount
+        let failed = guide.busy ? 0 : guide.failedCount
+        let saved = guide.savedCount - connected
+        let folderLabel = saved > 0 ? " · 폴더만 저장 \(saved)개" : ""
+        let selectionTitle = failed > 0 ? "연결 완료 \(connected)개\(folderLabel) · 실패 \(failed)개" : "다음 서비스 중 어떤 계정의 한도를 확인할까요?"
         return VStack(alignment: .leading, spacing: 12) {
-            Text(finished ? (connected == 0 ? "계정 폴더를 저장했습니다" : "계정 연결 완료")
-                 : "다음 서비스 중 어떤 계정의 한도를 확인할까요?")
+            Text(finished ? (connected == 0 ? "계정 폴더를 저장했습니다" : "계정 연결 완료") : selectionTitle)
                 .font(.title2.weight(.semibold))
             if finished {
                 let folders = guide.savedCount - connected
                 Text(folders == 0 ? "\(connected)개 계정을 연결했습니다." :
                      connected == 0 ? "폴더 \(folders)개를 저장했습니다.\n다음 새로고침에서 한도를 확인합니다." :
                      "연결 완료 \(connected)개 · 폴더만 저장 \(folders)개")
+                    .foregroundStyle(.secondary)
+            } else if failed > 0 {
+                Text(guide.canEnter ? "실패한 계정만 다시 연결할 수 있습니다.\n저장한 계정으로 먼저 시작해도 됩니다."
+                                    : "실패한 계정의 폴더와 로그인 상태를 확인하세요.\n해당 계정에서 ‘다시 연결’을 누르세요.")
                     .foregroundStyle(.secondary)
             } else {
                 Text("계정을 한 개 이상 선택하세요.\n위에서부터 차례로 확인한 뒤 성공한 계정만 연결합니다.")
@@ -149,6 +156,9 @@ public struct AccountSetupView: View {
                     Image(systemName: row.status == .connected ? "checkmark.circle.fill" : "folder")
                         .foregroundStyle(row.status == .connected ? Color.green : .secondary)
                     Text(name)
+                    if let slot = row.slot {
+                        Text(SettingsAccountLabel.slot(slot)).font(.caption).foregroundStyle(.secondary)
+                    }
                 } else {
                     Toggle(name, isOn: Binding(get: { row.selected }, set: { guide.toggle(row.id, selected: $0) }))
                         .toggleStyle(.checkbox)
@@ -193,7 +203,7 @@ public struct AccountSetupView: View {
                     Button("다시 연결") { guide.connect(only: row.id) }
                     if row.canSaveFolder { Button("폴더만 저장") { guide.saveFolder(row.id) } }
                 }
-                .disabled(guide.busy)
+                .disabled(guide.busy || guide.remaining == 0)
             }
         }
         .padding(12)
@@ -208,7 +218,7 @@ public struct AccountSetupView: View {
         case .checking:
             ProgressView().controlSize(.small)
             Text("계정 확인 중")
-        case .failed: Text("연결 실패").foregroundStyle(.orange)
+        case .failed: Label("연결 실패", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
         case .connected: Text("연결 완료").foregroundStyle(.green)
         case .savedFolder: Text("폴더 저장 완료").foregroundStyle(.secondary)
         }
