@@ -93,6 +93,8 @@ public final class QuotaResetNotificationDelivery: ObservableObject {
     public private(set) var isRequestingAuthorization = false
 
     private var authorizationRevision = 0
+    private var authorizationRead: Task<Void, Never>?
+    private var requestError: String?
     private let backend: (any QuotaResetNotificationBackend)?
     private let onFallback: @MainActor @Sendable (QuotaResetNotificationFallback) -> Void
     private let onDiagnostic: @MainActor @Sendable (String) -> Void
@@ -124,15 +126,26 @@ public final class QuotaResetNotificationDelivery: ObservableObject {
             return
         }
 
+        if let authorizationRead { return await authorizationRead.value }
         authorizationRevision += 1
         let revision = authorizationRevision
-        let previousError = status.authorizationError
-        updateAuthorization(.checking, error: previousError)
+        let read = Task { @MainActor in
+            guard revision == authorizationRevision else { return }
+            defer { if revision == authorizationRevision { authorizationRead = nil } }
+            await readAuthorization(backend, revision: revision)
+        }
+        authorizationRead = read
+        await read.value
+    }
+
+    private func readAuthorization(_ backend: any QuotaResetNotificationBackend, revision: Int) async {
+        updateAuthorization(.checking, error: requestError)
         do {
             let authorization = try await backend.authorizationStatus()
             guard revision == authorizationRevision else { return }
             let recovered = [.authorized, .provisional, .ephemeral].contains(authorization)
-            updateAuthorization(authorization, error: recovered ? nil : previousError)
+            if recovered { requestError = nil }
+            updateAuthorization(authorization, error: requestError)
             onDiagnostic("authorization_status_read")
         } catch {
             guard revision == authorizationRevision else { return }
@@ -141,10 +154,28 @@ public final class QuotaResetNotificationDelivery: ObservableObject {
         }
     }
 
+    /// A recheck reads the OS status without prompting the user again.
+    public func handleAuthorizationButton() async {
+        switch status.authorization {
+        case .notRequested: await requestAuthorization()
+        case .checking, .unavailable: return
+        default: await refreshAuthorization()
+        }
+    }
+
+    public var canSendTest: Bool {
+        [.authorized, .provisional, .ephemeral].contains(status.authorization)
+            && !isSendingTest
+    }
+
+    private var isSendingTest: Bool { lastTestRequestedAt != nil && lastTestOutcome == .idle }
+
     /// 사용자 요청에 따라 권한 요청 후 최신 권한 상태 재조회
     public func requestAuthorization() async {
         guard !isRequestingAuthorization else { return }
         authorizationRevision += 1
+        authorizationRead?.cancel()
+        authorizationRead = nil
         isRequestingAuthorization = true
         defer { isRequestingAuthorization = false }
         guard let backend else {
@@ -153,7 +184,7 @@ public final class QuotaResetNotificationDelivery: ObservableObject {
         }
 
         updateAuthorization(.checking, error: nil)
-        var requestError: String?
+        requestError = nil
         do {
             try await backend.requestAuthorization()
             onDiagnostic("authorization_request_completed")
@@ -165,7 +196,8 @@ public final class QuotaResetNotificationDelivery: ObservableObject {
         do {
             let authorization = try await backend.authorizationStatus()
             let recovered = [.authorized, .provisional, .ephemeral].contains(authorization)
-            updateAuthorization(authorization, error: recovered ? nil : requestError)
+            if recovered { requestError = nil }
+            updateAuthorization(authorization, error: requestError)
             onDiagnostic("authorization_status_read")
         } catch {
             updateAuthorization(.error, error: AppOperationFailure(.notificationDelivery, "시스템 알림 처리에 실패했습니다.", underlying: error).localizedDescription)
@@ -255,6 +287,7 @@ public final class QuotaResetNotificationDelivery: ObservableObject {
 
     /// 사용자 동작으로만 테스트 알림 전달
     public func sendTestNotification() async {
+        guard !isSendingTest else { return }
         lastTestRequestedAt = Date()
         lastTestOutcome = .idle
         lastTestError = nil

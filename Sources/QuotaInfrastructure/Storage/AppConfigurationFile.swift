@@ -26,6 +26,10 @@ public final class AppConfigurationFile: SettingsRepository {
 
     /// 이전 파일명·버전 1 이력의 복원 및 알 수 없는 버전의 저장 차단
     public func read() throws -> AppConfigurationDocument? {
+        try read(recoveringPrecision: true)
+    }
+
+    private func read(recoveringPrecision: Bool) throws -> AppConfigurationDocument? {
         let legacy = fileURL.deletingLastPathComponent().appendingPathComponent("installation.json")
         let source = !FileManager.default.fileExists(atPath: fileURL.path)
             && fileURL.lastPathComponent == "config.json"
@@ -57,7 +61,8 @@ public final class AppConfigurationFile: SettingsRepository {
             return AppConfigurationDocument(installation: history)
         }
         if header.schemaVersion == 3 {
-            return try SettingsRecord.read(data, decoder: decoder).document()
+            let record = try SettingsRecord.read(data, decoder: decoder)
+            return try recoveringPrecision ? recoverPrecision(record) : record.document()
         }
         guard header.schemaVersion == 2 else { throw CocoaError(.fileReadCorruptFile) }
         let document = try decoder.decode(AppConfigurationDocument.self, from: data)
@@ -67,11 +72,77 @@ public final class AppConfigurationFile: SettingsRepository {
         return document
     }
 
+    /// Only slot indices, UUIDs and decimal counts survive a rewrite by older v3 clients.
+    private struct Precision: Codable, Equatable {
+        let index: Int
+        let connectionID: UUID?
+        let places: Int
+    }
+
+    private var precisionURL: URL {
+        fileURL.deletingPathExtension().appendingPathExtension("precision.json")
+    }
+
+    private func rememberPrecision(_ document: AppConfigurationDocument) throws {
+        let places = document.settings?.quotaDecimalPlaces ?? [:]
+        let entries = (document.slots ?? []).compactMap { slot -> Precision? in
+            guard slot.pendingPath == nil, let count = places["C\(slot.index)"], (1...2).contains(count) else { return nil }
+            return Precision(index: slot.index, connectionID: slot.connection?.id, places: count)
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let data = try encoder.encode(entries)
+        if let attributes = try? FileManager.default.attributesOfItem(atPath: precisionURL.path) {
+            guard attributes[.type] as? FileAttributeType == .typeRegular,
+                  (attributes[.size] as? NSNumber)?.intValue ?? 4097 <= 4096,
+                  let current = try? Data(contentsOf: precisionURL),
+                  (try? JSONDecoder().decode([Precision].self, from: current)) != nil,
+                  current != data else { return }
+        } else if entries.isEmpty { return }
+        try data.write(to: precisionURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: precisionURL.path)
+    }
+
+    private func recoverPrecision(_ record: SettingsRecord) throws -> AppConfigurationDocument {
+        var document = try record.document()
+        guard record.slots.allSatisfy({ $0.quotaDecimalPlaces == nil }),
+              let values = try? precisionURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? 4097) <= 4096,
+              let data = try? Data(contentsOf: precisionURL),
+              let entries = try? JSONDecoder().decode([Precision].self, from: data),
+              entries.count <= SlotLayout.capacity else { return document }
+        var places = [String: Int]()
+        for entry in entries where (1...2).contains(entry.places) {
+            guard let slot = document.slots?.first(where: { $0.index == entry.index }),
+                  slot.pendingPath == nil, slot.connection?.id == entry.connectionID else { continue }
+            places["C\(entry.index)"] = entry.places
+        }
+        if !places.isEmpty { document.settings?.quotaDecimalPlaces = places }
+        return document
+    }
+
     public func saveV3(settings: AppPreferencesPayload, history: InstallationHistory, removed: Bool, slots: [Slot]) throws {
-        let existing = try read()
+        let existing = try read(recoveringPrecision: false)
         let document = AppConfigurationDocument(schemaVersion: 3, installation: history, settings: settings,
                                                 slots: slots, accountPathsWereRemoved: removed)
-        if existing == document { return }
+        if existing == document {
+            try rememberPrecision(document)
+            return
+        }
+        try backupBeforeMigration(existing: existing, slots: slots)
+        try write(document)
+    }
+
+    /// Use the already validated, staged file for publication after the installer succeeds.
+    func prepareForUpdate(_ document: AppConfigurationDocument) throws -> Bool {
+        guard let slots = document.slots else { throw CocoaError(.fileReadCorruptFile) }
+        let existing = try read(recoveringPrecision: false)
+        if existing != document { try backupBeforeMigration(existing: existing, slots: slots) }
+        try rememberPrecision(document)
+        return existing != document
+    }
+
+    private func backupBeforeMigration(existing: AppConfigurationDocument?, slots: [Slot]) throws {
         if exists, slots.contains(where: { $0.connection?.provider.capabilities.usesCurrentLogin == true }),
            existing?.slots?.contains(where: { $0.connection?.provider.capabilities.usesCurrentLogin == true }) != true {
             let backup = fileURL.deletingLastPathComponent().appendingPathComponent("config.pre-0.8.backup.json")
@@ -87,7 +158,6 @@ public final class AppConfigurationFile: SettingsRepository {
                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
             }
         }
-        try write(document)
     }
 
     /// 앱 설정 변경 시 실행 이력의 최신 파일 값 보존
@@ -97,7 +167,7 @@ public final class AppConfigurationFile: SettingsRepository {
         if document.schemaVersion == 3 {
             guard settings.accountPaths.count == SlotLayout.capacity else { throw CocoaError(.coderInvalidValue) }
             let connected = settings.accountPaths.contains { !$0.isEmpty }
-            let hadConnections = document.slots?.contains { $0.connection != nil } == true
+            let hadConnections = document.slots?.contains { !$0.path.isEmpty } == true
             if connected {
                 if document.installation?.hasRegisteredAccount != true {
                     document.installation = InstallationHistory(hasRegisteredAccount: true, firstAccountRegisteredAt: Date())
@@ -146,7 +216,10 @@ public final class AppConfigurationFile: SettingsRepository {
             let record = SettingsRecord(settings: settings, history: history,
                                         removed: document.accountPathsWereRemoved == true, slots: slots)
             _ = try record.document()
-            try encoder.encode(record).write(to: fileURL, options: .atomic)
+            let bytes = try encoder.encode(record)
+            // A failed precision reset must not leave an old recovery value behind a successful primary write.
+            try rememberPrecision(document)
+            try bytes.write(to: fileURL, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
             return
         }

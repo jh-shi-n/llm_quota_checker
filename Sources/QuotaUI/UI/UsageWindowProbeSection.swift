@@ -28,7 +28,7 @@ public struct UsageWindowProbeSection: View {
     public static let sectionTitle = "초기화 시간 설정"
 
     /// 실제 요청과 서버 초기화 시각의 관계를 설명하는 안내
-    public static let informationText = "짧은 확인 요청을 보내 사용 구간을 시작하고, 서버에서 초기화 시간을 다시 확인합니다. 소량의 토큰이 사용되며, 초기화 시간은 서버 상태에 따라 달라질 수 있습니다."
+    public static let informationText = "짧은 요청을 보내 사용 구간을 시작합니다.\n요청에 실제 토큰을 사용합니다.\n서버에서 초기화 시각을 다시 확인합니다.\n초기화 시각은 서버 상태에 따라 달라질 수 있습니다."
 
     public let account: AccountSnapshot
     public let probe: UsageWindowProbePresentationResult?
@@ -46,9 +46,9 @@ public struct UsageWindowProbeSection: View {
 
     private var automaticHelp: String {
         if automaticModel {
-            return "\(account.provider.displayName) 한도가 초기화된 뒤에만 경량 모델로 요청을 한 번 보냅니다. 주간 잔량이 10% 이하이거나 잔량을 확인할 수 없으면 보내지 않습니다."
+            return "\(account.provider.displayName) 한도가 초기화되면 요청을 한 번 보냅니다.\n설정에서 선택한 모델을 사용합니다.\n주간 잔량이 10% 이하이면 보내지 않습니다.\n잔량을 확인할 수 없어도 보내지 않습니다."
         }
-        return "모든 Codex 계정에 공통 적용됩니다. 초기화 후 최소 Ping으로 실제 할당량을 사용하며, 주간 잔량 10% 이하·미확인 또는 5시간 잔량 소진·미확인 시 생략합니다. 서버에서 주간 전용 한도로 확인된 계정은 5시간 잔량 검사를 생략합니다."
+        return "모든 Codex 계정에 적용됩니다.\n초기화 후 Ping을 보내면 실제 한도를 사용합니다.\n주간 잔량이 10% 이하이면 보내지 않습니다.\n5시간 잔량이 없을 때도 보내지 않습니다.\n필요한 잔량을 확인할 수 없으면 보내지 않습니다.\n주간 한도만 있는 계정은 주간 잔량만 확인합니다."
     }
 
     /// 계정과 최신 Reset 결과를 받는 섹션 생성
@@ -110,7 +110,7 @@ public struct UsageWindowProbeSection: View {
             }
 
             if automaticModel {
-                Text("현재 로그인한 \(account.provider.displayName) 계정의 토큰을 사용하며 CLI에 요청 기록이 남습니다.")
+                Text("현재 로그인한 \(account.provider.displayName) 계정의 토큰을 사용합니다.\nCLI에 요청 기록이 남습니다.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let result = probe?.result, result.isSuccess {
@@ -134,7 +134,7 @@ public struct UsageWindowProbeSection: View {
                     }
                     .buttonStyle(.appPrimary)
                     .disabled(!canRun)
-                    .help("최소 요청으로 사용 구간을 시작하고 서버의 초기화 시간을 확인합니다. 실제 사용량이 발생하며, 시간 설정 여부는 서버 상태에 따라 달라집니다.")
+                    .help("짧은 요청으로 사용 구간을 시작합니다.\n요청에 실제 한도를 사용합니다.\n초기화 시각은 서버 상태에 따라 달라집니다.")
                     .accessibilityLabel(buttonTitle)
                     .accessibilityHint("최소 요청으로 서버 사용량이 발생할 수 있습니다")
                 }

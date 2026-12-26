@@ -14,6 +14,30 @@ import XCTest
 /// 표시 정책 변경과 계정 편집의 저장 경계 검증
 @MainActor
 final class SettingsConsolidationTests: XCTestCase {
+    func testUpdateRestoresExistingWindowBeforeBringingItForward() throws {
+        _ = NSApplication.shared
+        let window = TestSettingsWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: true)
+        for systemScene in [true, false] {
+            window.calls = []
+            let existing = try XCTUnwrap(SettingsWindowPresentation.existing(
+                system: systemScene ? window : nil, fallback: systemScene ? nil : window))
+            XCTAssertTrue(existing === window)
+            SettingsWindowPresentation.show(existing)
+            XCTAssertEqual(window.calls, ["restore", "front"])
+        }
+        XCTAssertNil(SettingsWindowPresentation.existing(system: nil, fallback: nil))
+    }
+
+    func testUpdateNavigationReusesStateAndOnlyResetsGeneralScroll() {
+        let navigation = SettingsNavigation()
+        for (index, tab) in SettingsTab.allCases.enumerated() {
+            navigation.selectedTab = tab
+            navigation.showUpdates()
+            XCTAssertEqual(navigation.selectedTab, .general)
+            XCTAssertEqual(navigation.updateRequest, index + 1)
+        }
+    }
+
     /// 탭 제목·순서와 전용 SVG 이름의 고정 계약 검증
     func testSettingsTabsKeepApprovedOrderAndTitles() {
         XCTAssertEqual(SettingsTab.allCases, [.general, .accounts, .quota, .display, .notifications])
@@ -92,10 +116,18 @@ final class SettingsConsolidationTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         XCTAssertEqual(SettingsAccountLabel.providerBadge(path: "  "), "비어 있음")
-        XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.path), "Codex")
+        XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.path), "미확인")
         try Data().write(to: root.appendingPathComponent(".credentials.json"))
         XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.path), "Claude")
         try Data().write(to: root.appendingPathComponent("auth.json"))
+        XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.path), "선택 필요")
+        let confirmed = Slot(index: 1, connection: Connection(folderPath: root.path, provider: .claude))
+        let pending = Slot(index: 2, pendingPath: root.path)
+        XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.path, stored: confirmed), "Claude")
+        XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.path, stored: pending), "확인 필요")
+        XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.appendingPathComponent("new").path, stored: confirmed), "미확인")
+        XCTAssertEqual(SettingsAccountLabel.providerBadge(path: "partial"), "미확인")
+        try FileManager.default.removeItem(at: root.appendingPathComponent(".credentials.json"))
         XCTAssertEqual(SettingsAccountLabel.providerBadge(path: root.path), "Codex")
     }
 
@@ -147,6 +179,36 @@ final class SettingsConsolidationTests: XCTestCase {
         XCTAssertEqual(draft.paths, ["/new", "/connected", "", ""])
     }
 
+    func testChangedAccountPathNeedsExplicitResolutionBeforeCommitOrCleanup() throws {
+        var draft = SettingsView.AccountPathsDraft(paths: ["/old", "/unchanged"])
+        XCTAssertTrue(draft.canClean(at: 0, saved: "/old"))
+        XCTAssertFalse(draft.canClean(at: 0, saved: "/new"))
+        draft.replace(at: 0, text: "")
+        XCTAssertFalse(draft.canClean(at: 0, saved: "/old"))
+        draft.synchronize(paths: ["/new", "/unchanged", "/added"])
+        XCTAssertTrue(draft.edited)
+        XCTAssertEqual(draft.conflicts, [0])
+        XCTAssertFalse(draft.canClean(at: 0, saved: "/new"))
+        XCTAssertTrue(draft.canClean(at: 1, saved: "/unchanged"))
+        XCTAssertEqual(draft.paths[2], "/added")
+        XCTAssertNil(draft.commit(validator: .live))
+        var keep = draft
+        keep.resolve(0, keepDraft: true)
+        XCTAssertEqual(try XCTUnwrap(keep.commit(validator: .live)), ["", "/unchanged", "/added", ""])
+        XCTAssertFalse(keep.canClean(at: 0, saved: "/new"))
+        keep.synchronize(paths: ["", "/unchanged", "/added"])
+        XCTAssertTrue(keep.conflicts.isEmpty)
+        XCTAssertFalse(keep.edited)
+        draft.resolve(0, keepDraft: false)
+        XCTAssertEqual(draft.paths[0], "/new")
+        XCTAssertTrue(draft.canClean(at: 0, saved: "/new"))
+        XCTAssertFalse(draft.edited)
+        draft.replace(at: 1, text: "/same")
+        draft.synchronize(paths: ["/new", "/same", "/added"])
+        XCTAssertTrue(draft.conflicts.isEmpty)
+        XCTAssertFalse(draft.edited)
+    }
+
     /// 슬롯 순서 변경과 무관한 이름·표시 여부·경로 연결 유지 검증
     func testReorderingDoesNotMoveAccountSettingsBetweenSlots() throws {
         let suite = "SettingsConsolidationTests.\(UUID().uuidString)"
@@ -166,4 +228,12 @@ final class SettingsConsolidationTests: XCTestCase {
         XCTAssertEqual(store.visibleAccounts(states).map(\.id), ["C3", "C1"])
         XCTAssertEqual(PreferencesStore(userDefaults: defaults).accountDisplayNames, store.accountDisplayNames)
     }
+}
+
+@MainActor
+private final class TestSettingsWindow: NSWindow {
+    var calls: [String] = []
+    override var isMiniaturized: Bool { true }
+    override func deminiaturize(_ sender: Any?) { calls.append("restore") }
+    override func makeKeyAndOrderFront(_ sender: Any?) { calls.append("front") }
 }

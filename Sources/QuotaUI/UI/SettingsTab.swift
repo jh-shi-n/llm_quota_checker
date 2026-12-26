@@ -7,6 +7,33 @@ import QuotaFeatures
 import AppKit
 import SwiftUI
 
+/// Shared by the menu bar, the native Settings scene and the fallback window.
+@MainActor
+public final class SettingsNavigation: ObservableObject {
+    @Published public var selectedTab: SettingsTab = .general
+    @Published private(set) var updateRequest = 0
+
+    public init() {}
+
+    public func showUpdates() {
+        selectedTab = .general
+        updateRequest += 1
+    }
+}
+
+@MainActor
+package enum SettingsWindowPresentation {
+    package static func existing(system: NSWindow?, fallback: NSWindow?) -> NSWindow? {
+        if let system, system.isVisible || system.isMiniaturized { return system }
+        return fallback
+    }
+
+    package static func show(_ window: NSWindow) {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+    }
+}
+
 /// 표시 순서와 번들 아이콘을 공유하는 설정 탭
 public enum SettingsTab: String, CaseIterable, Sendable {
     case general, accounts, quota, display, notifications
@@ -135,10 +162,50 @@ public enum SettingsAccountLabel {
         }
     }
 
-    /// 저장된 연결 경로의 기존 제공자 판별 결과 표시
-    public static func providerBadge(path: String) -> String {
+    /// Use a confirmed provider only for its own saved path. A draft can be unknown or ambiguous.
+    public static func providerBadge(path: String, stored: Slot? = nil) -> String {
         let path = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !path.isEmpty else { return "비어 있음" }
-        return AccountProvider.detect(home: URL(fileURLWithPath: (path as NSString).expandingTildeInPath)).displayName
+        if stored?.pendingPath == path { return "확인 필요" }
+        if let connection = stored?.connection, connection.folderPath == path { return connection.provider.displayName }
+        let expanded = (path as NSString).expandingTildeInPath
+        guard expanded.hasPrefix("/") else { return "미확인" }
+        let folder = URL(fileURLWithPath: expanded)
+        let matches = ProviderRegistry.detect(folder)
+        if matches.count == 1 { return matches[0].displayName }
+        return matches.isEmpty ? "미확인" : "선택 필요"
+    }
+}
+
+/// Delay filesystem reads while the user is typing. A stale result must not label a new draft.
+struct SettingsProviderBadge: View {
+    let path: String
+    let stored: Slot?
+    @State private var detected: (path: String, label: String)?
+
+    private var immediate: String? {
+        let value = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, stored?.path != value else {
+            return SettingsAccountLabel.providerBadge(path: value, stored: stored)
+        }
+        return nil
+    }
+
+    var body: some View {
+        Text(immediate ?? (detected?.path == path ? detected?.label : nil) ?? "확인 중")
+            .lineLimit(1)
+            .task(id: immediate == nil ? path : nil) {
+                detected = nil
+                guard immediate == nil else { return }
+                let draft = path
+                do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+                let read = Task.detached(priority: .utility) {
+                    try Task.checkCancellation()
+                    return SettingsAccountLabel.providerBadge(path: draft)
+                }
+                let label = await withTaskCancellationHandler { try? await read.value } onCancel: { read.cancel() }
+                guard let label else { return }
+                if !Task.isCancelled { detected = (draft, label) }
+            }
     }
 }

@@ -35,17 +35,17 @@ struct AccountTokenUsageView: View {
     /// 집계 기준과 하단에서 분리한 조회 상태·오류 안내 구성
     private var usageHelp: String {
         if account.provider.capabilities.usesCurrentLogin {
-            return "이 Mac의 Antigravity CLI에 저장된 \(account.provider.displayName) 모델 기록을 UTC 날짜별로 합산합니다. 입력과 출력에 포함된 캐시·추론 토큰은 중복 계산하지 않습니다.\n웹·다른 기기와 Claude·GPT 모델은 제외합니다. CLI 기록에는 계정 정보가 없어 앱 실행 전에 같은 폴더를 쓴 다른 계정의 사용량이 포함될 수 있습니다."
-                + (store.hasFailed(for: account) ? "\n로컬 집계에 실패했습니다. 로그인 상태와 기록을 확인해 주세요." : "")
+            return "이 Mac의 Antigravity CLI 기록을 사용합니다.\n\(account.provider.displayName) 사용량을 UTC 날짜별로 합산합니다.\n캐시와 추론 토큰은 한 번만 계산합니다.\n웹과 다른 기기의 기록은 제외합니다.\nClaude와 GPT 사용량도 제외합니다.\nCLI 기록에는 계정 정보가 없습니다.\n같은 폴더를 쓴 이전 계정의 기록이 포함될 수 있습니다."
+                + (store.hasFailed(for: account) ? "\n로컬 집계에 실패했습니다.\n로그인 상태와 기록을 확인하세요." : "")
         }
         if account.provider.capabilities.tokenUsage == .localFolder {
-            return "당일 / 이전 사용량 : 로컬 내 저장된 토큰사용량을 기반으로 표기합니다.\n해당 앱과 연결된 계정의 기록만 이용합니다.\n연결된 Claude 폴더의 로컬 기록 기준이며, 웹·다른 기기의 사용량과 계정 전체 서버 통계는 제외합니다. 폴더에서 계정을 변경한 경우 이전 계정 기록이 포함될 수 있습니다."
-                + (store.hasFailed(for: account) ? "\n로컬 집계 실패 · 마지막 정상 결과가 있으면 유지합니다." : "")
+            return "연결한 Claude 폴더의 로컬 기록을 사용합니다.\n웹과 다른 기기의 사용량은 제외합니다.\n계정 전체의 서버 통계도 제외합니다.\n같은 폴더를 쓴 이전 계정의 기록이 포함될 수 있습니다."
+                + (store.hasFailed(for: account) ? "\n로컬 집계에 실패했습니다.\n마지막 정상 결과가 있으면 유지합니다." : "")
         }
         var lines = [
-            "당일 사용량: 서버 값을 우선 표기, 0이거나 값을 받아오지 못할 경우 로컬 사용량 표기",
-            "해당 앱과 연결된 계정의 기록을 이용합니다.",
-            "날짜는 UTC 기준이며, 미제공 내역은 0과 구분합니다."
+            "서버가 사용량을 0으로 보고하면 0을 표시합니다.\n오늘 값이 없을 때만 로컬 기록을 사용합니다.",
+            "연결한 계정의 기록만 사용합니다.",
+            "날짜 기준은 UTC입니다.\n기록이 없는 날은 0과 구분합니다."
         ]
         if model.day(at: nil).isLocal, let localToday {
             lines.append("로컬 조회 \(AccountDashboardFormatting.dateText(localToday.generatedAt, dateStyle: .short, timeStyle: .short))")
@@ -58,7 +58,7 @@ struct AccountTokenUsageView: View {
             lines.append("서버가 반환한 일별 내역이 없습니다.")
         }
         if store.hasFailed(for: account) {
-            lines.append(snapshot == nil ? "서버 사용량 조회 실패 · CLI 버전·로그인 방식에 따라 제공되지 않을 수 있습니다." : "서버 갱신 실패 · 마지막 정상 결과 표시 중")
+            lines.append(snapshot == nil ? "서버 사용량을 확인하지 못했습니다.\nCLI 버전과 로그인 방식을 확인하세요." : "서버 갱신 실패 · 마지막 정상 결과 표시 중")
         }
         if let error = store.persistenceError { lines.append(error) }
         return lines.joined(separator: "\n")
@@ -118,12 +118,12 @@ struct AccountTokenUsageView: View {
                     .font(.caption2).foregroundStyle(.secondary)
                 }
             } else if account.status == .offline {
-                Text("저장된 토큰 사용량이 없습니다. 연결되면 다시 조회합니다.")
+                Text("저장된 토큰 사용량이 없습니다.\n연결되면 다시 조회합니다.")
                     .font(.caption).foregroundStyle(.secondary)
             } else if account.provider.capabilities.usesCurrentLogin && account.email == nil {
                 Text("로그인을 확인하면 로컬 토큰 기록을 표시합니다.").font(.caption).foregroundStyle(.secondary)
             } else if store.hasFailed(for: account) && account.provider.capabilities.usesCurrentLogin {
-                Text("로컬 토큰 기록을 읽지 못했습니다. 로그인 상태를 확인하고 다시 새로고침해 주세요.")
+                Text("로컬 토큰 기록을 읽지 못했습니다.\n로그인 상태를 확인한 뒤 새로고침하세요.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text(store.isLoading(for: account) ? "계정 토큰 사용량을 불러오는 중…" : "우상단 새로고침을 눌러 계정 토큰 사용량을 확인하세요.")

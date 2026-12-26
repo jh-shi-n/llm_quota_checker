@@ -20,7 +20,17 @@ public final class AppUpdateStore: ObservableObject {
     public let currentVersion: String
     public let currentBuild: String?
     public var currentVersionDisplay: String { AppVersion.display(version: currentVersion, build: currentBuild) }
+    @Published public private(set) var noticeVersion: String?
+    @Published public private(set) var isOnline: Bool
     private let defaults: UserDefaults
+    private let notices: UpdateNoticeHistory
+    private var failedAt: Date?
+    private var automaticChecksEnabled = false
+    package var withdrawNotification: ((String) -> Void)? {
+        didSet { reconcileDeliveredNotice() }
+    }
+    private var sendingNotifications = Set<String>()
+    private var automaticTask: Task<Void, Never>?
     private let fetch: AppReleaseFetch
     private let now: () -> Date
     private var task: Task<Void, Never>?
@@ -35,7 +45,7 @@ public final class AppUpdateStore: ObservableObject {
 
     /// 설치 버전과 저장된 공개 릴리스 캐시 복원
     public init(currentVersion: String = AppVersion.current, currentBuild: String? = AppVersion.build,
-                defaults: UserDefaults = .standard,
+                defaults: UserDefaults = .standard, initiallyOnline: Bool = true,
                 fetch: @escaping AppReleaseFetch = GitHubAppReleaseClient.fetch,
                 now: @escaping () -> Date = { Date() },
                 presentFailure: @escaping @MainActor (String, AppOperationFailure?) -> Void = {
@@ -44,6 +54,8 @@ public final class AppUpdateStore: ObservableObject {
         self.currentVersion = currentVersion
         self.currentBuild = currentBuild
         self.defaults = defaults
+        self.notices = UpdateNoticeHistory(defaults: defaults)
+        self.isOnline = initiallyOnline
         self.fetch = fetch
         self.now = now
         self.presentFailure = presentFailure
@@ -55,68 +67,222 @@ public final class AppUpdateStore: ObservableObject {
         }
         if let data = defaults.data(forKey: Self.cacheKey),
            let cache = try? JSONDecoder().decode(Cache.self, from: data),
-           ReleaseVersion(cache.release.version) != nil,
-           GitHubAppReleaseClient.isRepositoryURL(cache.release.pageURL, prefix: "/releases/tag/") {
+           GitHubAppReleaseClient.isReleasePage(cache.release.pageURL, version: cache.release.version) {
             latest = cache.release
-            lastCheckedAt = cache.checkedAt
+            if cache.pairedAssetsChecked == true {
+                lastCheckedAt = cache.checkedAt
+                failedAt = cache.failedAt
+                checkFailed = cache.failedAt != nil
+            }
         }
+        refreshNotice()
     }
 
-    public var updateAvailable: Bool {
+    public var hasNewerRelease: Bool {
         guard let latest, let installed = ReleaseVersion(currentVersion), let released = ReleaseVersion(latest.version) else { return false }
         return released > installed
     }
 
-    public var statusText: String {
-        if isChecking { return "업데이트 확인 중" }
-        if checkFailed { return AppErrorCode.updateCheck.message("업데이트 확인 실패 · 다시 시도해주세요") }
-        guard latest != nil else { return "업데이트 확인 전" }
-        return updateAvailable ? "새 버전을 사용할 수 있습니다" : "사용 가능한 새 버전이 없습니다"
+    private var needsFiles: Bool {
+        guard hasNewerRelease, let latest else { return false }
+        return !GitHubAppReleaseClient.isInstallable(latest)
     }
 
-    /// 수동 확인은 즉시 실행, 자동 확인은 마지막 성공 이후 24시간 간격 적용
+    private func recent(_ date: Date?, interval: TimeInterval) -> Bool {
+        guard let date else { return false }
+        let elapsed = now().timeIntervalSince(date)
+        return elapsed >= 0 && elapsed < interval
+    }
+
+    public var updateAvailable: Bool {
+        isOnline && !checkFailed && hasNewerRelease && !needsFiles && recent(lastCheckedAt, interval: 86_400)
+    }
+
+    public var statusText: String {
+        if isInstalling { return "다운로드·검증 후 앱을 재실행합니다." }
+        if !isOnline { return "네트워크에 연결되면 업데이트를 확인합니다." }
+        if isChecking { return "새 버전을 확인하고 있습니다." }
+        if checkFailed { return AppErrorCode.updateCheck.message("업데이트 확인에 실패했습니다. 다시 시도해 주세요.") }
+        guard latest != nil else { return "아직 새 버전을 확인하지 않았습니다." }
+        guard recent(lastCheckedAt, interval: 86_400) else { return "새 버전을 다시 확인해 주세요." }
+        if needsFiles { return "이 Mac에 맞는 배포 파일과 서명을 아직 확인하지 못했습니다." }
+        return updateAvailable ? "새 버전을 사용할 수 있습니다." : "사용 가능한 새 버전이 없습니다."
+    }
+
+    /// A temporary loss of connectivity or freshness must not erase a delivered notification.
+    private func reconcileDeliveredNotice() {
+        guard let withdrawNotification, let sent = notices.lastDelivered else { return }
+        guard !isInstalling, latest?.version == sent, hasNewerRelease, !needsFiles, notices.delivered(sent) else {
+            notices.lastDelivered = nil
+            withdrawNotification(sent)
+            return
+        }
+    }
+
+    private func refreshNotice() {
+        reconcileDeliveredNotice()
+        let next = updateAvailable && !isInstalling ? latest?.version : nil
+        let visible = next.flatMap { notices.shouldShow($0, at: now()) ? $0 : nil }
+        if visible != noticeVersion { noticeVersion = visible }
+    }
+
+    package func needsNotification(_ version: String) -> Bool {
+        noticeVersion == version && updateAvailable && notices.needsDelivery(version, at: now())
+    }
+
+    package func didNotify(_ version: String) {
+        guard !isInstalling, latest?.version == version, hasNewerRelease, !needsFiles,
+              notices.needsDelivery(version, at: now()) else {
+            withdrawNotification?(version)
+            return
+        }
+        notices.save(version, action: nil, at: now())
+    }
+
+    package func deliverNoticeIfNeeded(authorized: Bool, send: @MainActor (String) async throws -> Void) async {
+        guard authorized, let version = noticeVersion, needsNotification(version),
+              sendingNotifications.insert(version).inserted else { return }
+        defer { sendingNotifications.remove(version) }
+        do {
+            try await send(version)
+            didNotify(version)
+        } catch {
+            // Keep the menu item available when Notification Center rejects a request.
+        }
+    }
+
+    /// Only the settings screen initiates installation. Reject stale notification/menu actions.
+    @discardableResult
+    package func respond(to version: String, action: AppUpdateNoticeAction) -> Bool {
+        // A Notification Center action can launch the app before the first network path arrives.
+        guard !isInstalling, latest?.version == version, hasNewerRelease, !needsFiles,
+              (noticeVersion == version && updateAvailable) || notices.delivered(version) else {
+            refreshNotice()
+            check(force: false)
+            return false
+        }
+        notices.save(version, action: action, at: now())
+        refreshNotice()
+        scheduleNextCheck()
+        return action == .open
+    }
+
+    package func startAutomaticChecks() {
+        guard !automaticChecksEnabled else { return }
+        automaticChecksEnabled = true
+        check(force: false)
+    }
+
+    /// Wake at the first due check or deferred reminder without polling while offline.
+    var nextCheckDelay: TimeInterval? {
+        guard isOnline, !isChecking, !isInstalling else { return nil }
+        let interval: TimeInterval = checkFailed || needsFiles ? 900 : 86_400
+        guard let date = checkFailed ? failedAt : lastCheckedAt else { return 0 }
+        let time = now()
+        let age = time.timeIntervalSince(date)
+        guard age >= 0, age < interval else { return 0 }
+        let delay = interval - age
+        if updateAvailable, let version = latest?.version, let reminder = notices.reminderDelay(version, at: time) {
+            return min(delay, reminder)
+        }
+        return delay
+    }
+
+    private func scheduleNextCheck() {
+        automaticTask?.cancel()
+        automaticTask = nil
+        guard automaticChecksEnabled, let delay = nextCheckDelay else { return }
+        automaticTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(1, delay))) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.automaticTask = nil
+            self.check(force: false)
+        }
+    }
+
+    package func setNetworkAvailable(_ available: Bool) {
+        guard isOnline != available else { return }
+        isOnline = available
+        if available {
+            failedAt = nil
+            check(force: checkFailed || needsFiles)
+        } else {
+            cancelCheck()
+            refreshNotice()
+            scheduleNextCheck()
+        }
+    }
+
+    /// Healthy checks last one day. Retry incomplete uploads and transient failures within 15 minutes.
     @discardableResult
     public func check(force: Bool = true) -> Task<Void, Never>? {
+        guard isOnline, !isInstalling else { return nil }
         if let task { return task }
-        if !force, let lastCheckedAt, latest != nil {
-            let elapsed = now().timeIntervalSince(lastCheckedAt)
-            if elapsed >= 0 && elapsed < 86_400 { return nil }
+        if !force, let delay = nextCheckDelay, delay > 0 {
+            refreshNotice()
+            scheduleNextCheck()
+            return nil
         }
         let id = UUID()
         operationID = id
         isChecking = true
-        checkFailed = false
+        scheduleNextCheck()
+        refreshNotice()
         let task = Task { [weak self, fetch] in
+            defer {
+                if let self, self.operationID == id {
+                    self.isChecking = false
+                    self.task = nil
+                    self.operationID = nil
+                    self.refreshNotice()
+                    self.scheduleNextCheck()
+                }
+            }
+            guard !Task.isCancelled else { return }
             do {
                 let release = try await fetch()
                 guard !Task.isCancelled, let self, self.operationID == id else { return }
-                guard ReleaseVersion(release.version) != nil else { throw URLError(.cannotParseResponse) }
+                guard GitHubAppReleaseClient.isReleasePage(release.pageURL, version: release.version) else {
+                    throw URLError(.cannotParseResponse)
+                }
                 let checkedAt = self.now()
                 self.latest = release
                 self.lastCheckedAt = checkedAt
-                if let data = try? JSONEncoder().encode(Cache(release: release, checkedAt: checkedAt)) {
-                    self.defaults.set(data, forKey: Self.cacheKey)
-                }
+                self.checkFailed = false
+                self.failedAt = nil
+                self.persistCache()
             } catch {
                 guard !Task.isCancelled, let self, self.operationID == id else { return }
                 self.checkFailed = true
+                self.failedAt = self.now()
+                self.persistCache()
             }
-            guard let self, self.operationID == id else { return }
-            self.isChecking = false
-            self.task = nil
         }
         self.task = task
         return task
+    }
+
+    private func persistCache() {
+        guard let latest, let lastCheckedAt else { return }
+        let cache = Cache(release: latest, checkedAt: lastCheckedAt, pairedAssetsChecked: true, failedAt: failedAt)
+        if let data = try? JSONEncoder().encode(cache) { defaults.set(data, forKey: Self.cacheKey) }
+    }
+
+    private func cancelCheck() {
+        operationID = nil
+        task?.cancel()
+        task = nil
+        isChecking = false
     }
 
     /// 종료 시 공개 API 요청 취소 및 뒤늦은 응답 반영 방지
     public func cancel() {
         failureObservation?.cancel()
         failureObservation = nil
-        operationID = nil
-        task?.cancel()
-        task = nil
-        isChecking = false
+        automaticChecksEnabled = false
+        automaticTask?.cancel()
+        automaticTask = nil
+        cancelCheck()
         installationID = nil
         installationTask?.cancel()
         installationTask = nil
@@ -125,10 +291,18 @@ public final class AppUpdateStore: ObservableObject {
 
     /// 사용자 선택 시 검증된 배포 파일 준비·교체 도구 실행 후 현재 앱 종료
     public func install() {
-        guard updateAvailable, let latest, !isInstalling, !isChecking else { return }
+        guard isOnline, !isInstalling, !isChecking else { return }
+        guard updateAvailable, let latest else {
+            // A visible install action can outlive its metadata after sleep or a clock change.
+            // Refresh only. Installation still requires another deliberate click.
+            if hasNewerRelease && !recent(lastCheckedAt, interval: 86_400) { check() }
+            return
+        }
         let id = UUID()
         installationID = id
         isInstalling = true
+        scheduleNextCheck()
+        refreshNotice()
         installationError = nil
         installationTask = Task { [weak self] in
             guard let self else { return }
@@ -154,6 +328,8 @@ public final class AppUpdateStore: ObservableObject {
                 self.failureContext = failure
                 self.isInstalling = false
                 self.installationTask = nil
+                self.refreshNotice()
+                self.scheduleNextCheck()
                 self.presentFailure(message, failure)
             }
         }
@@ -190,5 +366,7 @@ public final class AppUpdateStore: ObservableObject {
     private struct Cache: Codable {
         let release: AppRelease
         let checkedAt: Date
+        let pairedAssetsChecked: Bool?
+        let failedAt: Date?
     }
 }

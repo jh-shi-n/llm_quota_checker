@@ -577,9 +577,9 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
                                   home: isolation.codexHomeURL, environment: command.environmentOverrides,
                                   cancellation: cancellation, timeout: timeout)
         guard let models = catalog["models"] as? [[String: Any]] else { throw UsageWindowProbeProcessError.configurationFailure }
-        let slugs = models.compactMap { $0["slug"] as? String }
+        let slugs = Self.listedModels(models)
         guard let slug = PingModelResolver.resolve(.init(identifier: command.modelIdentifier), catalog: slugs),
-              var model = models.first(where: { $0["slug"] as? String == slug })
+              var model = models.first(where: { Self.isListed($0) && $0["slug"] as? String == slug })
         else { throw UsageWindowProbeProcessError.modelUnavailable }
         model["tool_mode"] = "direct"
         model["apply_patch_tool_type"] = NSNull()
@@ -594,33 +594,41 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
         return (url, slug)
     }
 
+    private static func isListed(_ model: [String: Any]) -> Bool {
+        model["visibility"] == nil || model["visibility"] as? String == "list"
+    }
+
+    static func listedModels(_ models: [[String: Any]]) -> [String] {
+        var seen = Set<String>()
+        return models.filter(isListed).compactMap { $0["slug"] as? String }.filter {
+            ProviderID.codex.acceptsPingModel($0) && seen.insert($0).inserted
+        }
+    }
+
     /// Read only bundled metadata in an empty home. No account files or Ping command are needed.
-    public func bundledModelSlugs(locator: any CodexLocating = CodexLocator()) async -> [String] {
+    public func bundledModelSlugs(locator: any CodexLocating = CodexLocator(), refresh: Bool = false) async -> [String] {
         let cancellation = ProcessCancellation(wakeSignal: DispatchSemaphore(value: 0))
         let read = Task.detached(priority: .utility) { () -> [String] in
             guard !cancellation.isCancelled, let executable = locator.locate(),
                   let workspace = try? AppPaths.temporaryWorkspace() else { return [] }
             defer { try? FileManager.default.removeItem(at: workspace) }
             guard let catalog = try? self.catalog(executable: executable, workspace: workspace, home: workspace,
-                                                  environment: [:], cancellation: cancellation, timeout: 5),
+                                                  environment: [:], cancellation: cancellation, timeout: 5, refresh: refresh),
                   let models = catalog["models"] as? [[String: Any]] else { return [] }
-            var seen = Set<String>()
-            return models.compactMap { $0["slug"] as? String }.filter {
-                PingModelSelection.isValid($0) && seen.insert($0).inserted
-            }
+            return Self.listedModels(models)
         }
         return await withTaskCancellationHandler { await read.value } onCancel: { cancellation.cancel() }
     }
 
     private func catalog(executable: URL, workspace: URL, home: URL, environment overrides: [String: String],
-                         cancellation: ProcessCancellation, timeout: TimeInterval) throws -> [String: Any] {
+                         cancellation: ProcessCancellation, timeout: TimeInterval, refresh: Bool = false) throws -> [String: Any] {
         let started = ProcessInfo.processInfo.systemUptime
         if let catalogCache, !catalogCache.hasVersion(for: executable),
            let version = DiagnosticLogContext.recordCLIVersion(provider: .codex, executable: executable,
                                                                logger: DiagnosticLogContext.active) {
             catalogCache.register(executable, version: version)
         }
-        if let cached = catalogCache?.models(for: executable) { return cached }
+        if !refresh, let cached = catalogCache?.models(for: executable) { return cached }
         let remaining = timeout - (ProcessInfo.processInfo.systemUptime - started)
         guard remaining > 0 else { throw UsageWindowProbeProcessError.timeout }
         let process = Process()

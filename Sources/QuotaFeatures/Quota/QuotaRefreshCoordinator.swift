@@ -241,6 +241,8 @@ public final class QuotaMonitoringController {
     public let refreshService: RefreshService
     public private(set) var isStarting = false
     public var onStartupFinished: (() -> Void)?
+    /// Deliver each effective path transition once, before starting any verification.
+    public var onPathChange: ((AccountSnapshotStore.NetworkState) -> Void)?
     /// Offline is immediate. Online is reported after the new path has been checked.
     public var onNetworkChange: ((Bool) -> Void)?
     private let store: AccountSnapshotStore
@@ -264,6 +266,7 @@ public final class QuotaMonitoringController {
         guard store.networkState != (connected ? .online : .offline) else { return }
         stop()
         store.setNetworkAvailable(connected)
+        onPathChange?(store.networkState)
         if connected {
             launch()
         } else {

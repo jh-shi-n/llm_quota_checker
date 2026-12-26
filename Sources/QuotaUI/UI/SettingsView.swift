@@ -27,11 +27,12 @@ public enum SettingsWindowPresentationPolicy {
 /// 목적: 호출자 바인딩을 통해 계정 표시와 앱 설정을 편집하는 화면
 public struct SettingsView: View {
     public static let footerText = "OpenAI, Anthropic 및 Google과 제휴 관계가 없는 비공식 독립 프로젝트입니다."
+    public static let automaticPingLabel = "초기화 후 자동 Ping"
     public static let refreshSectionTitle = "새로고침"
     public static let activitySectionTitle = "활동 알림"
     public static let quotaResetNotificationSectionTitle = "할당량 초기화 알림"
     public static let notificationPermissionSectionTitle = "알림 권한 및 테스트"
-    public static let notificationPermissionHelp = "사전 알림을 켜거나 권한 요청을 누르면 권한을 요청합니다. 거부한 권한은 시스템 설정에서 변경하세요."
+    public static let notificationPermissionHelp = "알림을 받으려면 ‘권한 요청’을 누르세요.\n사전 알림을 처음 켤 때도 권한을 요청합니다."
     public static let accountVisibilitySectionTitle = "표시할 계정"
     public static let accountDisplayOrderSectionTitle = "계정 표시 순서"
     public static let activityNotificationDurationLabel = "활동 알림 표시 시간"
@@ -74,6 +75,12 @@ public struct SettingsView: View {
     public struct AccountPathsDraft {
         public private(set) var paths: [String]
         private var originalPaths: [String]
+        public private(set) var conflicts = Set<Int>()
+        public var edited: Bool { paths != originalPaths }
+
+        public func canClean(at index: Int, saved: String) -> Bool {
+            paths.indices.contains(index) && !conflicts.contains(index) && paths[index] == saved && originalPaths[index] == saved
+        }
         public private(set) var validationErrors: [Int: AccountPathValidation] = [:]
 
         /// 현재 설정의 네 계정 경로 복사
@@ -88,20 +95,33 @@ public struct SettingsView: View {
             guard paths.indices.contains(index) else { return }
             paths[index] = text
             validationErrors[index] = nil
+            if text == originalPaths[index] { conflicts.remove(index) }
         }
 
         /// 외부 경로 변경 시 미편집 슬롯만 갱신하고 현재 저장 기준 갱신
         public mutating func synchronize(paths savedPaths: [String]) {
             let current = SettingsView.paddedAccountPaths(savedPaths)
-            for index in paths.indices where paths[index] == originalPaths[index] {
-                paths[index] = current[index]
+            for index in paths.indices where current[index] != originalPaths[index] {
+                if paths[index] == originalPaths[index] || paths[index] == current[index] {
+                    paths[index] = current[index]
+                    conflicts.remove(index)
+                } else {
+                    conflicts.insert(index)
+                }
                 validationErrors[index] = nil
             }
             originalPaths = current
         }
 
+        public mutating func resolve(_ index: Int, keepDraft: Bool) {
+            guard conflicts.remove(index) != nil else { return }
+            if !keepDraft { paths[index] = originalPaths[index] }
+            validationErrors[index] = nil
+        }
+
         /// 모든 경로의 검증 성공 시에만 정규화한 일괄 적용값 반환
         public mutating func commit(validator: AccountPathValidator) -> [String]? {
+            guard conflicts.isEmpty else { return nil }
             validationErrors = [:]
             let normalized = paths.map(validator.normalizedPath)
             for (index, path) in normalized.enumerated() {
@@ -138,17 +158,18 @@ public struct SettingsView: View {
     @State private var enabledAccountDraft: [String]
     /// 표시 순서 바인딩의 반응형 화면 초안
     @State private var accountDisplayOrderDraft: [String]
-    @State private var selectedSettingsTab: SettingsTab = .general
+    @StateObject private var navigation: SettingsNavigation
     private let accountPathValidator: AccountPathValidator
     private let onRetryNotificationAuthorization: () -> Void
     private let onSendNotificationTest: () -> Void
     private let onOpenNotificationSettings: () -> Void
     private let onConnectAccount: () -> Void
+    private var onConfirmLegacy: (Int) -> Void = { _ in }
     private var connectionPreferences: PreferencesStore?
-    private var loadModelSlugs: @Sendable () async -> [String] = { [] }
+    private var loadCatalog: PingCatalogLoader = { _, _, _ in .init([], stale: true) }
     @State private var legacyHomes = Set<URL>()
-    @State private var modelDraft = ""
-    @State private var modelSlugs = [String]()
+    @State private var cleanupRevision = 0
+    private struct LegacyScan: Equatable { let folders: [URL]; let revision: Int }
     private let appUpdateStore: AnyView?
     private let canClean: @Sendable (URL) -> Bool
     private let clean: @MainActor (URL) -> Void
@@ -158,7 +179,8 @@ public struct SettingsView: View {
     @MainActor
     public init(
         connectionPreferences: PreferencesStore? = nil,
-        loadModelSlugs: @escaping @Sendable () async -> [String] = { [] },
+        onConfirmLegacy: @escaping (Int) -> Void = { _ in },
+        loadCatalog: @escaping PingCatalogLoader = { _, _, _ in .init([], stale: true) },
         refreshIntervalMinutes: Binding<Int>,
         accountPaths: Binding<[String]>,
         launchAtLogin: Binding<Bool>,
@@ -181,9 +203,11 @@ public struct SettingsView: View {
         tokenUsageOptions: Binding<TokenUsageOptions> = .constant(TokenUsageOptions()),
         onConnectAccount: @escaping () -> Void = {},
         appUpdateStore: AnyView? = nil,
+        navigation: SettingsNavigation = SettingsNavigation(),
         canClean: @escaping @Sendable (URL) -> Bool = { _ in false },
         clean: @escaping @MainActor (URL) -> Void = { _ in }
     ) {
+        self._navigation = StateObject(wrappedValue: navigation)
         self.appUpdateStore = appUpdateStore
         self.canClean = canClean
         self.clean = clean
@@ -192,7 +216,8 @@ public struct SettingsView: View {
         self._automaticRefreshEnabled = automaticRefreshEnabled
         self._resetReminderMinutes = resetReminderMinutes
         self.connectionPreferences = connectionPreferences
-        self.loadModelSlugs = loadModelSlugs
+        self.onConfirmLegacy = onConfirmLegacy
+        self.loadCatalog = loadCatalog
         self._accountPaths = accountPaths
         self._launchAtLogin = launchAtLogin
         self.launchAtLoginService = launchAtLoginService
@@ -248,9 +273,11 @@ public struct SettingsView: View {
         tokenUsageOptions: Binding<TokenUsageOptions> = .constant(TokenUsageOptions()),
         onConnectAccount: @escaping () -> Void = {},
         appUpdateStore: AnyView? = nil,
+        navigation: SettingsNavigation = SettingsNavigation(),
         canClean: @escaping @Sendable (URL) -> Bool = { _ in false },
         clean: @escaping @MainActor (URL) -> Void = { _ in }
     ) {
+        self._navigation = StateObject(wrappedValue: navigation)
         self.appUpdateStore = appUpdateStore
         self.canClean = canClean
         self.clean = clean
@@ -303,13 +330,14 @@ public struct SettingsView: View {
     /// 목적: 계정 표시·경로·갱신·시작 설정 화면 구성
     public var body: some View {
         VStack(spacing: 0) {
-            SettingsTabSelector(selection: $selectedSettingsTab)
+            SettingsTabSelector(selection: $navigation.selectedTab)
                 .frame(height: 68)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
 
             ZStack {
                 settingsTabPage(.general) { generalSections }
+                    .id(navigation.updateRequest)
                 settingsTabPage(.accounts) { accountSections }
                 settingsTabPage(.quota) { quotaSections }
                 settingsTabPage(.display) { displaySections }
@@ -324,9 +352,9 @@ public struct SettingsView: View {
             idealHeight: Self.defaultWindowSize.height
         )
         .buttonStyle(.appAction)
-        .task(id: legacyFolders) { await reloadLegacyHomes() }
+        .task(id: LegacyScan(folders: legacyFolders, revision: cleanupRevision)) { await reloadLegacyHomes() }
         .onAppear {
-            synchronizeAccountPathDrafts()
+            accountPathsDraft.synchronize(paths: accountPaths)
             synchronizeAccountDisplayDrafts()
         }
         .onChange(of: refreshIntervalMinutes) { previous, current in
@@ -347,10 +375,11 @@ public struct SettingsView: View {
         _ tab: SettingsTab,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        let isSelected = selectedSettingsTab == tab
+        let isSelected = navigation.selectedTab == tab
         return settingsForm(content: content)
             .opacity(isSelected ? 1 : 0)
             .allowsHitTesting(isSelected)
+            .disabled(!isSelected)
             .accessibilityHidden(!isSelected)
             .zIndex(isSelected ? 1 : 0)
     }
@@ -374,7 +403,7 @@ public struct SettingsView: View {
             } else {
                 Toggle(Self.launchAtLoginLabel, isOn: $launchAtLogin)
             }
-            Text("로그인 시 앱을 자동으로 실행합니다. macOS 시스템 설정 > 로그인 항목에서 승인이 필요할 수 있습니다.")
+            Text("로그인하면 앱이 자동으로 실행됩니다.\n승인이 필요하면 시스템 설정에서 ‘로그인 항목’을 여세요.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } header: {
@@ -384,8 +413,10 @@ public struct SettingsView: View {
                 Text(Self.footerText)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("버전 \(appVersion)")
-                    .foregroundStyle(.secondary)
+                if appUpdateStore == nil {
+                    Text("버전 \(appVersion)")
+                        .foregroundStyle(.secondary)
+                }
                 Link(destination: URL(string: "https://github.com/jh-shi-n/llm_quota_checker")!) {
                     HStack(spacing: 5) {
                         Image(systemName: "chevron.left.slash.chevron.right")
@@ -406,30 +437,53 @@ public struct SettingsView: View {
         Section(Self.accountPathSectionTitle) {
             Button("계정 연결 가이드", action: onConnectAccount)
             if let configs = connectionPreferences?.accountConfigs {
-                let legacyCandidates = configs.filter { $0.isConfigured && $0.provider.capabilities.legacyCleanup }
-                ForEach(legacyCandidates.filter { legacyHomes.contains($0.home) }) { config in
-                    Button("\(config.id) 이전 버전 파일 정리") { clean(config.home); Task { await reloadLegacyHomes() } }
-                }
                 if Set(configs.filter(\.isConfigured).map(\.provider)).count < configs.filter(\.isConfigured).count {
-                    Text("한 기기에서 같은 서비스의 유료 계정을 여러 개 사용할 때는 서비스 이용 규정을 확인해 주세요.")
+                    Text("한 기기에서 같은 서비스의 유료 계정을 여러 개 쓰시나요?\n해당 서비스의 이용 규정을 확인하세요.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
             ForEach(0..<Self.accountPathCount, id: \.self) { index in
                 VStack(alignment: .leading, spacing: 4) {
+                    let stored = connectionPreferences?.slots.first { $0.index == index + 1 }
+                    let draft = accountPathsDraft.paths[index]
+                    let saved = Self.paddedAccountPaths(accountPaths)[index]
+                    let pending = stored?.pendingPath == draft && draft == saved
                     HStack {
                         Text(SettingsAccountLabel.slot("C\(index + 1)"))
                             .font(.caption.weight(.semibold)).frame(width: 36)
-                        Text(connectionPreferences?.slots.first { $0.index == index + 1 }?.connection?.provider.displayName
-                             ?? SettingsAccountLabel.providerBadge(path: Self.paddedAccountPaths(accountPaths)[index]))
+                        SettingsProviderBadge(path: draft, stored: stored)
                             .font(.caption2)
                             .padding(.horizontal, 6).padding(.vertical, 3)
                             .background(.quaternary, in: Capsule())
-                        TextField("계정 폴더 경로", text: pathBinding(at: index))
+                            .frame(width: 62, alignment: .leading)
+                        TextField("계정 폴더 경로", text: pathBinding(at: index), prompt: Text("폴더 선택 또는 경로 입력"))
+                            .lineLimit(1).truncationMode(.middle)
+                            .labelsHidden()
+                            .accessibilityLabel("슬롯\(index + 1) 계정 폴더 경로")
+                            .help(draft)
                             .textFieldStyle(.roundedBorder)
                             .onSubmit(commitAccountPathsDraft)
                         Button("폴더 선택") { chooseAccountDirectory(at: index) }
                     }
+                    if accountPathsDraft.conflicts.contains(index) {
+                        Text("편집 중에 이 슬롯의 저장 경로가 바뀌었습니다.").foregroundStyle(.orange).font(.caption)
+                        Text(saved.isEmpty ? "현재 빈 슬롯" : saved)
+                            .lineLimit(1).truncationMode(.middle).help(saved).font(.caption).textSelection(.enabled)
+                        HStack {
+                            Button("저장된 경로 사용") { accountPathsDraft.resolve(index, keepDraft: false) }
+                            Button("입력 유지") { accountPathsDraft.resolve(index, keepDraft: true) }
+                        }
+                    } else if pending {
+                        HStack {
+                            Text("이전 폴더의 서비스를 확인할 때까지 조회를 보류합니다.").font(.caption)
+                            Button("서비스 확인") {
+                                guard connectionPreferences?.slots.first(where: { $0.index == index + 1 })?.pendingPath == draft,
+                                      accountPathsDraft.paths[index] == draft else { return }
+                                onConfirmLegacy(index)
+                            }
+                        }
+                    }
+                    legacyCleanup(at: index, saved: saved)
                     if let validation = accountPathsDraft.validationErrors[index],
                        let message = validation.userMessage {
                         Text(message)
@@ -441,14 +495,14 @@ public struct SettingsView: View {
             }
             HStack {
                 Button("경로 적용", action: commitAccountPathsDraft)
-                    .disabled(accountPathsDraft.paths == Self.paddedAccountPaths(accountPaths))
+                    .disabled(!accountPathsDraft.edited || !accountPathsDraft.conflicts.isEmpty)
                 Button("경로 편집 취소", action: synchronizeAccountPathDrafts)
                     .disabled(accountPathsDraft.paths == Self.paddedAccountPaths(accountPaths))
             }
-            Text("경로 변경은 경로 적용을 누르거나 Enter를 눌러야 저장됩니다.")
+            Text("‘경로 적용’ 또는 Enter를 누르면 경로가 저장됩니다.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            AccountPathHelpView(instructions: "CLI에 아래 요청을 붙여 넣으세요. 응답받은 경로를 입력한 뒤 경로 적용을 누르세요.")
+            AccountPathHelpView(instructions: "Codex 또는 Claude CLI에 아래 요청을 붙여 넣으세요.\n응답에 나온 경로를 입력하세요.\n‘경로 적용’을 누르세요.")
         }
 
         Section("계정 표시·이름·순서") {
@@ -468,9 +522,9 @@ public struct SettingsView: View {
                 Button("이름 편집 취소") { accountNamesDraft = accountDisplayNames }
                     .disabled(accountNamesDraft == accountDisplayNames)
             }
-            Text("체크한 계정은 왼쪽부터 두 개씩 표시됩니다. 손잡이를 드래그하면 순서가 바로 바뀝니다. 모두 숨겨도 메뉴 막대에서 설정을 열 수 있습니다.")
+            Text("선택한 계정은 왼쪽부터 두 개씩 표시됩니다.\n순서를 바꾸려면 손잡이를 드래그하세요.\n모두 숨겨도 상단바 아이콘에서 설정을 열 수 있습니다.")
                 .font(.caption).foregroundStyle(.secondary)
-            Text("이름 변경은 이름 적용을 누르거나 Enter를 눌러야 저장됩니다. 문자·숫자·공백으로 최대 14자까지 입력하세요. 비우면 기본 계정 이름을 사용합니다.")
+            Text("문자, 숫자, 공백을 합해 14자까지 입력하세요.\n이름을 비우면 기본 이름이 표시됩니다.\n‘이름 적용’ 또는 Enter를 누르면 저장됩니다.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -514,7 +568,7 @@ public struct SettingsView: View {
                     Toggle("연결된 CLI 표시", isOn: Binding(get: { store.linkedSessions },
                         set: { store.updateLinkedSessions($0) }))
                 }
-                Text("계정 상세가 열려 있을 때 이 Mac의 세션 식별자와 프로세스 관계를 확인합니다. 명령 인자와 대화 내용은 수집하지 않습니다.")
+                Text("계정 상세를 열면 이 Mac에서 연결된 CLI를 확인합니다.\n세션 ID와 프로세스 관계를 사용합니다.\n명령 인자와 대화 내용은 수집하지 않습니다.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -530,7 +584,7 @@ public struct SettingsView: View {
                 }
             }
             .pickerStyle(.menu)
-            Text("선택한 시간은 다음 활동 알림부터 적용됩니다. 1~10초를 선택할 수 있으며 기본값은 3초입니다.")
+            Text("표시 시간은 1~10초입니다.\n기본값은 3초입니다.\n선택한 시간은 다음 활동 알림부터 적용됩니다.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -540,7 +594,7 @@ public struct SettingsView: View {
     @ViewBuilder private var quotaSections: some View {
         Section(Self.refreshSectionTitle) {
             Toggle("주기 조회", isOn: $automaticRefreshEnabled)
-            Text("주기 조회를 꺼도 시작·잠자기 해제·초기화 시 조회와 알림은 유지됩니다.")
+            Text("주기 조회를 꺼도 알림은 유지됩니다.\n앱 시작, 잠자기 해제, 한도 초기화 시에는 다시 조회합니다.")
                 .font(.caption).foregroundStyle(.secondary)
             Picker("새로고침 간격", selection: refreshIntervalBinding) {
                 if !Self.refreshIntervalOptions.contains(refreshIntervalMinutes) {
@@ -562,7 +616,7 @@ public struct SettingsView: View {
                     .onSubmit(commitRefreshIntervalDraft)
 
             }
-            Text("1~60분을 입력하고 Enter를 누르면 모든 계정에 적용됩니다.")
+            Text("1~60분을 입력하세요.\nEnter를 누르면 모든 계정에 적용됩니다.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -574,60 +628,21 @@ public struct SettingsView: View {
                 Text("5분 전").tag(5)
                 Text("3분 전").tag(3)
             }
-            Text("초기화 시각이 확정되면 해당 시각에 다시 조회하고 도달 알림을 보냅니다. 사전 알림을 꺼도 도달 알림은 보냅니다.")
+            Text("초기화 시각이 되면 한도를 다시 조회합니다.\n사전 알림을 꺼도 초기화 시각에는 알림을 보냅니다.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        if let preferences = connectionPreferences,
-           preferences.slots.contains(where: {
-               guard let capabilities = $0.connection?.provider.capabilities else { return false }
-               return capabilities.windowAnchorPing && capabilities.pingPolicy == .selectableModel
-           }) {
-            Section("Codex 초기화 시간 설정") {
-                Toggle("초기화 후 자동 Ping", isOn: Binding(
-                    get: { preferences.automaticResetPingEnabled },
-                    set: { preferences.updateAutomaticResetPing($0) }
-                ))
-                Text("모든 Codex 계정에 적용되며 실제 사용량이 발생합니다.").font(.caption).foregroundStyle(.secondary)
-                let slug = modelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                let luna = modelSlugs.filter { $0.lowercased().contains("luna") }
-                HStack {
-                    TextField("최신 Luna 자동 선택", text: $modelDraft)
-                    if !luna.isEmpty {
-                        Menu("Luna 목록") {
-                            ForEach(luna, id: \.self) { slug in
-                                Button(slug) { modelDraft = slug }
-                            }
-                        }.fixedSize()
-                    }
-                    Button("적용") { preferences.updatePingModel(modelDraft) }
-                        .disabled(!slug.isEmpty && !PingModelSelection.isValid(slug))
-                    Button("자동") { modelDraft = ""; preferences.updatePingModel("") }
-                }
-                .onAppear { if case .fixed(let slug) = preferences.pingModel { modelDraft = slug } }
-                .task(id: selectedSettingsTab) {
-                    guard selectedSettingsTab == .quota else { return }
-                    let slugs = await loadModelSlugs()
-                    if !Task.isCancelled { modelSlugs = slugs }
-                }
-                if !slug.isEmpty && !modelSlugs.isEmpty && !modelSlugs.contains(slug) {
-                    Text("최근 CLI 카탈로그에 없는 모델입니다.").font(.caption).foregroundStyle(.orange)
-                }
-                Text("직접 입력한 모델이 CLI 카탈로그에 없으면 Ping을 보내지 않습니다.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
         if let preferences = connectionPreferences {
-            ForEach(ProviderRegistry.providers.filter { descriptor in
-                descriptor.capabilities.windowAnchorPing && descriptor.capabilities.pingPolicy == .automaticModel
-                    && preferences.slots.contains { $0.connection?.provider == descriptor.id }
-            }, id: \.id) { descriptor in
-                Section("\(descriptor.displayName) 초기화 시간 설정") {
-                    Toggle("초기화 후 자동 Ping", isOn: Binding(
-                        get: { preferences.automaticPingEnabled(for: descriptor.id) },
-                        set: { preferences.updateAutomaticResetPing($0, for: descriptor.id) }
-                    ))
-                    Text("현재 로그인한 계정의 경량 모델로 한 번 요청합니다. 실제 토큰을 사용하며 주간 잔량이 10% 이하이거나 잔량 미확인 시 건너뜁니다.")
+            let services = ProviderRegistry.providers.filter { item in
+                item.capabilities.windowAnchorPing && preferences.slots.contains { $0.connection?.provider == item.id }
+            }
+            if !services.isEmpty {
+                Section("초기화 시간 설정") {
+                    ForEach(services, id: \.id) { item in
+                        PingModelSettings(service: item.id, preferences: preferences,
+                                          active: navigation.selectedTab == .quota, load: loadCatalog)
+                    }
+                    Text("모델을 선택해도 요청을 보내지 않습니다.\nPing은 실제 한도를 사용합니다.\n주간 잔량이 10% 이하이거나 잔량을 확인할 수 없으면 자동 전송하지 않습니다.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -638,8 +653,15 @@ public struct SettingsView: View {
     private var notificationPermissionSection: some View {
         Section(Self.notificationPermissionSectionTitle) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("권한: 설정 - 알림 - 응용프로그램 알림 — \(notificationAuthorizationText)")
-                Text("테스트 기록: \(Self.notificationTestRecordText(requestedAt: notificationDelivery.lastTestRequestedAt, outcome: notificationDelivery.lastTestOutcome, error: notificationDelivery.lastTestError))")
+                LabeledContent("알림 권한") {
+                    if notificationDelivery.status.authorization == .denied {
+                        Label(notificationAuthorizationText, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text(notificationAuthorizationText)
+                    }
+                }
+                LabeledContent("최근 테스트", value: Self.notificationTestRecordText(requestedAt: notificationDelivery.lastTestRequestedAt, outcome: notificationDelivery.lastTestOutcome, error: notificationDelivery.lastTestError))
                     .foregroundStyle(.secondary)
                 if let error = notificationDelivery.status.authorizationError {
                     Text("권한 오류: \(error)")
@@ -656,14 +678,18 @@ public struct SettingsView: View {
             }
 
             HStack {
-                Button("권한 요청 / 다시 확인", action: onRetryNotificationAuthorization)
+                Button(notificationDelivery.status.authorization == .notRequested ? "권한 요청" : "권한 다시 확인", action: onRetryNotificationAuthorization)
                     .disabled(notificationControlsUnavailable)
                 Button("테스트 알림", action: onSendNotificationTest)
-                    .disabled(notificationControlsUnavailable)
-                Button("알림 설정 열기", action: onOpenNotificationSettings)
-                    .disabled(notificationControlsUnavailable)
+                    .disabled(!notificationDelivery.canSendTest)
+                if notificationDelivery.status.authorization == .denied {
+                    Button("알림 설정 열기", action: onOpenNotificationSettings).buttonStyle(.appPrimary)
+                } else {
+                    Button("알림 설정 열기", action: onOpenNotificationSettings)
+                        .disabled(notificationControlsUnavailable)
+                }
             }
-            Text(Self.notificationPermissionHelp)
+            Text(permissionHelp)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -703,6 +729,19 @@ public struct SettingsView: View {
     }
 
     /// 목적: 권한 상태의 사용자 표시 문구 제공
+    private var permissionHelp: String {
+        switch notificationDelivery.status.authorization {
+        case .denied:
+            "‘알림 설정 열기’를 누르세요.\nLLM Quota Checker의 알림을 허용하세요.\n앱에서 ‘권한 다시 확인’을 누르세요."
+        case .authorized, .provisional, .ephemeral:
+            "‘테스트 알림’을 누르면 이 Mac에 알림을 보냅니다.\n최근 테스트는 마지막 전송 요청을 표시합니다."
+        case .unavailable: "알림을 확인하려면 설치한 앱을 실행하세요."
+        case .error, .unknown: "‘권한 다시 확인’을 눌러 현재 상태를 확인하세요."
+        case .checking: "알림 권한을 확인하고 있습니다."
+        case .notRequested: Self.notificationPermissionHelp
+        }
+    }
+
     private var notificationAuthorizationText: String {
         switch notificationDelivery.status.authorization {
         case .checking: "확인 중"
@@ -711,7 +750,7 @@ public struct SettingsView: View {
         case .authorized: "허용됨"
         case .provisional: "조용한 알림만 임시 허용됨"
         case .ephemeral: "일시 허용됨"
-        case .unavailable: "확인 불가 · 앱 번들 실행 필요"
+        case .unavailable: "확인 불가"
         case .unknown: "알 수 없음"
         case .error: "조회 실패"
         }
@@ -721,8 +760,8 @@ public struct SettingsView: View {
     public static func notificationTestRecordText(
         requestedAt: Date?, outcome: QuotaResetNotificationOutcome = .testDelivered, error: String? = nil
     ) -> String {
-        guard let requestedAt else { return "요청된 테스트 없습니다" }
-        if outcome == .testFailed { return "요청 실패 : \(error ?? "알림 요청을 전송하지 못했습니다.")" }
+        guard let requestedAt else { return "테스트 기록 없음" }
+        if outcome == .testFailed { return "요청 실패\n\(error ?? "알림 요청을 전송하지 못했습니다.")" }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ko_KR")
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
@@ -840,6 +879,27 @@ public struct SettingsView: View {
         accountPathsDraft.replace(at: index, text: selected)
     }
 
+    @ViewBuilder private func legacyCleanup(at index: Int, saved: String) -> some View {
+        let id = PreferencesStore.stableAccountIDs[index]
+        if let config = connectionPreferences?.accountConfigs.first(where: { $0.id == id }),
+           config.isConfigured, config.provider.capabilities.legacyCleanup, legacyHomes.contains(config.home) {
+            HStack {
+                Text("이전 버전에서 설치한 파일이 있습니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("파일 정리…") {
+                    guard accountPathsDraft.canClean(at: index, saved: Self.paddedAccountPaths(accountPaths)[index]),
+                          connectionPreferences?.accountConfigs.contains(config) == true else { return }
+                    clean(config.home)
+                    cleanupRevision += 1
+                }
+                .accessibilityLabel("\(SettingsAccountLabel.slot(id)) 이전 버전 파일 정리")
+                .disabled(!accountPathsDraft.canClean(at: index, saved: saved))
+                .help("정리할 항목과 백업 위치를 먼저 확인합니다.")
+            }
+        }
+    }
+
     private var legacyFolders: [URL] {
         (connectionPreferences?.accountConfigs ?? []).filter {
             $0.isConfigured && $0.provider.capabilities.legacyCleanup
@@ -849,13 +909,15 @@ public struct SettingsView: View {
     private func reloadLegacyHomes() async {
         let homes = legacyFolders
         let canClean = canClean
-        let found = await Task.detached(priority: .utility) {
-            Set(homes.filter(canClean))
-        }.value
+        let scan = Task.detached(priority: .utility) {
+            Set(homes.filter { !Task.isCancelled && canClean($0) })
+        }
+        let found = await withTaskCancellationHandler { await scan.value } onCancel: { scan.cancel() }
         if !Task.isCancelled && homes == legacyFolders { legacyHomes = found }
     }
 
     private func commitAccountPathsDraft() {
+        accountPathsDraft.synchronize(paths: accountPaths)
         guard let paths = accountPathsDraft.commit(validator: accountPathValidator),
               paths != Self.paddedAccountPaths(accountPaths) else { return }
         accountPaths = paths

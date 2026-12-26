@@ -11,21 +11,42 @@ import SwiftUI
 public enum AccountSetupWindow {
     /// 화면 연결 이후 콘텐츠 크기와 최소 크기를 적용한 연결 창 반환
     public static func make(
-        model: AccountSetupModel,
-        onComplete: @escaping (String) -> Void,
-        onLater: @escaping () -> Void
+        guide: AccountConnectionGuide,
+        onClose: @escaping () -> Void
     ) -> NSWindow {
-        let window = NSWindow(
+        let window = GuideWindow(
             contentRect: NSRect(origin: .zero, size: AccountSetupView.windowSize),
-            styleMask: [.titled, .closable], backing: .buffered, defer: false
+            styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false
         )
-        window.title = "LLM Quota Checker 시작하기"
+        window.title = "LLM Quota Checker 계정 연결"
         window.isReleasedWhenClosed = false
+        window.onEscape = { [weak guide] in
+            guard let guide, guide.page == .complete else { return false }
+            guide.close()
+            onClose()
+            return true
+        }
         window.contentViewController = NSHostingController(rootView: AccountSetupView(
-            model: model, onComplete: onComplete, onLater: onLater
+            guide: guide, onClose: onClose
         ))
         window.contentMinSize = AccountSetupView.windowSize
         window.setContentSize(AccountSetupView.windowSize)
         return window
+    }
+}
+
+/// The completion screen has a default action but no visible cancel button.
+@MainActor
+private final class GuideWindow: NSWindow {
+    var onEscape: (() -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, event.keyCode == 53, attachedSheet == nil,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+           onEscape?() == true {
+            onEscape = nil
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 }

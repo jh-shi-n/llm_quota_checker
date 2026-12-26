@@ -1,7 +1,7 @@
 import QuotaCore
 import QuotaFeatures
 // 목적: 사용자 제공 SVG의 macOS 메뉴 막대 이미지 제공
-// 이용처: 표시 계정이 없는 경우의 메뉴 막대 앱 안내 버튼
+// 이용처: 기존 디자인을 공유하는 서비스 현황과 계정 연결 버튼
 // 사용방법: 메뉴 막대 생성 시 menuBarIcon 호출
 import AppKit
 

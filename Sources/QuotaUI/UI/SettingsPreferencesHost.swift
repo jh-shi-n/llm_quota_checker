@@ -19,5 +19,11 @@ public struct SettingsPreferencesHost<Content: View>: View {
     }
 
     /// 초안 상태의 식별성을 유지하며 최신 설정으로 본문 재평가
-    public var body: some View { content(preferences) }
+    public var body: some View {
+        if preferences.deferredMigration {
+            ProgressView("업데이트 설치를 확인하고 있습니다…")
+        } else {
+            content(preferences)
+        }
+    }
 }

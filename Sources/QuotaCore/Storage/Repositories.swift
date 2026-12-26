@@ -1,5 +1,10 @@
 import Foundation
 public enum PreferenceKeys {
+    package static let legacySettings = [
+        accountPaths, enabledAccountIDs, accountDisplayOrder, accountDisplayNames, refreshIntervalMinutes,
+        resetReminderMinutes, automaticResetPingEnabled, automaticRefreshEnabled, launchAtLogin,
+        showAccountLabels, notchDisplayStyle, activityNotificationDurationSeconds
+    ]
     public static let tokenUsageOptions = "CodexQuotaMonitor.tokenUsageOptions"
     public static let settingsBundle = "CodexQuotaMonitor.settings.v1"
     public static let refreshIntervalMinutes = "CodexQuotaMonitor.refreshIntervalMinutes"
@@ -108,6 +113,7 @@ public struct AppPreferencesPayload: Codable, Equatable, Sendable {
     /// 누락·알 수 없는 스타일의 링 기본값 호환을 위한 원시 문자열
     public var notchDisplayStyle: String? = nil
     public var pingModel: PingModelSelection? = nil
+    public var fixedModels: [String: FixedPingModel]? = nil
 
     /// 기존 정규화 경로와 동일한 키를 사용하는 설정 로드 어댑터
     @MainActor package var preferenceValues: [String: Any] {
@@ -146,7 +152,8 @@ public struct AppPreferencesPayload: Codable, Equatable, Sendable {
         automaticPingProviders: [String]? = nil,
         automaticRefreshEnabled: Bool? = nil,
         notchDisplayStyle: String? = nil,
-        pingModel: PingModelSelection? = nil
+        pingModel: PingModelSelection? = nil,
+        fixedModels: [String: FixedPingModel]? = nil
     ) {
         self.accountPaths = accountPaths
         self.enabledAccountIDs = enabledAccountIDs
@@ -165,6 +172,7 @@ public struct AppPreferencesPayload: Codable, Equatable, Sendable {
         self.automaticRefreshEnabled = automaticRefreshEnabled
         self.notchDisplayStyle = notchDisplayStyle
         self.pingModel = pingModel
+        self.fixedModels = fixedModels
     }
 
 }
@@ -195,9 +203,13 @@ public struct AppConfigurationDocument: Codable, Equatable, Sendable {
 
 
 @MainActor public protocol SettingsRepository: AnyObject {
+    var isStagingUpdate: Bool { get }
     var exists: Bool { get }
     func read() throws -> AppConfigurationDocument?
     func saveV3(settings: AppPreferencesPayload, history: InstallationHistory, removed: Bool, slots: [Slot]) throws
+}
+public extension SettingsRepository {
+    var isStagingUpdate: Bool { false }
 }
 public protocol QuotaSnapshotRepository: Sendable {
     func configure(slots: [Slot])

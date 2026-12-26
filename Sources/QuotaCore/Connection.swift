@@ -20,7 +20,12 @@ public struct Connection: Codable, Equatable, Identifiable, Sendable {
 public struct Slot: Codable, Equatable, Sendable {
     public let index: Int
     public var connection: Connection?
-    public init(index: Int, connection: Connection? = nil) {
+    /// Preserve the original path without creating an identity or running a CLI.
+    public let pendingPath: String?
+    public var path: String { connection?.folderPath ?? pendingPath ?? "" }
+
+    public init(index: Int, connection: Connection? = nil, pendingPath: String? = nil) {
+        self.pendingPath = pendingPath
         self.index = index
         self.connection = connection
     }

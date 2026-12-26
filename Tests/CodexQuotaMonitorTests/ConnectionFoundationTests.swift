@@ -182,6 +182,132 @@ final class ConnectionFoundationTests: XCTestCase {
         }
     }
 
+    func testLegacyRemovedPathsDoNotReopenSetupOrLosePingChoices() async throws {
+        try await fixture { _, defaults, file in
+            let settings = AppPreferencesPayload(accountPaths: ["", "", "", ""], enabledAccountIDs: [],
+                accountDisplayOrder: ["C4", "C1", "C3", "C2"], refreshIntervalMinutes: 5, resetReminderMinutes: 5,
+                activityNotificationDurationSeconds: 3, showAccountLabels: true, launchAtLogin: false,
+                automaticResetPingEnabled: true, automaticPingProviders: ["antigravity"])
+            let history = InstallationHistory(hasRegisteredAccount: true)
+            let v2 = AppConfigurationDocument(installation: history, settings: settings, accountPathsWereRemoved: true)
+            try JSONEncoder().encode(v2).write(to: file.fileURL)
+            for _ in 0..<2 {
+                let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
+                XCTAssertFalse(store.requiresAccountSetup)
+                XCTAssertTrue(store.accountPathsWereRemoved)
+                XCTAssertTrue(store.automaticPingEnabled(for: .codex))
+                XCTAssertTrue(store.automaticPingEnabled(for: .antigravity))
+                XCTAssertFalse(store.automaticPingEnabled(for: .claude))
+            }
+        }
+    }
+
+    func testLegacyAmbiguousAndMissingHomesRemainPendingUntilSelected() async throws {
+        try await fixture { root, defaults, file in
+            let home = root.appendingPathComponent("mixed")
+            let unavailable = root.appendingPathComponent(".codex-unmounted")
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            for name in ["auth.json", ".credentials.json"] { try Data().write(to: home.appendingPathComponent(name)) }
+            let paths = [home.path, "", unavailable.path, ""]
+            defaults.set(paths, forKey: PreferenceKeys.accountPaths)
+            defaults.set(["C1": "work", "C3": "drive"], forKey: PreferenceKeys.accountDisplayNames)
+            defaults.set(["C3", "C1", "C4", "C2"], forKey: PreferenceKeys.accountDisplayOrder)
+            let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertNil(store.persistenceError)
+            XCTAssertEqual(store.accountPaths, paths)
+            XCTAssertTrue(store.connectionIDs.isEmpty)
+            XCTAssertFalse(store.accountConfigs.contains(where: \.isConfigured))
+            store.updateRefreshInterval(minutes: 17)
+            let next = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertEqual(next.accountPaths, paths)
+            XCTAssertTrue(next.connectionIDs.isEmpty)
+            XCTAssertEqual(next.accountDisplayNames, ["C1": "work", "C3": "drive"])
+            XCTAssertEqual(next.accountDisplayOrder, ["C3", "C1", "C4", "C2"])
+            XCTAssertTrue(next.registerAccountPaths(paths, choices: [home.path: .claude]))
+            let restored = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertEqual(restored.accountConfigs[0].provider, .claude)
+            XCTAssertEqual(restored.connectionIDs.keys.sorted(), ["C1"])
+            XCTAssertEqual(restored.accountDisplayNames["C1"], "work")
+            XCTAssertEqual(restored.accountPaths, paths)
+            XCTAssertFalse(restored.registerAccountPaths(paths, choices: [unavailable.path: .codex]))
+            XCTAssertTrue(restored.updateAccountPaths(["", "", "", ""]))
+            XCTAssertTrue(PreferencesStore(userDefaults: defaults, configurationFile: file).accountPathsWereRemoved)
+        }
+    }
+
+    func testImmediateLegacyConfirmationRestoresSameProviderOnce() async throws {
+        try await fixture { root, defaults, file in
+            for name in ["auth.json", ".credentials.json"] { try Data().write(to: root.appendingPathComponent(name)) }
+            defaults.set([root.path, "", "", ""], forKey: PreferenceKeys.accountPaths)
+            let value = StoredQuota(usedPercent: 17, lastUpdated: Date(), provider: .claude)
+            defaults.set(try JSONEncoder().encode([root.path: value]), forKey: PreferenceKeys.lastSuccessfulQuotaSnapshots)
+            let cache = SQLiteQuotaSnapshotStore(databaseURL: root.appendingPathComponent("quota.sqlite"))
+            let store = PreferencesStore(userDefaults: defaults, configurationFile: file, quotaStore: cache)
+            XCTAssertTrue(store.hasPendingConnections)
+            XCTAssertEqual(store.registerAccount(path: root.path, provider: .claude), "C1")
+            await store.waitForCacheIO()
+            XCTAssertEqual(store.quotaSnapshot(for: root), value)
+            XCTAssertNil(defaults.data(forKey: PreferenceKeys.lastSuccessfulQuotaSnapshots))
+            let key = try XCTUnwrap(store.connectionIDs["C1"])
+            XCTAssertEqual(try cache.load(), [key: value])
+        }
+    }
+
+    func testPendingMigrationNeverAssignsAnotherProvidersSnapshot() async throws {
+        try await fixture { root, defaults, file in
+            let home = root.appendingPathComponent("mixed")
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            for name in ["auth.json", ".credentials.json"] { try Data().write(to: home.appendingPathComponent(name)) }
+            let paths = [home.path, "", "", ""]
+            defaults.set(paths, forKey: PreferenceKeys.accountPaths)
+            let bytes = try JSONEncoder().encode([home.path: StoredQuota(usedPercent: 91, lastUpdated: Date(), provider: .codex)])
+            defaults.set(bytes, forKey: PreferenceKeys.lastSuccessfulQuotaSnapshots)
+            let cache = SQLiteQuotaSnapshotStore(databaseURL: root.appendingPathComponent("quota.sqlite"))
+            let store = PreferencesStore(userDefaults: defaults, configurationFile: file, quotaStore: cache)
+            await store.waitForCacheIO()
+            XCTAssertTrue(store.hasPendingConnections)
+            XCTAssertNil(store.quotaSnapshot(for: home))
+            XCTAssertEqual(defaults.data(forKey: PreferenceKeys.lastSuccessfulQuotaSnapshots), bytes)
+            XCTAssertEqual(store.registerAccount(path: home.path, provider: .claude), "C1")
+            await store.waitForCacheIO()
+            XCTAssertNil(store.quotaSnapshot(for: home))
+            XCTAssertTrue(try cache.load().isEmpty)
+            XCTAssertFalse(store.hasPendingConnections)
+        }
+    }
+
+    func testDowngradeRestoresOmittedPrecisionOnlyForTheSameConnection() async throws {
+        try await fixture { root, defaults, file in
+            let home = root.appendingPathComponent(".codex")
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            let store = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertEqual(store.registerAccount(path: home.path), "C1")
+            store.updateQuotaDecimalPlaces(2, for: "C1")
+            store.updateQuotaDecimalPlaces(1, for: "C3")
+            store.updateAccountDisplayOrder(["C3", "C2", "C1", "C4"])
+            let original = try Data(contentsOf: file.fileURL)
+            XCTAssertEqual(try file.read()?.settings?.quotaDecimalPlaces, ["C1": 2, "C3": 1])
+            XCTAssertEqual(try Data(contentsOf: file.fileURL), original)
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+            var slots = try XCTUnwrap(json["slots"] as? [[String: Any]])
+            for i in slots.indices { slots[i]["quotaDecimalPlaces"] = nil }
+            json["slots"] = slots
+            try JSONSerialization.data(withJSONObject: json).write(to: file.fileURL)
+            let restored = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertEqual(restored.quotaDecimalPlaces, ["C1": 2, "C3": 1])
+            XCTAssertEqual(restored.accountDisplayOrder, ["C3", "C2", "C1", "C4"])
+            var replacement = try XCTUnwrap(slots[2]["connection"] as? [String: Any])
+            replacement["id"] = UUID().uuidString
+            slots[2]["connection"] = replacement
+            json["slots"] = slots
+            try JSONSerialization.data(withJSONObject: json).write(to: file.fileURL)
+            let next = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertNil(next.quotaDecimalPlaces["C1"])
+            next.updateQuotaDecimalPlaces(0, for: "C3")
+            XCTAssertTrue(PreferencesStore(userDefaults: defaults, configurationFile: file).quotaDecimalPlaces.isEmpty)
+        }
+    }
+
     func testAmbiguousUnknownAndDuplicateFoldersAreAtomic() async throws {
         try await fixture { root, defaults, file in
             let store = PreferencesStore(userDefaults: defaults, configurationFile: file)

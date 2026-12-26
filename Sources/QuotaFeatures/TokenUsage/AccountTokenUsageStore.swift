@@ -217,7 +217,7 @@ public final class AccountTokenUsageStore: ObservableObject {
             }
             let today = AccountUsageCalendar.label(now())
             if account.provider.capabilities.tokenUsage != .serverAccount
-                || snapshots[key]?.days?.contains(where: { $0.date == today && $0.tokens > 0 }) == true {
+                || snapshots[key]?.days?.contains(where: { $0.date == today }) == true {
                 localSnapshots[key] = nil
             } else {
                 let identity = localTodayIdentity(account) ?? ""

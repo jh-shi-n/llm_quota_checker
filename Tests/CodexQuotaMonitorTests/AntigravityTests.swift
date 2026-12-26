@@ -141,6 +141,28 @@ final class AntigravityTests: XCTestCase {
         XCTAssertEqual(cached.primaryResetEvidence, state.primaryResetEvidence)
     }
 
+    func testMissingCurrentLoginPathWaitsForConfirmationAcrossRestarts() async throws {
+        let suite = "AgyMissing." + UUID().uuidString
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let file = AppConfigurationFile(fileURL: root.appendingPathComponent("config.json"))
+        let absent = AccountPathFileSystem { _ in .init(exists: false, isDirectory: false, isReadable: false) }
+        let path = config.home.path
+        for paths: [String]? in [[path, "", "", ""], nil] {
+            let prefs = PreferencesStore(userDefaults: defaults, defaultPaths: paths,
+                                         fileSystem: absent, configurationFile: file)
+            XCTAssertNil(prefs.connectionIDs["C1"])
+            XCTAssertEqual(prefs.slots.first?.pendingPath, path)
+            XCTAssertTrue(prefs.monitoredAccounts.isEmpty)
+            XCTAssertFalse(prefs.accountConfigs[0].isConfigured)
+            XCTAssertEqual(try file.read()?.slots?.first?.pendingPath, path)
+        }
+    }
+
     func testSQLiteRestartWaitsForLoginAndRetainsOnlyVerifiedQuotaOnTimeout() async throws {
         let suite = "AgyCache." + UUID().uuidString
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
@@ -152,9 +174,19 @@ final class AntigravityTests: XCTestCase {
         let file = AppConfigurationFile(fileURL: root.appendingPathComponent("config.json"))
         let url = root.appendingPathComponent("app.sqlite")
         let database = SQLiteQuotaSnapshotStore(database: AppDatabase(url: url))
-        let prefs = PreferencesStore(userDefaults: defaults, defaultPaths: [config.home.path, "", "", ""],
-                                     configurationFile: file, quotaStore: database)
+        // A restart has a confirmed connection even on a runner without a local agy installation.
+        let connection = Connection(folderPath: config.home.path, provider: .antigravity)
+        let slots = [Slot(index: 1, connection: connection), Slot(index: 2), Slot(index: 3), Slot(index: 4)]
+        let settings = AppPreferencesPayload(accountPaths: slots.map(\.path), enabledAccountIDs: ["C1"],
+            accountDisplayOrder: AccountConfig.stableAccountIDs, refreshIntervalMinutes: 5,
+            resetReminderMinutes: 5, activityNotificationDurationSeconds: 3,
+            showAccountLabels: false, launchAtLogin: false)
+        try file.saveV3(settings: settings, history: InstallationHistory(hasRegisteredAccount: true),
+                        removed: false, slots: slots)
+        let absent = AccountPathFileSystem { _ in .init(exists: false, isDirectory: false, isReadable: false) }
+        let prefs = PreferencesStore(userDefaults: defaults, fileSystem: absent, configurationFile: file, quotaStore: database)
         let id = try XCTUnwrap(prefs.connectionIDs["C1"])
+        XCTAssertEqual(id, connection.id.uuidString)
         let sample = try parse([bucket("gemini-5h", 0.9899333119392395, reset: "2099-01-01T01:00:00Z"),
                                 bucket("gemini-weekly", 0.86, reset: "2099-01-02T01:00:00Z"),
                                 bucket("3p-5h", 0.12, reset: "2099-01-01T01:00:00Z")])
@@ -169,8 +201,9 @@ final class AntigravityTests: XCTestCase {
         XCTAssertEqual(rows[id]?.primaryRemainingPercent, sample.primaryRemainingPercent)
         XCTAssertNotNil(rows[id]?.primaryResetEvidence)
 
-        let reopened = PreferencesStore(userDefaults: defaults, configurationFile: file,
+        let reopened = PreferencesStore(userDefaults: defaults, fileSystem: absent, configurationFile: file,
             quotaStore: SQLiteQuotaSnapshotStore(database: AppDatabase(url: url)))
+        XCTAssertEqual(reopened.connectionIDs["C1"], id)
         let cli = FixtureCLI(changed: false, failUsage: true)
         let store = AccountSnapshotStore(configs: reopened.accountConfigs, preferencesStore: reopened,
                                         networkState: .pending, loginAwareLoader: { config, onLogin in

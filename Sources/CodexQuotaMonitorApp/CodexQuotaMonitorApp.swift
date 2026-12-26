@@ -24,6 +24,14 @@ enum CodexQuotaMonitorEntryPoint {
         if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--claude-quota-capture" {
             return
         }
+        #if DEBUG
+        if CommandLine.arguments.dropFirst() == ["--verify-package"] {
+            do { try AppStartupValidator.validate() } catch { exit(EXIT_FAILURE) }
+            guard AppBranding.menuBarIcon()?.isTemplate == true else { exit(EXIT_FAILURE) }
+            print("pid=\(ProcessInfo.processInfo.processIdentifier) build=\(Bundle.main.infoDictionary?["CFBundleVersion"] ?? "")")
+            return
+        }
+        #endif
         DiagnosticLogContext.destination.sink = DiagnosticLogger.shared
         do { try AppStartupValidator.validate() }
         catch {
@@ -56,9 +64,30 @@ struct CodexQuotaMonitorApp: App {
         // 앱 메뉴와 노치 설정 동작에서 공통 설정 콘텐츠 사용
         Settings {
             appDelegate.makeSettingsView()
+                .background(SettingsWindowObserver { [weak appDelegate] in appDelegate?.systemSettingsWindow = $0 })
         }
         .defaultSize(SettingsView.defaultWindowSize)
     }
+}
+
+/// Track the SwiftUI Settings scene so a notification can reuse it just like the menu bar window.
+private struct SettingsWindowObserver: NSViewRepresentable {
+    let attached: (NSWindow) -> Void
+    final class Observer: NSView {
+        var attached: ((NSWindow) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { attached?(window) }
+        }
+    }
+
+    func makeNSView(context: Context) -> Observer {
+        let view = Observer()
+        view.attached = attached
+        return view
+    }
+
+    func updateNSView(_ nsView: Observer, context: Context) { nsView.attached = attached }
 }
 
 @MainActor
@@ -70,6 +99,12 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
     /// 할당량 조회에 동반하여 갱신하는 네 계정 공용 서비스 상태
     let serviceStatus: OpenAIServiceStatusStore
     let appUpdates: AppUpdateStore
+    let settingsNavigation = SettingsNavigation()
+    weak var systemSettingsWindow: NSWindow?
+    lazy var updateNotices = UpdateNoticeController(store: appUpdates, notifications: quotaResetNotifications) { [weak self] in
+        self?.settingsNavigation.showUpdates()
+        self?.openSettings()
+    }
     let quotaResetNotifications: QuotaResetNotificationService
     let quotaMonitoring: QuotaMonitoringController
     var terminating = false
@@ -113,18 +148,21 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
     let sessionActivityDelivery: SessionActivityToastDeliveryGate
     var fallbackSettingsWindow: NSWindow?
     var accountSetupWindow: NSWindow?
-    var accountSetupModel: AccountSetupModel?
+    var accountSetupModel: AccountConnectionGuide?
     var statesCancellable: AnyCancellable?
     var activityToastCancellable: AnyCancellable?
     var wakeObserver: NSObjectProtocol?
-    var hiddenAccountsStatusItem: NSStatusItem?
-    var emptyAccountsPopover: NSPopover?
+    var serviceStatusItem: NSStatusItem?
+    var servicePopover: NSPopover?
+    var serviceMenuDismissal: TimeInterval?
+    var serviceMenuTask: Task<Void, Never>?
     var quotaSnapshotCleanupTask: Task<Void, Never>?
+    var updateConfirmationTask: Task<Void, Never>?
 
     /// 설정과 계정 서비스 초기화 및 표시·갱신 콜백 연결
     override init() {
         self.instanceLock = CodexQuotaMonitorEntryPoint.instanceLock
-        self.appUpdates = AppUpdateStore()
+        self.appUpdates = AppUpdateStore(initiallyOnline: false)
         let container = AppContainer()
         self.container = container
         let preferences = container.preferences
@@ -258,14 +296,22 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
             )
         )
         super.init()
+        updateNotices.onNoticeChange = { [weak self] in
+            guard let self, !self.terminating else { return }
+            self.installServiceMenuIfNeeded()
+        }
 
         // Receive the first path and all transitions in order on the main queue.
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let available = path.status == .satisfied
             MainActor.assumeIsolated {
                 guard let self, !self.terminating else { return }
+                self.appUpdates.setNetworkAvailable(available)
                 self.quotaMonitoring.networkChanged(available: available)
             }
+        }
+        quotaMonitoring.onPathChange = { [weak self] state in
+            self?.accountSetupModel?.networkChanged(state)
         }
         quotaMonitoring.onNetworkChange = { [weak self] available in
             guard let self else { return }
@@ -279,7 +325,6 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
             self.container.activeProbes.removeAll()
             self.container.runningProbes.removeAll()
             self.preferences.services.probes.cancelAll()
-            if self.accountSetupModel?.phase == .checking { self.accountSetupModel?.cancelCheck() }
         }
 
         quotaMonitoring.onStartupFinished = { [weak self] in self?.resetTime.start() }
@@ -402,7 +447,10 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         notchLayoutManager.rightPanel.onSettings = { [weak self] in
             self?.openSettings()
         }
+    }
 
+    // Subscribe after the database has the confirmed connection IDs. The initial value is replayed immediately.
+    func observeAccountStates() {
         statesCancellable = accountStore.$states.sink { [weak self] states in
             if let self, !self.preferences.settingsLoadFailed, self.preferences.persistenceError == nil {
                 self.preferences.services.tokens.restore(
@@ -439,11 +487,11 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// 설정 순서의 표시 계정 배치 및 전체 숨김 시 설정 진입점 유지
+    /// 설정 순서에 따른 계정 배치와 상단바의 공통 진입점 유지
     func render(states: [AccountSnapshot]) {
         let visible = preferences.visibleAccounts(states)
         sessionActivityToastQueue.configureDisplayedAccounts(visible.map(\.id))
-        updateHiddenAccountsSettingsAccess(isHidden: visible.isEmpty)
+        installServiceMenuIfNeeded()
         notchLayoutManager.update(
             leftAccounts: QuotaClusterView.splitVisibleAccounts(visible, side: .left),
             rightAccounts: QuotaClusterView.splitVisibleAccounts(visible, side: .right),
@@ -543,8 +591,7 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         guard let anchor = container.sources.adapter(for: config)?.windowAnchor else {
             return AccountDashboardDefaults.unavailableProbe(accountID: account.id, category: .notConfigured)
         }
-        let selection: PingModelSelection = config.provider.capabilities.pingPolicy == .selectableModel
-            ? preferences.pingModel : .automatic
+        let selection = preferences.pingModel(for: config.provider)
         let task = Task {
             await anchor.ping(selection: selection, expected: before)
         }
@@ -592,59 +639,5 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         Dictionary(uniqueKeysWithValues: configs.compactMap { config in
             config.configuredHome.map { (config.id, $0) }
         })
-    }
-
-    /// 표시 계정이 없을 때 메뉴 막대의 앱 안내 아이콘 제공
-    private func updateHiddenAccountsSettingsAccess(isHidden: Bool) {
-        guard isHidden else {
-            emptyAccountsPopover?.performClose(nil)
-            emptyAccountsPopover = nil
-            if let hiddenAccountsStatusItem {
-                NSStatusBar.system.removeStatusItem(hiddenAccountsStatusItem)
-                self.hiddenAccountsStatusItem = nil
-            }
-            return
-        }
-        if hiddenAccountsStatusItem == nil {
-            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-            item.button?.image = AppBranding.menuBarIcon()
-            item.button?.target = self
-            item.button?.action = #selector(openEmptyAccountsInfo)
-            item.button?.toolTip = "LLM Quota Checker"
-            hiddenAccountsStatusItem = item
-        }
-        if let controller = emptyAccountsPopover?.contentViewController as? NSHostingController<EmptyAccountsView> {
-            controller.rootView = makeEmptyAccountsView()
-        }
-    }
-
-    /// 초기 등록 전 연결 가이드 또는 등록 완료 후 계정 상태 안내 표시
-    @objc private func openEmptyAccountsInfo() {
-        if preferences.requiresAccountSetup {
-            openAccountSetupIfNeeded()
-            return
-        }
-        guard let button = hiddenAccountsStatusItem?.button else { return }
-        if emptyAccountsPopover?.isShown == true {
-            emptyAccountsPopover?.performClose(nil)
-            return
-        }
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.contentViewController = NSHostingController(rootView: makeEmptyAccountsView())
-        popover.contentSize = EmptyAccountsView.contentSize
-        emptyAccountsPopover = popover
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-    }
-
-    /// 등록 상태별 설명과 설정 버튼의 공통 구성
-    private func makeEmptyAccountsView() -> EmptyAccountsView {
-        EmptyAccountsView(hasRegisteredAccounts: preferences.hasRegisteredAccounts, onConnectAccount: { [weak self] in
-            self?.emptyAccountsPopover?.performClose(nil)
-            self?.openAccountSetup()
-        }) { [weak self] in
-            self?.emptyAccountsPopover?.performClose(nil)
-            self?.openSettings()
-        }
     }
 }

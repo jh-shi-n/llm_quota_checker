@@ -6,6 +6,7 @@ struct SettingsRecord: Codable, Equatable {
     struct Entry: Codable, Equatable {
         var index: Int
         var connection: Connection?
+        var pendingPath: String?
         // Preserve display preferences on empty slots during migration.
         var emptyName: String?
         var emptyVisible: Bool?
@@ -26,6 +27,7 @@ struct SettingsRecord: Codable, Equatable {
     let tokenUsageOptions: TokenUsageOptions?
     let automaticResetPingEnabled: Bool?
     let automaticPingProviders: [String]?
+    let fixedModels: [String: FixedPingModel]?
     let automaticRefreshEnabled: Bool?
     let notchDisplayStyle: String?
     let pingModel: PingModelSelection?
@@ -37,10 +39,10 @@ struct SettingsRecord: Codable, Equatable {
         accountPathsWereRemoved = removed
         self.slots = settings.accountDisplayOrder.compactMap { id in
             guard let slot = slots.first(where: { "C\($0.index)" == id }) else { return nil }
-            return Entry(index: slot.index, connection: slot.connection,
+            return Entry(index: slot.index, connection: slot.connection, pendingPath: slot.pendingPath,
                          emptyName: slot.connection == nil ? settings.accountDisplayNames?[id] : nil,
                          emptyVisible: slot.connection == nil ? settings.enabledAccountIDs.contains(id) : nil,
-                         quotaDecimalPlaces: settings.quotaDecimalPlaces?[id])
+                         quotaDecimalPlaces: settings.quotaDecimalPlaces?[id] ?? 0)
         }
         refreshIntervalMinutes = settings.refreshIntervalMinutes
         resetReminderMinutes = settings.resetReminderMinutes
@@ -50,7 +52,10 @@ struct SettingsRecord: Codable, Equatable {
         launchAtLogin = settings.launchAtLogin
         tokenUsageOptions = settings.tokenUsageOptions
         automaticResetPingEnabled = settings.automaticResetPingEnabled
-        automaticPingProviders = settings.automaticPingProviders
+        // 0.8.3 cannot select fixed Gemini models. Never let it send with an unintended automatic model.
+        fixedModels = settings.fixedModels
+        let compatible = settings.automaticPingProviders?.filter { settings.fixedModels?[$0] == nil }
+        automaticPingProviders = compatible?.isEmpty == true ? nil : compatible
         automaticRefreshEnabled = settings.automaticRefreshEnabled
         notchDisplayStyle = settings.notchDisplayStyle
         pingModel = settings.pingModel
@@ -64,6 +69,7 @@ struct SettingsRecord: Codable, Equatable {
             let autoPing: Bool?
             let pingModel: PingModelSelection?
             let automaticPingProviders: [String]?
+            let fixedModels: [String: FixedPingModel]?
         }
         struct Display: Codable {
             let notchStyle: String?
@@ -116,6 +122,7 @@ struct SettingsRecord: Codable, Equatable {
         refreshIntervalMinutes = record.refresh.intervalMinutes
         automaticResetPingEnabled = record.resetTime.autoPing
         automaticPingProviders = record.resetTime.automaticPingProviders
+        fixedModels = record.resetTime.fixedModels
         resetReminderMinutes = record.resetTime.reminderMinutes
         pingModel = record.resetTime.pingModel
         notchDisplayStyle = record.display.notchStyle
@@ -136,7 +143,7 @@ struct SettingsRecord: Codable, Equatable {
             schemaVersion: schemaVersion, slots: slots,
             refresh: .init(automatic: automaticRefreshEnabled, intervalMinutes: refreshIntervalMinutes),
             resetTime: .init(reminderMinutes: resetReminderMinutes, autoPing: automaticResetPingEnabled,
-                             pingModel: pingModel, automaticPingProviders: automaticPingProviders),
+                             pingModel: pingModel, automaticPingProviders: automaticPingProviders, fixedModels: fixedModels),
             display: .init(notchStyle: notchDisplayStyle, linkedSessions: linkedSessions, showNames: showAccountLabels,
                            tokenChart: tokenUsageOptions?.displayMode.rawValue,
                            tokenRangeMonths: tokenUsageOptions?.displayRangeMonths, weeklyStyle: tokenUsageOptions?.chartStyle),
@@ -150,19 +157,23 @@ struct SettingsRecord: Codable, Equatable {
     func document() throws -> AppConfigurationDocument {
         let ordered = slots.sorted { $0.index < $1.index }
         let connections = slots.compactMap(\.connection)
+        let paths = slots.compactMap { $0.connection?.folderPath ?? $0.pendingPath }
         guard schemaVersion == 3, ordered.map(\.index) == Array(1...SlotLayout.capacity),
               Set(connections.map(\.id)).count == connections.count,
-              Set(connections.map { URL(fileURLWithPath: $0.folderPath).standardizedFileURL.resolvingSymlinksInPath().path }).count == connections.count,
+              slots.allSatisfy({ $0.pendingPath == nil || ($0.connection == nil && $0.pendingPath?.hasPrefix("/") == true) }),
+              Set(paths.map { URL(fileURLWithPath: $0).standardizedFileURL.resolvingSymlinksInPath().path }).count == paths.count,
               connections.allSatisfy({ $0.folderPath.hasPrefix("/") && $0.provider.descriptor != nil }),
-              hasRegisteredAccount || (connections.isEmpty && firstAccountRegisteredAt == nil),
-              !accountPathsWereRemoved || (hasRegisteredAccount && connections.isEmpty)
+              hasRegisteredAccount || (paths.isEmpty && firstAccountRegisteredAt == nil),
+              !accountPathsWereRemoved || (hasRegisteredAccount && paths.isEmpty)
         else { throw CocoaError(.fileReadCorruptFile) }
         var names = [String: String]()
         for slot in ordered { names["C\(slot.index)"] = slot.connection?.displayName ?? slot.emptyName }
         var places = [String: Int]()
-        for slot in ordered { places["C\(slot.index)"] = slot.quotaDecimalPlaces }
+        for slot in ordered {
+            if let count = slot.quotaDecimalPlaces, (1...2).contains(count) { places["C\(slot.index)"] = count }
+        }
         let payload = AppPreferencesPayload(
-            accountPaths: ordered.map { $0.connection?.folderPath ?? "" },
+            accountPaths: ordered.map { $0.connection?.folderPath ?? $0.pendingPath ?? "" },
             enabledAccountIDs: ordered.filter { $0.connection?.isVisible ?? $0.emptyVisible ?? true }.map { "C\($0.index)" },
             accountDisplayOrder: slots.map { "C\($0.index)" }, refreshIntervalMinutes: refreshIntervalMinutes,
             resetReminderMinutes: resetReminderMinutes, activityNotificationDurationSeconds: activityNotificationDurationSeconds,
@@ -170,10 +181,10 @@ struct SettingsRecord: Codable, Equatable {
             quotaDecimalPlaces: places.isEmpty ? nil : places,
             tokenUsageOptions: tokenUsageOptions, automaticResetPingEnabled: automaticResetPingEnabled,
             automaticPingProviders: automaticPingProviders,
-            automaticRefreshEnabled: automaticRefreshEnabled, notchDisplayStyle: notchDisplayStyle, pingModel: pingModel)
+            automaticRefreshEnabled: automaticRefreshEnabled, notchDisplayStyle: notchDisplayStyle, pingModel: pingModel, fixedModels: fixedModels)
         return AppConfigurationDocument(schemaVersion: 3,
             installation: InstallationHistory(hasRegisteredAccount: hasRegisteredAccount, firstAccountRegisteredAt: firstAccountRegisteredAt),
-            settings: payload, slots: ordered.map { Slot(index: $0.index, connection: $0.connection) },
+            settings: payload, slots: ordered.map { Slot(index: $0.index, connection: $0.connection, pendingPath: $0.pendingPath) },
             accountPathsWereRemoved: accountPathsWereRemoved)
     }
 }

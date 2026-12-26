@@ -52,15 +52,15 @@ public enum AppUpdateInstaller {
 
     /// GitHub 배포 파일 다운로드 후 메인 실행 흐름 밖에서 검증·압축 해제
     public static func prepare(_ release: AppRelease, installedVersion: String) async throws -> PreparedAppUpdate {
-        guard let asset = release.asset, asset.size > 0, asset.size <= 200_000_000,
-              GitHubAppReleaseClient.isRepositoryURL(asset.url, prefix: "/releases/download/") else { throw AppUpdateInstallError.missingAsset }
-        guard validDigest(asset.digest) else { throw AppUpdateInstallError.invalidDigest }
+        guard let current = ReleaseVersion(installedVersion), let latest = ReleaseVersion(release.version),
+              latest > current else { throw AppUpdateInstallError.invalidVersion }
+        guard let asset = release.asset, let signatureURL = asset.signatureURL,
+              GitHubAppReleaseClient.isInstallable(release) else { throw AppUpdateInstallError.missingAsset }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("CodexQuotaChecker-update-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {
             let archive = directory.appendingPathComponent("update.zip")
             try await download(asset.url, to: archive, maximumBytes: min(Int64(BoundedZipExtractor.maximumArchiveBytes), asset.size), expectedSize: asset.size)
-            let signatureURL = URL(string: asset.url.absoluteString + ".sig")!
             let signatureFile = directory.appendingPathComponent("update.zip.sig")
             try await download(signatureURL, to: signatureFile, maximumBytes: 64, expectedSize: 64)
             let task = Task.detached {
@@ -183,7 +183,7 @@ public enum AppUpdateInstaller {
     }
 
     /// SHA-256 표기 및 길이 검증
-    private static func validDigest(_ digest: String?) -> Bool {
+    static func validDigest(_ digest: String?) -> Bool {
         guard let digest, digest.lowercased().hasPrefix("sha256:") else { return false }
         let hex = digest.dropFirst(7)
         return hex.count == 64 && hex.allSatisfy { $0.isASCII && $0.hexDigitValue != nil }

@@ -22,10 +22,10 @@ struct NotchDisplayStyleSettingsSection: View {
                 }
             }
             .pickerStyle(.radioGroup)
-            Text("5시간 할당량은 가로막대·숫자의 위쪽과 세로막대의 왼쪽에 표시합니다. 전체 할당량은 아래쪽과 오른쪽에 표시합니다.")
+            Text("가로막대와 숫자는 위에 5시간 한도를 표시합니다.\n아래에는 전체 한도를 표시합니다.\n세로막대는 왼쪽에 5시간 한도, 오른쪽에 전체 한도를 표시합니다.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text("남은 할당량이 50% 이상이면 초록, 20% 이상 50% 미만이면 노랑, 20% 미만이면 빨강으로 표시합니다.")
+            Text("잔여율이 50% 이상이면 초록색입니다.\n20% 이상 50% 미만이면 노란색입니다.\n20% 미만이면 빨간색입니다.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

@@ -17,6 +17,11 @@ final class OfflineDisplayTests: XCTestCase {
             defer { controller.stop() }
             var starts = 0
             var events = [Bool]()
+            var paths = [AccountSnapshotStore.NetworkState]()
+            controller.onPathChange = { state in
+                XCTAssertEqual(state, store.networkState)
+                paths.append(state)
+            }
             controller.onStartupFinished = { starts += 1 }
             controller.onNetworkChange = { events.append($0) }
             if initialOffline { controller.networkChanged(available: false) }
@@ -27,7 +32,11 @@ final class OfflineDisplayTests: XCTestCase {
             XCTAssertEqual(fixture.reads, 0)
             store.pathIsSatisfied = { true }
             controller.networkChanged(available: true)
+            controller.networkChanged(available: true)
+            XCTAssertEqual(paths, [.offline, .online])
+            XCTAssertEqual(events, [false])
             await waitUntil { !controller.isStarting }
+            XCTAssertEqual(paths, [.offline, .online])
             XCTAssertEqual(starts, 1)
             XCTAssertEqual(events, [false, true])
             XCTAssertEqual(fixture.reads, 1)

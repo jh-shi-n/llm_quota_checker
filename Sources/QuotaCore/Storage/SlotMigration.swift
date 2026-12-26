@@ -1,21 +1,31 @@
 import Foundation
+
 package enum SettingsMigrator {
     package static func slots(for settings: AppPreferencesPayload, previous: [Slot],
-                      choices: [String: AccountProvider] = [:]) -> [Slot] {
+                              choices: [String: AccountProvider] = [:],
+                              validator: AccountPathValidator = .live,
+                              defaultProvider: AccountProvider? = nil) -> [Slot] {
         settings.accountPaths.enumerated().map { index, path in
-            let id = "C\(index + 1)"
-            guard !path.isEmpty else { return Slot(index: index + 1) }
-            let old = previous.first { $0.index == index + 1 }?.connection
+            let number = index + 1
+            let id = "C\(number)"
+            guard !path.isEmpty else { return Slot(index: number) }
+            let prior = previous.first { $0.index == number }
             var connection: Connection
-            if let old, old.folderPath == path {
+            if let old = prior?.connection, old.folderPath == path {
                 connection = old
+            } else if let choice = choices[path] {
+                connection = Connection(folderPath: path, provider: choice)
             } else {
-                let provider = choices[path] ?? AccountProvider.detect(home: URL(fileURLWithPath: path))
+                // Keep a pending migration stable when unrelated preferences change.
+                if prior?.pendingPath == path { return Slot(index: number, pendingPath: path) }
+                let matches = validator.validate(path) == .valid ? ProviderRegistry.detect(URL(fileURLWithPath: path)) : []
+                guard let provider = matches.count == 1 ? matches.first : (matches.isEmpty ? defaultProvider : nil)
+                else { return Slot(index: number, pendingPath: path) }
                 connection = Connection(folderPath: path, provider: provider)
             }
             connection.displayName = settings.accountDisplayNames?[id]
             connection.isVisible = settings.enabledAccountIDs.contains(id)
-            return Slot(index: index + 1, connection: connection)
+            return Slot(index: number, connection: connection)
         }
     }
 }

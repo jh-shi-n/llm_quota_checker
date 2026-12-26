@@ -4,13 +4,19 @@ import QuotaCore
 extension AntigravityAdapter: WindowAnchorCapability {
     public var windowAnchor: (any WindowAnchorCapability)? { isCurrentHome ? self : nil }
 
-    /// The Codex model preference is deliberately ignored. Resolve a Gemini model from this CLI.
+    public static func modelSlugs() async -> [String] {
+        let work = Task.detached(priority: .utility) {
+            try availableModels(AntigravityCLI.run(["models"]))
+        }
+        return await withTaskCancellationHandler { (try? await work.value) ?? [] } onCancel: { work.cancel() }
+    }
+
     public func ping(selection: PingModelSelection, expected: AccountSnapshot) async -> UsageWindowProbeResult {
-        let worker = Task.detached(priority: .utility) { sendPing(expected: expected) }
+        let worker = Task.detached(priority: .utility) { sendPing(selection: selection, expected: expected) }
         return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
     }
 
-    private func sendPing(expected: AccountSnapshot) -> UsageWindowProbeResult {
+    private func sendPing(selection: PingModelSelection, expected: AccountSnapshot) -> UsageWindowProbeResult {
         let started = Date()
         var model = "Gemini"
         func result(_ status: UsageWindowProbeResultStatus, _ failure: UsageWindowProbeFailureCategory? = nil,
@@ -31,8 +37,8 @@ extension AntigravityAdapter: WindowAnchorCapability {
         }
         do {
             try Task.checkCancellation()
-            guard let selected = Self.pingModel(try run(["models"])) else {
-                return result(.failure, .modelUnavailable, "사용 가능한 경량 Gemini 모델을 찾지 못했습니다.")
+            guard let selected = Self.pingModel(try run(["models"]), selection: selection) else {
+                return result(.failure, .modelUnavailable, "사용할 Gemini 모델을 찾지 못했습니다.\n할당량 설정에서 모델 목록을 새로고침하세요.")
             }
             model = selected
             guard try login() == email else { throw AntigravityCLI.Failure.login }
@@ -61,10 +67,16 @@ extension AntigravityAdapter: WindowAnchorCapability {
         }
     }
 
-    static func pingModel(_ data: Data) -> String? {
-        let slugs = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
+    static func availableModels(_ data: Data) -> [String] {
+        var seen = Set<String>()
+        return String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
             .compactMap { $0.split(whereSeparator: \.isWhitespace).first.map(String.init) }
-            .filter { $0.hasPrefix("gemini-") && PingModelSelection.isValid($0) && !$0.contains("orchestrator") }
+            .filter { ProviderID.antigravity.acceptsPingModel($0) && seen.insert($0).inserted }
+    }
+
+    static func pingModel(_ data: Data, selection: PingModelSelection = .automatic) -> String? {
+        let slugs = availableModels(data)
+        if case .fixed(let slug) = selection { return slugs.first { $0 == slug } }
         return slugs.first { $0.contains("flash-lite") && !$0.hasSuffix("-high") }
             ?? slugs.first { $0.contains("flash") && ($0.hasSuffix("-low") || $0.hasSuffix("-flash")) }
             ?? slugs.first { $0.hasSuffix("-hydrogen-low") }

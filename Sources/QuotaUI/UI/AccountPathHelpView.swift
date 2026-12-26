@@ -34,7 +34,7 @@ public struct AccountPathHelpView: View {
     private let instructions: String
 
     /// 가이드·설정 공용 경로 안내 초기화
-    public init(instructions: String = "아래 요청을 복사해 사용 중인 Codex 또는 Claude CLI에 붙여 넣으세요. 응답받은 경로를 위 입력란에 붙여 넣은 뒤 연결해 주세요.") {
+    public init(instructions: String = "Codex 또는 Claude CLI에 아래 요청을 붙여 넣으세요.\n응답에 나온 경로를 입력하세요.\n연결할 계정을 선택하세요.") {
         self.instructions = instructions
     }
 

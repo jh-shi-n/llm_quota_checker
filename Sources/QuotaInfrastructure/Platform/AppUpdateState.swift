@@ -147,22 +147,53 @@ public enum AppUpdateState {
         try? FileManager.default.removeItem(at: directory.appendingPathComponent("helper-\(nonce).ready"))
     }
 
+    package static var launchNonce: String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--codex-update-nonce") else { return nil }
+        return index + 1 < arguments.count ? arguments[index + 1] : ""
+    }
+
+    /// Pin the opened regular file. A dangling symlink is not equivalent to an absent file.
+    static func readRegularFile(_ url: URL, limit: Int = 4096) throws -> Data? {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else {
+            if errno == ENOENT { return nil }
+            throw CocoaError(.fileReadNoPermission)
+        }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size >= 0, info.st_size <= limit else { throw CocoaError(.fileReadCorruptFile) }
+        let data = try handle.read(upToCount: Int(info.st_size) + 1) ?? Data()
+        guard data.count == info.st_size else { throw CocoaError(.fileReadCorruptFile) }
+        return data
+    }
+
+    static func confirmed(nonce: String, version: String, directory: URL) throws -> Bool {
+        guard let data = try readRegularFile(directory.appendingPathComponent("result.json")) else { return false }
+        let result = try JSONDecoder().decode(Outcome.self, from: data)
+        guard result.occurrenceID == nonce, result.version == version else { return false }
+        guard result.status == "success", result.code == 0 else { throw AppUpdateInstallError.invalidApp }
+        return true
+    }
+
     /// 앱 초기화 완료 지점에서 요청된 설치 경로·실행 경로·PID·nonce 확인 후 신호 기록
-    public static func publishReadiness() throws {
-        guard let executable = Bundle.main.executableURL else { return }
+    public static func publishReadiness(settingsReady: Bool) throws {
+        guard let executable = Bundle.main.executableURL else { throw AppUpdateInstallError.invalidApp }
         try publishReadiness(arguments: ProcessInfo.processInfo.arguments, bundle: Bundle.main.bundleURL,
-            executable: executable, version: AppVersion.current, pid: ProcessInfo.processInfo.processIdentifier)
+            executable: executable, version: AppVersion.current, pid: ProcessInfo.processInfo.processIdentifier, settingsReady: settingsReady)
     }
 
     /// 실제 앱 정보와 설치 요청의 일치 검증 및 테스트용 경로 주입
     static func publishReadiness(arguments: [String], bundle: URL, executable: URL, version: String, pid: Int32,
-                                 directory: URL = directory) throws {
+                                 directory: URL = directory, settingsReady: Bool = true) throws {
         guard let index = arguments.firstIndex(of: "--codex-update-nonce"), index + 1 < arguments.count else { return }
         let nonce = arguments[index + 1]
-        guard UUID(uuidString: nonce) != nil, pid > 1 else { throw AppUpdateInstallError.invalidApp }
+        guard settingsReady, UUID(uuidString: nonce) != nil, pid > 1 else { throw AppUpdateInstallError.invalidApp }
         let pending = directory.appendingPathComponent("pending.json")
-        guard (try pending.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 4097) <= 4096 else { throw AppUpdateInstallError.invalidApp }
-        let request = try JSONDecoder().decode(Request.self, from: Data(contentsOf: pending))
+        guard let data = try readRegularFile(pending) else { throw AppUpdateInstallError.invalidApp }
+        let request = try JSONDecoder().decode(Request.self, from: data)
         let target = bundle.resolvingSymlinksInPath().standardizedFileURL.path
         let path = executable.resolvingSymlinksInPath().standardizedFileURL.path
         guard request.nonce == nonce, request.version == version, request.target == target,

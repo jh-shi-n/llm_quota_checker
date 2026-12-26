@@ -43,10 +43,10 @@ final class ClaudeManualRefreshTests: XCTestCase {
         try installCollectors(f)
         try FileManager.default.removeItem(at: ClaudeStatusLineConnection.script(home: f.home))
         let folder = ClaudeQuotaSnapshot.directory(home: f.home)
-        let known = ["capture.lock", "quota.json", "session-" + UUID().uuidString + ".json"]
+        let unverified = ["capture.lock", "quota.json", "session-" + UUID().uuidString + ".json"]
         let unrelated = folder.appendingPathComponent("model-personal.json")
         let link = folder.appendingPathComponent("official-tokens.json")
-        for name in known { try Data("corrupt".utf8).write(to: folder.appendingPathComponent(name)) }
+        for name in unverified { try Data("corrupt".utf8).write(to: folder.appendingPathComponent(name)) }
         try Data("keep".utf8).write(to: unrelated)
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: unrelated)
         let cleanup = try XCTUnwrap(LegacyCleanup(home: f.home))
@@ -55,7 +55,7 @@ final class ClaudeManualRefreshTests: XCTestCase {
         try cleanup.apply(approved: false)
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("quota.json").path))
         try cleanup.apply(approved: true)
-        for name in known { XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path)) }
+        for name in unverified { XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(name)), Data("corrupt".utf8)) }
         XCTAssertEqual(try Data(contentsOf: link), Data("keep".utf8))
         XCTAssertNil(LegacyCleanup(home: f.home))
     }
@@ -289,7 +289,7 @@ final class ClaudeManualRefreshTests: XCTestCase {
     /// 복원 검증용 상태 표시줄·토큰 메트릭 연결 설치
     private func installCollectors(_ fixture: ClaudeRefreshFixture) throws {
         try ClaudeStatusLineConnection.install(home: fixture.home, appExecutable: fixture.home.appendingPathComponent("removed-app"), cliExecutable: try XCTUnwrap(fixture.cli.executable))
-        try ClaudeTelemetryConnection.install(home: fixture.home, endpoint: URL(string: "http://127.0.0.1:43187/test/v1/metrics")!)
+        try ClaudeTelemetryConnection.install(home: fixture.home, endpoint: URL(string: "http://127.0.0.1:43187/2DCA49D6-6575-4CF4-9FB9-035711DC3401/v1/metrics")!)
     }
 }
 

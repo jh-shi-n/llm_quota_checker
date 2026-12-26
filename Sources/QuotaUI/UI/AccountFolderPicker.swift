@@ -12,7 +12,7 @@ public enum AccountFolderPicker {
     public static func choose(currentPath: String = "") -> String? {
         let panel = NSOpenPanel()
         panel.title = "CLI 계정 폴더 선택"
-        panel.message = "사용하려는 Codex 또는 Claude 계정의 폴더를 선택해 주세요. 숨김 폴더도 표시됩니다."
+        panel.message = "Codex, Claude 또는 Antigravity의 계정 폴더를 선택하세요.\n숨김 폴더도 표시됩니다."
         panel.prompt = "폴더 선택"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false

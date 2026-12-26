@@ -95,6 +95,61 @@ final class QuotaResetNotificationDeliveryTests: XCTestCase {
     }
 
     /// 시작 상태 확인과 명시적 권한 요청의 최신 결과 반영 검증
+    func testAuthorizationButtonRequestsOnceThenRefreshesWithoutPromptingOrSending() async {
+        let backend = StubNotificationBackend(status: .notRequested)
+        let delivery = QuotaResetNotificationDelivery(backend: backend)
+        await delivery.start()
+        XCTAssertFalse(delivery.canSendTest)
+        backend.statusAfterRequest = .denied
+        await delivery.handleAuthorizationButton()
+        XCTAssertEqual(backend.requestCount, 1)
+        XCTAssertFalse(delivery.canSendTest)
+        for status in [QuotaResetNotificationAuthorization.authorized, .provisional, .ephemeral, .denied, .unknown] {
+            backend.status = status
+            await delivery.handleAuthorizationButton()
+            XCTAssertEqual(delivery.status.authorization, status)
+            XCTAssertEqual(delivery.canSendTest, [.authorized, .provisional, .ephemeral].contains(status))
+        }
+        XCTAssertEqual(backend.requestCount, 1)
+        XCTAssertTrue(backend.delivered.isEmpty)
+    }
+
+    func testReadFailureClearsOnDeniedWithoutClearingAnActualRequestFailure() async {
+        let backend = StubNotificationBackend(status: .denied)
+        backend.authorizationError = StubNotificationError.authorization
+        let delivery = QuotaResetNotificationDelivery(backend: backend)
+        await delivery.start()
+        XCTAssertNotNil(delivery.status.authorizationError)
+        backend.authorizationError = nil
+        await delivery.handleAuthorizationButton()
+        XCTAssertEqual(delivery.status.authorization, .denied)
+        XCTAssertNil(delivery.status.authorizationError)
+        XCTAssertEqual(backend.requestCount, 0)
+    }
+
+    func testInFlightNotificationTestIsNotSentTwice() async throws {
+        let backend = StubNotificationBackend(status: .authorized)
+        let delivery = QuotaResetNotificationDelivery(backend: backend)
+        await delivery.start()
+        var continuation: CheckedContinuation<Void, Never>?
+        backend.waitForRead = { await withCheckedContinuation { continuation = $0 } }
+        let test = Task { await delivery.sendTestNotification() }
+        for _ in 0..<100 where continuation == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let pending = try XCTUnwrap(continuation)
+        backend.waitForRead = nil
+        let recheck = Task { await delivery.refreshAuthorization() }
+        for _ in 0..<3 { await Task.yield() }
+        XCTAssertFalse(delivery.canSendTest)
+        await delivery.sendTestNotification()
+        XCTAssertTrue(backend.delivered.isEmpty)
+        pending.resume()
+        await test.value
+        await recheck.value
+        XCTAssertEqual(backend.readCount, 2)
+        XCTAssertEqual(backend.delivered.count, 1)
+        XCTAssertTrue(delivery.canSendTest)
+    }
+
     func testStartReadsStatusWithoutRequestingPermissionAndRetryReadsFreshStatus() async {
         let backend = StubNotificationBackend(status: .notRequested)
         let delivery = QuotaResetNotificationDelivery(backend: backend)
@@ -315,6 +370,7 @@ private final class StubNotificationBackend: QuotaResetNotificationBackend {
     var waitForRead: (() async -> Void)?
     var waitForRequest: (() async -> Void)?
     var requestCount = 0
+    var readCount = 0
     var delivered: [(title: String, body: String)] = []
 
     /// 초기 권한 상태 지정
@@ -324,6 +380,7 @@ private final class StubNotificationBackend: QuotaResetNotificationBackend {
 
     /// 모의 현재 권한 상태 반환
     func authorizationStatus() async throws -> QuotaResetNotificationAuthorization {
+        readCount += 1
         let value = status
         await waitForRead?()
         if let authorizationError { throw authorizationError }

@@ -11,11 +11,25 @@ final class AppContainer {
     var activeProbes: [String: Task<UsageWindowProbeResult, Never>] = [:]
     var runningProbes: [String: UUID] = [:]
     let probeRunner = UsageWindowProbeLiveProcessRunner(catalogCache: ModelCatalogCache())
+    lazy var modelCatalog = PingModelCatalogCache(executable: { id in
+        switch id {
+        case .codex: CodexLocator().locate()
+        case .antigravity: AntigravityAdapter.executableURL()
+        default: nil
+        }
+    }, fetch: { [probeRunner] id in
+        switch id {
+        case .codex: await probeRunner.bundledModelSlugs(refresh: true)
+        case .antigravity: await AntigravityAdapter.modelSlugs()
+        default: []
+        }
+    })
     let sources: SessionSources
     let disconnect: [ProviderID: @Sendable () -> Void]
     let claude = ClaudeQuotaService()
     let serviceStatus = OpenAIServiceStatusStore()
     let preferences: PreferencesStore
+    let updateSettings: UpdateSettingsTransaction?
     let accounts: AccountSnapshotStore
     let check: AccountSetupChecker
 
@@ -32,9 +46,13 @@ final class AppContainer {
                 }, minimumRefreshInterval: 300)
             ]
         )
+        let live = AppConfigurationFile(fileURL: AppConfigurationFile.defaultFileURL)
+        let staging = AppUpdateState.launchNonce.map { UpdateSettingsTransaction(live: live, nonce: $0) }
+        self.updateSettings = staging
+        let settings: any SettingsRepository = staging.map { $0 as any SettingsRepository } ?? live
         preferences = PreferencesStore(
             services: services,
-            configurationFile: AppConfigurationFile(fileURL: AppConfigurationFile.defaultFileURL),
+            configurationFile: settings,
             quotaStore: SQLiteQuotaSnapshotStore(database: database)
         )
         let codex = CodexQuotaService()

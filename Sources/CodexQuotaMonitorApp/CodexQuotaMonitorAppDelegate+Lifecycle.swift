@@ -13,12 +13,48 @@ extension CodexQuotaMonitorAppDelegate {
             .version: .identifier(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"),
             .build: .identifier(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"),
         ])
-        appUpdates.check(force: false)
+        if let transaction = container.updateSettings {
+            updateConfirmationTask = Task { await self.confirmUpdate(transaction) }
+        } else {
+            startMonitoring()
+        }
+    }
+
+    /// Updaters from 0.6.5 onwards publish the launch outcome after observing our ready file.
+    private func confirmUpdate(_ transaction: UpdateSettingsTransaction) async {
+        do {
+            try transaction.validate()
+            try AppUpdateState.publishReadiness(settingsReady: !preferences.settingsLoadFailed && preferences.persistenceError == nil)
+        } catch {
+            AppOperationFailure(.updateReadiness, "업데이트 설정을 검증하지 못했습니다.", underlying: error).record()
+            NSApp.terminate(nil)
+            return
+        }
+        do {
+            try await transaction.commitAfterInstallation(version: AppVersion.current)
+            guard !terminating else { return }
+            try preferences.completeUpdateMigration()
+            startMonitoring()
+        } catch {
+            guard !terminating else { return }
+            let failure = AppOperationFailure(.updateReadiness, "설정이 변경되었거나 설치 결과를 확인하지 못했습니다.", underlying: error)
+            failure.record()
+            AppErrorPresenter.present(title: "설정을 적용하지 못했습니다",
+                                      message: "기존 설정을 확인한 뒤 앱을 다시 실행해 주세요.", failure: failure)
+            NSApp.terminate(nil)
+        }
+    }
+
+    private func startMonitoring() {
+        observeAccountStates()
+        appUpdates.startAutomaticChecks()
         DiagnosticLogContext.recordCLIVersion()
         installWakeObserver()
         quotaResetNotifications.start()
+        updateNotices.start()
         lifecycleCoordinator.launch()
-        if preferences.persistenceError != nil { openSettings() }
+        if preferences.hasPendingConnections { settingsNavigation.selectedTab = .accounts }
+        if preferences.persistenceError != nil || preferences.hasPendingConnections { openSettings() }
         else { openAccountSetupIfNeeded() }
         Task { await sessionActivityMonitor.start() }
         quotaSnapshotCleanupTask = Task { [preferences] in
@@ -30,19 +66,13 @@ extension CodexQuotaMonitorAppDelegate {
         }
         synchronizeLaunchAtLoginStatus()
         quotaResetNotifications.refreshAuthorization()
-        do { try AppUpdateState.publishReadiness() }
-        catch {
-            let failure = AppOperationFailure(.updateReadiness, "업데이트 초기화 완료 신호를 기록하지 못했습니다.", underlying: error)
-            failure.record()
-            let message = failure.userMessage
-            FileHandle.standardError.write(Data((message + "\n").utf8))
-        }
         appUpdates.observeInstallationFailure()
     }
 
     /// 시스템 설정에서 앱으로 복귀할 때 자동실행 승인 상태 재확인
     func applicationDidBecomeActive(_ notification: Notification) {
         _ = notification
+        guard container.updateSettings?.isStagingUpdate != true else { return }
         synchronizeLaunchAtLoginStatus()
     }
 
@@ -71,6 +101,8 @@ extension CodexQuotaMonitorAppDelegate {
     private func stopBackgroundWork() {
         guard !terminating else { return }
         terminating = true
+        updateConfirmationTask?.cancel()
+        updateConfirmationTask = nil
         statesCancellable?.cancel()
         statesCancellable = nil
         quotaMonitoring.stop()
@@ -81,8 +113,11 @@ extension CodexQuotaMonitorAppDelegate {
         preferences.services.probes.cancelAll()
         preferences.services.tokens.invalidateAll()
         for store in preferences.services.statuses.values { store.cancel() }
+        serviceMenuTask?.cancel()
+        serviceMenuTask = nil
+        updateNotices.stop()
         appUpdates.cancel()
-        accountSetupModel?.cancelCheck()
+        accountSetupModel?.close()
         quotaSnapshotCleanupTask?.cancel()
         quotaSnapshotCleanupTask = nil
         if let wakeObserver {
@@ -94,11 +129,11 @@ extension CodexQuotaMonitorAppDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         DiagnosticLogContext.record(.appTerminating)
         stopBackgroundWork()
-        emptyAccountsPopover?.performClose(nil)
-        emptyAccountsPopover = nil
-        if let hiddenAccountsStatusItem {
-            NSStatusBar.system.removeStatusItem(hiddenAccountsStatusItem)
-            self.hiddenAccountsStatusItem = nil
+        servicePopover?.performClose(nil)
+        servicePopover = nil
+        if let serviceStatusItem {
+            NSStatusBar.system.removeStatusItem(serviceStatusItem)
+            self.serviceStatusItem = nil
         }
         activityToastCancellable?.cancel()
         activityToastCancellable = nil
@@ -121,12 +156,14 @@ extension CodexQuotaMonitorAppDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
+                guard let self, !self.terminating else { return }
+                self.appUpdates.check(force: false)
                 DiagnosticLogContext.record(.appWoke)
                 DiagnosticLogger.shared.maintain()
-                self?.preferences.cleanupQuotaSnapshots()
-                await self?.lifecycleCoordinator.wake(startupInProgress: self?.quotaMonitoring.isStarting == true)
-                if self?.quotaMonitoring.isStarting == false {
-                    await self?.resetTime.tick()
+                self.preferences.cleanupQuotaSnapshots()
+                await self.lifecycleCoordinator.wake(startupInProgress: self.quotaMonitoring.isStarting == true)
+                if self.quotaMonitoring.isStarting == false {
+                    await self.resetTime.tick()
                 }
             }
         }

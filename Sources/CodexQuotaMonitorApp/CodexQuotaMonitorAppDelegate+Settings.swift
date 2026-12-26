@@ -16,10 +16,10 @@ extension CodexQuotaMonitorAppDelegate {
         // Accessory apps can report `showSettingsWindow:` as handled without
         // actually presenting SwiftUI's Settings scene. Ring clicks therefore
         // use the concrete AppKit host directly and reuse it on later clicks.
-        if fallbackSettingsWindow == nil {
-            createFallbackSettingsWindow()
+        if let window = SettingsWindowPresentation.existing(system: systemSettingsWindow, fallback: fallbackSettingsWindow) {
+            SettingsWindowPresentation.show(window)
         } else {
-            fallbackSettingsWindow?.makeKeyAndOrderFront(nil)
+            createFallbackSettingsWindow()
         }
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -44,10 +44,14 @@ extension CodexQuotaMonitorAppDelegate {
     /// 목적: 설정 화면과 앱 위임자 저장·렌더 콜백 연결
     func makeSettingsView() -> some View {
         SettingsPreferencesHost(preferences: preferences) {
-            [weak self, probeRunner = container.probeRunner, launchAtLoginService, delivery = quotaResetNotifications.delivery, appUpdates] store in
+            [weak self, catalog = container.modelCatalog, launchAtLoginService, delivery = quotaResetNotifications.delivery, appUpdates, settingsNavigation] store in
             SettingsView(
                 connectionPreferences: store,
-                loadModelSlugs: { await probeRunner.bundledModelSlugs() },
+                onConfirmLegacy: { [weak self] index in
+                    guard let self else { return }
+                    self.applyAccountPaths(self.preferences.accountPaths, confirm: index)
+                },
+                loadCatalog: { await catalog.load($0, connections: $1, request: $2) },
                 refreshIntervalMinutes: Binding(
                     get: { [weak self] in self?.preferences.refreshIntervalMinutes ?? 5 },
                     set: { [weak self] value in self?.applyRefreshInterval(value) }
@@ -133,8 +137,9 @@ extension CodexQuotaMonitorAppDelegate {
                 ),
                 onConnectAccount: { [weak self] in self?.openAccountSetup() },
                 appUpdateStore: AnyView(AppUpdateSettingsSection(store: appUpdates)),
+                navigation: settingsNavigation,
                 canClean: { LegacyCleanup(home: $0) != nil },
-                clean: Self.cleanLegacyFiles
+                clean: { [weak self] home in self?.cleanLegacyFiles(home: home) }
             )
             .safeAreaInset(edge: .top) { StorageStatusView(preferences: store) }
         }
@@ -157,7 +162,8 @@ extension CodexQuotaMonitorAppDelegate {
     }
 
     /// 설정 화면의 경로 저장 후 서비스·표시 갱신 시작
-    func applyAccountPaths(_ paths: [String]) {
+    func applyAccountPaths(_ paths: [String], confirm: Int? = nil) {
+        let previous = preferences.slots
         if let message = preferences.duplicatePathError(paths) {
             AppErrorPresenter.present(title: "계정 경로를 확인해 주세요", message: message)
             return
@@ -165,17 +171,31 @@ extension CodexQuotaMonitorAppDelegate {
         var choices = [String: AccountProvider]()
         for (index, value) in paths.enumerated() where preferences.accountPaths.indices.contains(index) {
             let path = preferences.normalizedAccountPath(value)
-            guard !path.isEmpty, path != preferences.accountPaths[index] else { continue }
+            let pending = index == confirm && previous[index].pendingPath == path
+            guard !path.isEmpty, pending || path != preferences.accountPaths[index] else { continue }
+            guard preferences.validateAccountPath(path) == .valid else {
+                AppErrorPresenter.present(title: "계정 경로를 확인해 주세요", message: "폴더가 없거나 접근할 수 없습니다.")
+                return
+            }
             let matches = ProviderRegistry.detect(URL(fileURLWithPath: path))
-            guard matches.count > 1 else { continue }
+            if pending && matches.isEmpty {
+                AppErrorPresenter.present(title: "서비스를 확인하지 못했습니다",
+                                          message: "폴더 접근 권한과 로그인 상태를 확인하거나 다른 폴더를 선택해 주세요.")
+                return
+            }
+            guard pending || matches.count > 1 else { continue }
             let alert = NSAlert()
             alert.messageText = "연결할 서비스를 선택해 주세요"
             alert.informativeText = path
-            for provider in matches { alert.addButton(withTitle: provider.displayName) }
             alert.addButton(withTitle: "취소")
-            let choice = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            for provider in matches { alert.addButton(withTitle: provider.displayName) }
+            let choice = alert.runModal().rawValue - NSApplication.ModalResponse.alertSecondButtonReturn.rawValue
             guard matches.indices.contains(choice) else { return }
             choices[path] = matches[choice]
+        }
+        guard previous == preferences.slots else {
+            AppErrorPresenter.present(title: "계정 정보가 변경되었습니다", message: "현재 경로를 확인하고 다시 적용해 주세요.")
+            return
         }
         let accepted = paths.contains(where: { !$0.isEmpty })
             ? preferences.registerAccountPaths(paths, choices: choices) : preferences.updateAccountPaths(paths)
@@ -187,20 +207,15 @@ extension CodexQuotaMonitorAppDelegate {
         applySavedAccountPaths()
     }
 
-    /// 저장된 경로의 서비스 재구성·화면 반영 후 해당 가이드만 닫기
+    /// 저장된 경로의 서비스 재구성·화면 반영. 연결 결과 창은 사용자가 닫을 때까지 유지
     func applySavedAccountPaths() {
         let paths = preferences.accountPaths
-        let setupWindow = accountSetupWindow
         Task { @MainActor [weak self] in
             guard let self, self.preferences.accountPaths == paths else { return }
             await self.lifecycleCoordinator.reconfigure(paths: paths)
             guard self.preferences.accountPaths == paths else { return }
             self.render(states: self.accountStore.states)
-            if self.preferences.hasRegisteredAccounts {
-                if self.accountSetupWindow === setupWindow { setupWindow?.close() }
-            } else {
-                self.openAccountSetupIfNeeded()
-            }
+            if !self.preferences.hasRegisteredAccounts { self.openAccountSetupIfNeeded() }
         }
     }
 
@@ -277,7 +292,7 @@ extension CodexQuotaMonitorAppDelegate {
     private func presentLaunchAtLoginApproval() {
         let alert = NSAlert()
         alert.messageText = "로그인 시 자동 실행 승인"
-        alert.informativeText = "앱이 등록되었습니다. 시스템 설정 > 로그인 항목에서 승인해 주세요."
+        alert.informativeText = "앱이 등록되었습니다.\n시스템 설정에서 ‘로그인 항목’을 여세요.\n앱의 자동 실행을 승인하세요."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "로그인 항목 열기")
         alert.addButton(withTitle: "취소")
@@ -319,18 +334,24 @@ private struct StorageStatusView: View {
     @ObservedObject var preferences: PreferencesStore
 
     var body: some View {
-        if preferences.persistenceError != nil || preferences.cacheError != nil || preferences.tokenHistoryError != nil {
+        if preferences.persistenceError != nil || preferences.cacheError != nil || preferences.tokenHistoryError != nil || preferences.hasPendingConnections {
             VStack(alignment: .leading, spacing: 6) {
+                if preferences.hasPendingConnections {
+                    Text("이전 계정 폴더가 있습니다.\n계정 탭에서 서비스를 확인하세요.").foregroundStyle(.orange)
+                }
                 if let error = preferences.persistenceError {
                     Text(error).foregroundStyle(.red)
                     if preferences.settingsLoadFailed {
-                        Text("원본 설정을 보존했습니다. 손상된 설정을 복구한 뒤 앱을 다시 실행해 주세요.")
+                        Text("원본 설정을 보존했습니다.\n손상된 설정을 복구하세요.\n앱을 다시 실행하세요.")
                     }
                 }
                 if let error = preferences.cacheError {
                     Text(error).foregroundStyle(.orange)
-                    Button("캐시 정리 재시도") { preferences.cleanupQuotaSnapshots() }
-                        .buttonStyle(.appAction)
+                    Button(preferences.cacheRetryTitle) {
+                        preferences.retryCacheOperation()
+                    }
+                    .buttonStyle(.appAction)
+                    .disabled(preferences.restoringCache || preferences.retryingCache)
                 }
                 if let error = preferences.tokenHistoryError {
                     Text(error).foregroundStyle(.orange)
@@ -348,8 +369,12 @@ private struct StorageStatusView: View {
 }
 
 extension CodexQuotaMonitorAppDelegate {
-    /// 사용자가 확인한 목록만 복원하거나 삭제한다.
-    static func cleanLegacyFiles(home: URL) {
+    /// 사용자가 확인한 연결만 해제하고 원본을 별도로 보관한다.
+    private func cleanLegacyFiles(home: URL) {
+        let original = preferences.slots
+        guard preferences.accountConfigs.contains(where: {
+            $0.isConfigured && $0.provider.capabilities.legacyCleanup && $0.home == home
+        }) else { return }
         let alert = NSAlert()
         guard let cleanup = LegacyCleanup(home: home) else {
             alert.messageText = "정리할 수 있는 이전 버전 파일이 없습니다."
@@ -357,15 +382,25 @@ extension CodexQuotaMonitorAppDelegate {
             return
         }
         alert.messageText = "이전 버전 파일을 정리할까요?"
-        alert.informativeText = ([home.path, "목록에 있는 settings.json은 기존 설정으로 복원하고 나머지 파일은 삭제합니다."]
-            + cleanup.affectedFiles).joined(separator: "\n")
+        alert.informativeText = ([home.path, "이전 앱이 설정한 항목만 복원합니다.\n한도, 세션, 통계 파일은 그대로 둡니다."]
+            + cleanup.affectedFiles + ["원본 백업", cleanup.backupURL.path]).joined(separator: "\n")
         alert.addButton(withTitle: "취소")
         alert.addButton(withTitle: "정리")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         do {
+            guard preferences.slots == original else {
+                AppErrorPresenter.present(title: "계정 정보가 변경되었습니다", message: "계정 폴더를 확인한 뒤 다시 시도하세요.")
+                return
+            }
             try cleanup.apply(approved: true)
         }
-        catch { AppErrorPresenter.present(title: "정리를 완료하지 못했습니다", message: "파일과 설정 변경 여부를 확인해 주세요.") }
+        catch {
+            var message = "사용 중이거나 변경된 파일을 확인한 뒤 다시 시도하세요."
+            if FileManager.default.fileExists(atPath: cleanup.backupURL.path) {
+                message += "\n자동 복원이 끝나지 않았습니다.\n원본 백업을 확인하세요.\n\(cleanup.backupURL.path)"
+            }
+            AppErrorPresenter.present(title: "정리를 완료하지 못했습니다", message: message)
+        }
     }
 
 }
