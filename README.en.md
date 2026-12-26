@@ -1,88 +1,194 @@
 # LLM Quota Checker
 
-Check **remaining quotas and reset times for Codex, Claude, and Gemini** from the macOS menu bar or notch. Click an account to see its quota windows, token usage, and recent CLI sessions. LLM Quota Checker is an unofficial app.
+Check **remaining quotas and reset times for Codex, Claude, and Gemini** in the macOS menu bar.<br>
+Click an account to see token usage and recent CLI activity.
 
-[Download the latest release](https://github.com/jh-shi-n/llm_quota_checker/releases/latest) · [한국어](README.md) · [MIT license](LICENSE)
+[Download the app](https://github.com/jh-shi-n/llm_quota_checker/releases/latest) · [한국어](README.md) · [MIT license](LICENSE)
 
-<img src="assets/screenshots/quota-cluster.png" alt="Four notch styles showing rings, numbers with horizontal bars, numbers with vertical bars, and stacked numbers" width="424">
+<img src="assets/screenshots/quota-cluster.png" width="424" alt="Four notch styles with rings, horizontal bars, vertical bars, or stacked numbers">
 
-## Installation
+This unofficial app has a Korean interface. The screenshots use sample accounts.
 
-Requires **macOS 14 or later**. The release ZIP is for Apple silicon. On an Intel Mac, [build from source](#build-from-source).
+## Install the app
+
+- **Operating system** — macOS 14 or later
+- **Release ZIP** — Apple silicon Macs
+- **Intel Macs** — [Build from source](#build-from-source)
 
 1. Download `LLMQuotaChecker-<version>-macos-arm64.zip` from the [latest release](https://github.com/jh-shi-n/llm_quota_checker/releases/latest).
-2. Unzip the file, move `CodexQuotaChecker.app` to `/Applications`, and open it. The app appears as **LLM Quota Checker**.
-3. Sign in to the CLI for each service you want to use, then connect your accounts in the app.
+2. Unzip the file.
+3. Move `CodexQuotaChecker.app` to **Applications** (`/Applications`).
+4. Open **LLM Quota Checker** in Applications.
 
-The release build uses an ad hoc signature and has neither a Developer ID signature nor Apple notarization. If macOS blocks the first launch, verify the download source and follow [Apple’s guide to opening apps](https://support.apple.com/en-us/102445).
+The app uses an ad hoc signature. It has no Developer ID signature or Apple notarization.<br>
+If macOS blocks the app, verify the download source. See [Apple’s guide to opening apps](https://support.apple.com/en-us/102445).
 
 ## Connect accounts
 
-You can connect up to four accounts across all three services. On first launch, follow the setup guide. To add another account, open **Settings → Accounts → Account setup** (설정 → 계정 → 계정 연결 가이드).
+### 1. Sign in to each service
 
-| Service | CLI | How to connect |
-|---|---|---|
-| Codex | Codex CLI | Select the folder specified by `CODEX_HOME`. The default is `~/.codex`. |
-| Claude | Claude Code | Select the folder specified by `CLAUDE_CONFIG_DIR`. The default is `~/.claude`. |
-| Gemini | Antigravity CLI | Run `agy login`, then select **Gemini · 현재 agy 로그인 연결** to connect the current login. Only one Gemini account can be connected at a time. |
+Install the command-line tool (CLI) for each service you use.<br>
+Sign in through each CLI. For Gemini, run `agy login` in Terminal.
 
-For Codex and Claude, select the folder and click **Check connection** (연결 확인). For Gemini, the check starts automatically. Once you see the sign-in status and quota, click **Connect this account** (이 계정 연결).
-
-> We recommend using only one paid account per service on each device. Check each service’s terms of use.
-
-<details>
-<summary>Change account names, visibility, and display order</summary>
-
-In **Settings → Accounts**, edit names, show or hide accounts, and drag the handles to reorder them. Click **Apply names** (이름 적용) or press Enter to save name changes. Hidden accounts still receive quota checks and reset alerts.
-
-<img src="assets/screenshots/settings.png" alt="Accounts tab showing account folders, names, visibility, and display order" width="560">
-
-</details>
-
-## Check quotas and sessions
-
-Click an account in the menu bar or notch to open its details. Click **Refresh** (새로고침) in the upper right to update that account’s quotas and token usage.
-
-- **Quota windows** — The five-hour quota appears on the left and the weekly quota on the right. A dash (`—`) indicates unavailable data. Weekly limits for individual models appear below.
-- **Notch display** — In **Settings → Display** (설정 → 표시), choose a display style and set each slot to zero, one, or two decimal places. Rounding affects only the displayed values. Reset detection uses the original values.
-- **Linked CLIs** — In **Settings → Display → Active sessions**, turn on **Show linked CLIs** (연결된 CLI 표시). While account details are open, running child CLIs appear under their parent session. This feature uses session IDs and process relationships without collecting command arguments or conversation content.
-
-<details>
-<summary>Account details preview</summary>
-
-<img src="assets/screenshots/account-detail.png" alt="Account details showing quota windows and a grid of token usage over the last 24 weeks" width="640">
-
-</details>
-
-### Reset alerts and automatic Ping
-
-In **Settings → Quota** (설정 → 할당량), choose a refresh interval and how far in advance to receive reset alerts. Even with periodic refresh off, the app checks quotas at launch, when your Mac wakes, and at confirmed reset times. Allow notifications for the app in macOS to receive alerts.
-
-- **Set time** (시간 설정) and **Automatic Ping after reset** (초기화 후 자동 Ping) send model requests that consume quota. The service determines the reset time. Routine Gemini quota checks use `agy usage --json` without calling a model.
-- Automatic Ping applies to all connected Codex accounts. For Gemini, it uses a lightweight model under the current login. The app skips automatic Ping unless it can confirm that more than 10% of the weekly quota remains.
-- On supported Codex accounts, you can see how many reset credits remain and when they expire. Spending a credit requires confirmation and cannot be undone.
-
-### How token usage is counted
-
-The app groups usage by UTC date. Choose a weekly chart or a grid covering the last 24 weeks. Click the info button next to token usage to see how the app calculates totals and whether the latest lookup succeeded.
-
-| Service | What counts |
+| CLI installation guide | Account folder |
 |---|---|
-| Codex | The app uses server records first. If today’s total is zero or unavailable, it uses today’s local records from the connected folder. |
-| Claude | The app combines cached statistics and session records from the connected Claude folder. |
-| Gemini | The app counts only Gemini model activity recorded by Antigravity CLI on this Mac. It excludes Claude and GPT model usage. |
+| [Codex CLI](https://developers.openai.com/codex/cli) | `~/.codex` or the folder set in `CODEX_HOME` |
+| [Claude Code](https://code.claude.com/docs/en/quickstart) | `~/.claude` or the folder set in `CLAUDE_CONFIG_DIR` |
+| [Antigravity CLI](https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli) (Gemini) | `~/.gemini/antigravity-cli` |
 
-Local totals for Claude and Gemini exclude web activity and usage on other devices. If you switch accounts in the same folder, the totals may include records from the previous account.
+- Connect up to **four accounts** across all services.
+- Gemini supports one account at a time. It uses the current `agy` login.
+- For Gemini, select the folder for the current login. Selecting another folder cannot switch accounts.
+- Check the service terms before you use multiple paid accounts for one service.
 
-## Settings, cached data, and updates
+### 2. Select and connect accounts
 
-- **Storage** — The app stores settings in `config.json` and cached data in `app.sqlite` under `~/Library/Application Support/CodexQuotaMonitor/`.
-- **Gemini quotas** — On launch, the app restores cached quotas only after confirming that the current `agy` login matches the saved account. If you start offline, the app waits for that check before displaying quotas.
-- **App updates** — Open **Settings → General → App Update** (설정 → 일반 → 앱 업데이트) and click **Check for Updates** (업데이트 확인). When you click **Install Update and Restart** (업데이트 설치 후 재실행), the app verifies the ZIP against its detached signature (`.zip.sig`), installs the update, and restarts.
+1. Click **Select accounts** (계정 선택하기) on the first screen.
+2. Select one or more checkboxes.
+3. Check the folder for each account.
+4. If a path is incorrect, click **Choose folder** (폴더 선택) in that row.
+5. Click **Connect selected accounts** (선택한 계정 연결).
+6. Check for **Connected** (연결 완료) beside each account.
+7. Click **Get started** (시작하기).
+
+The app checks the selected accounts one at a time, from top to bottom.
+
+<img src="assets/screenshots/account-selection.png" width="580" alt="Checkboxes and folder buttons for three services above the Connect selected accounts button">
+
+<details>
+<summary>First screen and CLI installation links</summary>
+
+<img src="assets/screenshots/setup-guide.png" width="560" alt="Setup guide with supported services and the Select accounts button">
+
+</details>
+
+### 3. Resolve connection problems
+
+| Situation | Action |
+|---|---|
+| You clicked **Later** (나중에) or closed the guide | Click the menu bar icon → **Connect accounts** (계정 연결). |
+| A connection failed | Check the CLI login and folder. Click **Reconnect** (다시 연결) in the failed row. |
+| Only some accounts connected | Retry the failed accounts or start with the connected accounts. |
+| You need a second folder for a service | Click **Add account folder** (계정 폴더 추가) → Codex or Claude. |
+| A folder needs confirmation | Select **Settings → Accounts → Confirm service** (설정 → 계정 → 서비스 확인). |
+| All accounts are hidden | Click the menu bar icon → **Open settings → Accounts** (설정 열기 → 계정). Select the accounts to show. |
+
+For Codex and Claude, click **Save folder only** (폴더만 저장) if available to defer the check.<br>
+The app saves the folder and checks the quota on the next refresh.
+
+## Check quotas and activity
+
+- **Menu bar icon** — See accounts, automatic Ping status, and active tasks by service.
+- **Account indicator** — Click it to see remaining quotas, reset times, and active sessions.
+- **Refresh** (새로고침) — Check quotas and token usage again for that account.
+- **Dash** (`—`) — The service did not supply a value or the app has yet to retrieve it.
+
+<img src="assets/screenshots/service-menu.png" width="340" alt="Menu bar panel with accounts, activity, and automatic Ping status for Codex, Claude, and Gemini">
+
+<details>
+<summary>Account details and token counts</summary>
+
+<img src="assets/screenshots/account-detail.png" width="640" alt="Codex account with five-hour and weekly quotas, 24 weeks of token usage, and an active session">
+
+The app groups tokens by UTC date. Click the info button beside **Account token usage** (계정 토큰 사용량) to see the source.
+
+| Service | Source |
+|---|---|
+| Codex | The app uses server totals, including zero. It uses local records for the same account only if today’s total is missing. |
+| Claude | Cached statistics and session records in the connected folder. |
+| Gemini | Gemini model activity recorded by Antigravity CLI on this Mac. |
+
+Local totals for Claude and Gemini exclude web activity and usage on other devices.<br>
+If you switch accounts in the same folder, these totals can include records from the previous account.
+
+</details>
+
+## Settings
+
+Click the menu bar icon. Select **Open settings** (설정 열기).
+
+| Tab | Controls |
+|---|---|
+| **General** (일반) | App updates, launch at login |
+| **Accounts** (계정) | Setup guide, folders, visibility, names, display order |
+| **Quota** (할당량) | Refresh interval, reset alerts, Ping settings and models by service |
+| **Display** (표시) | Notch style, decimal places, token chart, linked CLIs |
+| **Notifications** (알림) | Permissions, test notification, activity notification duration |
+
+<details>
+<summary>Manage folders and display options</summary>
+
+**Settings → Accounts** (설정 → 계정)
+
+- To add an account, click **Account setup guide** (계정 연결 가이드).
+- Enter a name. Click **Apply names** (이름 적용).
+- Drag the handle on the right to move an account.
+- Hidden accounts still receive quota checks and reset alerts.
+- After you select a folder, click **Apply paths** (경로 적용).
+
+<img src="assets/screenshots/settings.png" width="520" alt="Accounts tab with folder paths, names, visibility checkboxes, and drag handles">
+
+**Settings → Display** (설정 → 표시)
+
+- Set the quota display to zero, one, or two decimal places for each account.
+- To see child CLIs, turn on **Active sessions → Show linked CLIs** (활성 세션 → 연결된 CLI 표시).
+- When you open account details, the app checks session IDs and process relationships.
+- This feature does not collect command arguments or conversation content.
+
+</details>
+
+### Reset alerts and Ping
+
+- Allow macOS notifications in **Settings → Notifications** (설정 → 알림).
+- Click **Test notification** (테스트 알림) to check delivery.
+- In **Quota → Advance reset alert** (할당량 → 초기화 사전 알림), select 3, 5, or 10 minutes before reset.
+- For alerts only, leave **Automatic Ping after reset** (초기화 후 자동 Ping) off.
+
+> **A Ping sends a model request.** Both manual and automatic requests use quota.<br>
+> Selecting a model or refreshing the list does not send a Ping.
+
+<details>
+<summary>Choose a model and use Ping for each service</summary>
+
+1. Go to **Settings → Quota → Reset time settings** (설정 → 할당량 → 초기화 시간 설정).
+2. Choose a **Model** (모델) for a connected service (Codex or Gemini).
+3. To send requests automatically, turn on **Automatic Ping after reset** (초기화 후 자동 Ping).
+
+- **Codex** — The settings apply to all connected Codex accounts.
+- **Gemini** — The settings apply to the current `agy` login.
+- **Model list** — Click the refresh button beside the model to read the list from the installed CLI.
+- **Automatic Ping** — The app must confirm that more than 10% of the weekly quota remains. If required quota data is missing, it skips the request.
+- **Manual Ping** — Click **Set time** (시간 설정) in account details. The service determines the reset time.
+- **Reset credits** — Only eligible Codex accounts support credits. You cannot undo a credit redemption.
+
+<img src="assets/screenshots/quota-settings.png" width="520" alt="Quota tab with refresh interval, advance reset alerts, and Codex and Gemini model selectors">
+
+</details>
+
+## Update the app
+
+1. Go to **Settings → General → App update** (설정 → 일반 → 앱 업데이트).
+2. Click **Check for updates** (업데이트 확인).
+3. If an update is available, click **Install update and restart** (업데이트 설치 후 재실행).
+
+While running, the app checks for updates once a day.<br>
+Before installation, it verifies the ZIP against its detached signature (`.zip.sig`).
+
+<details>
+<summary>Data on this Mac</summary>
+
+- Settings — `~/Library/Application Support/CodexQuotaMonitor/config.json`
+- Usage and quota cache — `~/Library/Application Support/CodexQuotaMonitor/app.sqlite`
+- Model lists — One file per service in `~/Library/Caches/CodexQuotaMonitor/`
+- List refresh — After 15 minutes, the app checks for models the next time you open the **Quota** tab.
+
+The app restores cached Gemini quotas only when the current login matches the saved account.
+
+</details>
 
 ## Build from source
 
-You’ll need a Swift 6.0-compatible toolchain, the macOS SDK, and Python 3. The packaging script checks module dependencies and runs the required tests. It then bundles the executable, icon, and resources and applies an ad hoc signature.
+Use a Swift 6.0-compatible toolchain, the macOS SDK, and Python 3.
 
 ```bash
 git clone https://github.com/jh-shi-n/llm_quota_checker.git
