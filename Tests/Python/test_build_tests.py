@@ -16,7 +16,10 @@ class BuildTests(unittest.TestCase):
     def test_selection_is_unique_and_version_scoped(self):
         extra = "NewFeatureTests/testRetry"
         with patch.object(build, "branch_tests", return_value=[extra, extra, build.CORE[0]]):
-            self.assertEqual(len(build.select_tests("0.8.3")), 31)
+            current = plistlib.loads((build.ROOT / "resource/Info.plist").read_bytes())["CFBundleShortVersionString"]
+            expected = list(dict.fromkeys(build.CORE + build.CHANGES[current]))
+            self.assertEqual(build.select_tests(current), expected + [extra])
+            self.assertEqual(build.select_tests(current, ci=True), expected)
             self.assertEqual(build.select_tests("next"), build.CORE + [extra])
             self.assertEqual(build.select_tests("next", core_only=True), build.CORE)
             self.assertEqual(build.select_tests("next", release=True), build.RELEASE)
@@ -61,6 +64,17 @@ final class AppStartupValidatorTests: XCTestCase {
             with self.subTest(line=line), patch.object(build.sys, "stdin", StringIO(optional + line)), \
                  redirect_stdout(StringIO()), redirect_stderr(StringIO()):
                 self.assertEqual(build.run_tests(["ExampleTests/testRequired"], ci=True), expected)
+
+    def test_gui_skip_requires_the_named_ci_environment_failure(self):
+        test = build.GUI_TEST
+        required = "Test Case '-[CodexQuotaMonitorTests.SampleTests testOther]' passed (0.01 seconds).\n"
+        skipped = f"Test Case '-[CodexQuotaMonitorTests.{test.replace('/', ' ')}]' skipped (0.01 seconds).\n"
+        reason = build.GUI_SKIP + "\n"
+        for lines, expected in ((reason + skipped, 0), (skipped, 1), (reason, 1),
+                                (reason + skipped * 2, 1), (reason + skipped.replace("skipped", "failed"), 1)):
+            with self.subTest(lines=lines), patch.object(build.sys, "stdin", StringIO(required + lines)), \
+                 redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                self.assertEqual(build.run_tests(["SampleTests/testOther", test], ci=True), expected)
 
     def test_exact_passes_are_required_even_if_swift_exits_successfully(self):
         tests = ["SampleTests/testFirst", "SampleTests/testSecond"]
