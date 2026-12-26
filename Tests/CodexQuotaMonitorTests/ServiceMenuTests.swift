@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import QuotaCore
 @testable import QuotaFeatures
@@ -21,7 +22,7 @@ final class ServiceMenuTests: XCTestCase {
     }
 
     private func account(_ slot: Slot) -> AccountSnapshot {
-        var state = AccountSnapshot(id: "C\(slot.index)", email: "private@example.com",
+        var state = AccountSnapshot(id: "C\(slot.index)", email: "user\(slot.index)@example.com",
                                     status: .normal, provider: slot.connection!.provider)
         state.connectionID = slot.connection!.id
         return state
@@ -46,7 +47,9 @@ final class ServiceMenuTests: XCTestCase {
             "C1": snapshot([session(operation: "File change")])
         ], pingEnabled: { $0 == .codex })
         XCTAssertEqual(state.sections.map(\.id), [.antigravity, .codex, .claude])
-        XCTAssertEqual(state.sections.map(\.pingText), ["끔", "켬", "미지원"])
+        XCTAssertEqual(state.sections.map(\.pingText), ["Off", "On", nil])
+        XCTAssertEqual(state.sections.flatMap(\.accounts).map(\.email),
+                       ["user3@example.com", "user4@example.com", "user1@example.com", "user2@example.com"])
         XCTAssertFalse(state.canAdd)
         XCTAssertTrue(state.hasAccounts)
         let entries = state.sections[1].accounts
@@ -54,12 +57,101 @@ final class ServiceMenuTests: XCTestCase {
         XCTAssertTrue(entries.allSatisfy(\.verified))
         XCTAssertNil(entries[0].activity)
         XCTAssertEqual(entries[1].activity, "현재 파일 수정 작업 진행 중")
-        XCTAssertFalse(String(describing: state).contains("private@example.com"))
+        XCTAssertFalse(String(describing: state).contains("/mock/"))
         XCTAssertFalse(String(describing: state).contains("Private"))
         let hidden = ServiceMenuState(slots: [entry(3, .antigravity, visible: false)] + slots.dropFirst(),
                                       states: states, snapshots: [:], pingEnabled: { _ in false })
         XCTAssertEqual(hidden.sections.map(\.id), [.codex, .claude])
+        XCTAssertFalse(hidden.sections.flatMap(\.accounts).contains { $0.email == "user3@example.com" })
         XCTAssertFalse(hidden.canAdd)
+    }
+
+    func testMenuOnlyShowsEmailForTheCurrentVerifiedLogin() {
+        let slot = entry(1, .codex)
+        func menu(_ state: AccountSnapshot?) -> ServiceMenuState {
+            ServiceMenuState(slots: [slot], states: [state].compactMap { $0 }, snapshots: [:],
+                             pingEnabled: { _ in false })
+        }
+        let original = menu(account(slot))
+        var updated = account(slot)
+        updated.email = "  New+work@example.com\n"
+        XCTAssertNotEqual(menu(updated), original)
+        XCTAssertEqual(menu(updated).sections[0].accounts[0].email, "New+work@example.com")
+        for missing: String? in [nil, "", "  \n"] {
+            updated.email = missing
+            let row = menu(updated).sections[0].accounts[0]
+            XCTAssertTrue(row.verified)
+            XCTAssertNil(row.email)
+            XCTAssertEqual(row.displayName, "계정 1")
+        }
+        var differentProvider = account(slot)
+        differentProvider.provider = .claude
+        var differentSlot = account(slot)
+        differentSlot.id = "C2"
+        var invalid: [AccountSnapshot?] = [nil, account(entry(1, .codex)), differentSlot, differentProvider]
+        for status: AccountStatus in [.loading, .offline, .loginRequired, .notConfigured, .codexNotFound, .timeout, .error] {
+            var state = account(slot)
+            state.status = status
+            invalid.append(state)
+        }
+        for state in invalid {
+            let row = menu(state).sections[0].accounts[0]
+            XCTAssertFalse(row.verified)
+            XCTAssertNil(row.email)
+            XCTAssertEqual(row.displayName, "계정 1")
+        }
+    }
+
+    func testMenuReadsPingOncePerSupportedServiceAndOmitsClaude() {
+        let slots = [entry(1, .claude), entry(2, .codex), entry(3, .codex), entry(4, .antigravity)]
+        for enabled in [true, false] {
+            var requested = [ProviderID]()
+            let state = ServiceMenuState(slots: slots, states: slots.map(account), snapshots: [:]) { provider in
+                requested.append(provider)
+                return enabled
+            }
+            XCTAssertEqual(requested, [.codex, .antigravity])
+            let label = enabled ? "On" : "Off"
+            XCTAssertEqual(state.sections.map(\.pingText), [nil, label, label])
+        }
+    }
+
+    @MainActor
+    func testMenuWrapsLongLoginsAndOmitsUnsupportedPingRow() {
+        func size(_ provider: ProviderID, email: String?) -> CGSize {
+            let slot = entry(1, provider)
+            var state = account(slot)
+            state.email = email
+            let menu = ServiceMenuState(slots: [slot], states: [state], snapshots: [:], pingEnabled: { _ in false })
+            let view = ConnectedServicesView(sections: menu.sections, canAdd: true, onConnect: {}, onSettings: {})
+            return NSHostingController(rootView: AnyView(view)).view.fittingSize
+        }
+        let short = size(.claude, email: "demo@example.com")
+        let supported = size(.codex, email: "demo@example.com")
+        let long = size(.claude, email: String(repeating: "m", count: 63) + "@example.com")
+        XCTAssertEqual(short.width, 340, accuracy: 1)
+        XCTAssertLessThan(short.height, 200)
+        XCTAssertEqual(long.width, short.width, accuracy: 1)
+        XCTAssertGreaterThan(long.height, short.height + 10)
+        XCTAssertGreaterThan(supported.height, short.height + 10)
+    }
+
+    @MainActor
+    func testMenuKeepsActionsReachableWithFourLongEmails() {
+        let slots = [entry(1, .claude), entry(2, .codex), entry(3, .antigravity), entry(4, .codex)]
+        let address = String(repeating: "m", count: 63) + "@"
+            + String(repeating: String(repeating: "m", count: 60) + ".", count: 3) + "org"
+        let states = slots.map { slot in
+            var state = account(slot)
+            state.email = address
+            return state
+        }
+        let menu = ServiceMenuState(slots: slots, states: states, snapshots: [:], pingEnabled: { _ in true })
+        XCTAssertEqual(menu.sections.flatMap(\.accounts).compactMap(\.email), Array(repeating: address, count: 4))
+        let view = ConnectedServicesView(sections: menu.sections, canAdd: menu.canAdd, onConnect: {}, onSettings: {})
+        let size = NSHostingController(rootView: AnyView(view)).view.fittingSize
+        XCTAssertEqual(size.width, 340, accuracy: 1)
+        XCTAssertLessThanOrEqual(size.height, 520)
     }
 
     func testOnlyVerifiedWorkingSessionsHaveActivityAndUnknownOperationsStayGeneric() {
