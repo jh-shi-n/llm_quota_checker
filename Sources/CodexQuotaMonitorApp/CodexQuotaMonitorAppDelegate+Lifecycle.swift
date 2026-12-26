@@ -115,7 +115,7 @@ extension CodexQuotaMonitorAppDelegate {
         for store in preferences.services.statuses.values { store.cancel() }
         updateNotices.stop()
         appUpdates.cancel()
-        accountSetupModel?.cancelCheck()
+        accountSetupModel?.close()
         quotaSnapshotCleanupTask?.cancel()
         quotaSnapshotCleanupTask = nil
         if let wakeObserver {

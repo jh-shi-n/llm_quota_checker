@@ -140,7 +140,7 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
     let sessionActivityDelivery: SessionActivityToastDeliveryGate
     var fallbackSettingsWindow: NSWindow?
     var accountSetupWindow: NSWindow?
-    var accountSetupModel: AccountSetupModel?
+    var accountSetupModel: AccountConnectionGuide?
     var statesCancellable: AnyCancellable?
     var activityToastCancellable: AnyCancellable?
     var wakeObserver: NSObjectProtocol?
@@ -297,6 +297,9 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
                 self.quotaMonitoring.networkChanged(available: available)
             }
         }
+        quotaMonitoring.onPathChange = { [weak self] state in
+            self?.accountSetupModel?.networkChanged(state)
+        }
         quotaMonitoring.onNetworkChange = { [weak self] available in
             guard let self else { return }
             if available {
@@ -309,7 +312,6 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
             self.container.activeProbes.removeAll()
             self.container.runningProbes.removeAll()
             self.preferences.services.probes.cancelAll()
-            if self.accountSetupModel?.phase == .checking { self.accountSetupModel?.cancelCheck() }
         }
 
         quotaMonitoring.onStartupFinished = { [weak self] in self?.resetTime.start() }
@@ -643,9 +645,10 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
             item.button?.image = AppBranding.menuBarIcon()
             item.button?.target = self
             item.button?.action = #selector(openEmptyAccountsInfo)
-            item.button?.toolTip = "LLM Quota Checker"
             hiddenAccountsStatusItem = item
         }
+        hiddenAccountsStatusItem?.button?.toolTip = preferences.hasRegisteredAccounts
+            ? "LLM Quota Checker 설정" : EmptyAccountsPresentation.connectMessage
         if let controller = emptyAccountsPopover?.contentViewController as? NSHostingController<EmptyAccountsView> {
             controller.rootView = makeEmptyAccountsView()
         }
@@ -653,15 +656,15 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
 
     /// 초기 등록 전 연결 가이드 또는 등록 완료 후 계정 상태 안내 표시
     @objc private func openEmptyAccountsInfo() {
-        if preferences.requiresAccountSetup {
-            openAccountSetupIfNeeded()
-            return
-        }
-        guard let button = hiddenAccountsStatusItem?.button else { return }
         if emptyAccountsPopover?.isShown == true {
             emptyAccountsPopover?.performClose(nil)
-            return
+        } else {
+            showEmptyAccountsInfo()
         }
+    }
+
+    func showEmptyAccountsInfo() {
+        guard let button = hiddenAccountsStatusItem?.button, emptyAccountsPopover?.isShown != true else { return }
         let popover = NSPopover()
         popover.behavior = .transient
         popover.contentViewController = NSHostingController(rootView: makeEmptyAccountsView())
@@ -677,6 +680,7 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
             self?.openAccountSetup()
         }) { [weak self] in
             self?.emptyAccountsPopover?.performClose(nil)
+            self?.settingsNavigation.selectedTab = .accounts
             self?.openSettings()
         }
     }

@@ -207,20 +207,15 @@ extension CodexQuotaMonitorAppDelegate {
         applySavedAccountPaths()
     }
 
-    /// 저장된 경로의 서비스 재구성·화면 반영 후 해당 가이드만 닫기
+    /// 저장된 경로의 서비스 재구성·화면 반영. 연결 결과 창은 사용자가 닫을 때까지 유지
     func applySavedAccountPaths() {
         let paths = preferences.accountPaths
-        let setupWindow = accountSetupWindow
         Task { @MainActor [weak self] in
             guard let self, self.preferences.accountPaths == paths else { return }
             await self.lifecycleCoordinator.reconfigure(paths: paths)
             guard self.preferences.accountPaths == paths else { return }
             self.render(states: self.accountStore.states)
-            if self.preferences.hasRegisteredAccounts {
-                if self.accountSetupWindow === setupWindow { setupWindow?.close() }
-            } else {
-                self.openAccountSetupIfNeeded()
-            }
+            if !self.preferences.hasRegisteredAccounts { self.openAccountSetupIfNeeded() }
         }
     }
 

@@ -7,6 +7,7 @@ import SwiftUI
 
 /// 계정 삭제와 표시 비활성화의 안내 문구 구분
 public struct EmptyAccountsPresentation: Equatable, Sendable {
+    public static let connectMessage = "계정을 연결해서 LLM 서비스의 사용량을 확인하세요"
     public static let appName = "LLM Quota Checker"
     public static let appDescription = "Codex·Claude·Gemini 계정의 남은 할당량과 초기화 시각을 메뉴 막대에서 확인하는 앱입니다."
     public let hasRegisteredAccounts: Bool
@@ -17,17 +18,17 @@ public struct EmptyAccountsPresentation: Equatable, Sendable {
     }
 
     public var message: String {
-        hasRegisteredAccounts ? "모든 계정이 비활성화되어 있습니다." : "현재 등록된 계정이 없습니다."
+        hasRegisteredAccounts ? "연결한 계정이 모두 숨겨져 있습니다." : Self.connectMessage
     }
 
     public var detail: String {
-        hasRegisteredAccounts ? "설정에서 표시할 계정을 활성화해 주세요." : "계정 연결을 눌러 사용할 계정을 등록해 주세요."
+        hasRegisteredAccounts ? "설정 → 계정에서 표시할 계정을 선택해 주세요." : "Codex · Claude · Antigravity (Gemini)"
     }
 }
 
 /// 메뉴 막대 아이콘에서 앱 용도 확인 후 설정을 여는 안내 화면
 public struct EmptyAccountsView: View {
-    public static let contentSize = CGSize(width: 340, height: 260)
+    public static let contentSize = CGSize(width: 340, height: 200)
     public let presentation: EmptyAccountsPresentation
     private let onOpenSettings: () -> Void
     private let onConnectAccount: () -> Void
@@ -47,13 +48,10 @@ public struct EmptyAccountsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(EmptyAccountsPresentation.appName)
                 .font(.headline)
-            Text(EmptyAccountsPresentation.appDescription)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             Divider()
             Text(presentation.message)
-                .font(.callout.weight(.medium))
+                .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
             Text(presentation.detail)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -67,7 +65,7 @@ public struct EmptyAccountsView: View {
                 }
             }
         }
-        .padding(20)
+        .padding(18)
         .frame(width: Self.contentSize.width)
     }
 }
