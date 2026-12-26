@@ -36,7 +36,7 @@ final class TokenUsageInformationButtonTests: XCTestCase {
         XCTAssertEqual(string(infoButton, "accessibilityRole"), "AXButton")
         try press(infoButton)
         try await assertPopoverText("토큰 사용량 안내", excluding: host)
-        try await assertPopoverText("당일 사용량: 서버 값을 우선 표기", excluding: host)
+        try await assertPopoverText("서버가 사용량을 0으로 보고하면 0을 표시합니다.", excluding: host)
         XCTAssertTrue(host.isVisible)
 
         try press(infoButton)

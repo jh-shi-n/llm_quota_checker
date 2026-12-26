@@ -44,14 +44,14 @@ extension CodexQuotaMonitorAppDelegate {
     /// 목적: 설정 화면과 앱 위임자 저장·렌더 콜백 연결
     func makeSettingsView() -> some View {
         SettingsPreferencesHost(preferences: preferences) {
-            [weak self, probeRunner = container.probeRunner, launchAtLoginService, delivery = quotaResetNotifications.delivery, appUpdates, settingsNavigation] store in
+            [weak self, catalog = container.modelCatalog, launchAtLoginService, delivery = quotaResetNotifications.delivery, appUpdates, settingsNavigation] store in
             SettingsView(
                 connectionPreferences: store,
                 onConfirmLegacy: { [weak self] index in
                     guard let self else { return }
                     self.applyAccountPaths(self.preferences.accountPaths, confirm: index)
                 },
-                loadModelSlugs: { await probeRunner.bundledModelSlugs() },
+                loadCatalog: { await catalog.load($0, connections: $1, request: $2) },
                 refreshIntervalMinutes: Binding(
                     get: { [weak self] in self?.preferences.refreshIntervalMinutes ?? 5 },
                     set: { [weak self] value in self?.applyRefreshInterval(value) }

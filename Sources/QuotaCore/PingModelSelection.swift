@@ -16,6 +16,28 @@ public enum PingModelSelection: Codable, Equatable, Sendable {
     }
 
     public static func isValid(_ slug: String) -> Bool {
-        slug.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"#, options: .regularExpression) != nil
+        slug.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z"#, options: .regularExpression) != nil
+    }
+}
+
+/// A fixed model carries its own opt-in. Older versions cannot safely infer that opt-in.
+public struct FixedPingModel: Codable, Equatable, Sendable {
+    public let slug: String
+    public let autoPing: Bool
+
+    public init(slug: String, autoPing: Bool) {
+        self.slug = slug
+        self.autoPing = autoPing
+    }
+}
+
+extension ProviderID {
+    /// Only Codex owns the original v3 pingModel and autoPing keys.
+    package var usesLegacyPingSettings: Bool { self == .codex }
+
+    public func acceptsPingModel(_ slug: String) -> Bool {
+        guard let descriptor, descriptor.capabilities.windowAnchorPing,
+              slug != PingModelSelection.automatic.identifier, PingModelSelection.isValid(slug) else { return false }
+        return descriptor.acceptsModel(slug)
     }
 }

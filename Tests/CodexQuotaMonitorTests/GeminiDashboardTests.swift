@@ -71,11 +71,24 @@ final class GeminiDashboardTests: XCTestCase {
         XCTAssertEqual(afterPing.primaryResetAt, now.addingTimeInterval(18_000))
     }
 
+    func testExplicitModelMustExistInTheFreshGeminiList() async {
+        let cli = GeminiCommandFixture()
+        let adapter = AntigravityAdapter(config: config, run: cli.run)
+        for name in ["gpt-sample", "gemini-removed", "gemini-4-neon-high\n"] {
+            let result = await adapter.ping(selection: .fixed(slug: name), expected: account)
+            XCTAssertEqual(result.failureCategory, .modelUnavailable)
+        }
+        let result = await adapter.ping(selection: .fixed(slug: "gemini-4-neon-high"), expected: account)
+        XCTAssertTrue(result.isSuccess)
+        XCTAssertEqual(result.commandMetadata.modelIdentifier, "gemini-4-neon-high")
+        XCTAssertEqual(AntigravityAdapter.availableModels(Data("gemini-a\ngemini-a\ngemini-b-orchestrator\nclaude-low\ngemini-b".utf8)), ["gemini-a", "gemini-b"])
+    }
+
     func testPingUsesOnlyAvailableGeminiModelAndChecksLoginOnBothSides() async throws {
         let cli = GeminiCommandFixture()
         let adapter = AntigravityAdapter(config: config, run: cli.run)
         let anchor = try XCTUnwrap(adapter.windowAnchor)
-        let result = await anchor.ping(selection: .fixed(slug: "gpt-sample"), expected: account)
+        let result = await anchor.ping(selection: .automatic, expected: account)
         XCTAssertTrue(result.isSuccess)
         XCTAssertEqual(result.usage?.totalTokens, 24)
         XCTAssertEqual(result.commandMetadata.modelIdentifier, "gemini-4-hydrogen-low")

@@ -24,6 +24,14 @@ enum CodexQuotaMonitorEntryPoint {
         if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--claude-quota-capture" {
             return
         }
+        #if DEBUG
+        if CommandLine.arguments.dropFirst() == ["--verify-package"] {
+            do { try AppStartupValidator.validate() } catch { exit(EXIT_FAILURE) }
+            guard AppBranding.menuBarIcon()?.isTemplate == true else { exit(EXIT_FAILURE) }
+            print("pid=\(ProcessInfo.processInfo.processIdentifier) build=\(Bundle.main.infoDictionary?["CFBundleVersion"] ?? "")")
+            return
+        }
+        #endif
         DiagnosticLogContext.destination.sink = DiagnosticLogger.shared
         do { try AppStartupValidator.validate() }
         catch {
@@ -583,8 +591,7 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         guard let anchor = container.sources.adapter(for: config)?.windowAnchor else {
             return AccountDashboardDefaults.unavailableProbe(accountID: account.id, category: .notConfigured)
         }
-        let selection: PingModelSelection = config.provider.capabilities.pingPolicy == .selectableModel
-            ? preferences.pingModel : .automatic
+        let selection = preferences.pingModel(for: config.provider)
         let task = Task {
             await anchor.ping(selection: selection, expected: before)
         }

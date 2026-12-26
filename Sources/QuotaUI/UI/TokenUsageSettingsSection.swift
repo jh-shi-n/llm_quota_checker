@@ -20,9 +20,9 @@ struct TokenUsageSettingsSection: View {
                 Text("6개월").tag(6)
                 Text("1년").tag(12)
             }
-            Text("서버 사용량을 우선 표시합니다. 오늘 내역이 없으면 연결 계정의 로컬 사용량으로 보완합니다. 잔디는 최근 24주를 표시합니다.")
+            Text("서버 사용량을 우선 표시합니다.\n오늘 값이 없을 때만 이 Mac의 기록을 사용합니다.\n잔디 차트에는 최근 24주가 표시됩니다.")
                 .font(.caption).foregroundStyle(.secondary)
-            Text("날짜는 UTC를 기준으로 표시하며, 미제공 날짜는 0과 구분합니다. 로컬 기록은 서버의 누적·일 최대 수치를 바꾸지 않습니다.")
+            Text("날짜 기준은 UTC입니다.\n기록이 없는 날은 사용량이 0인 날과 구분합니다.\n로컬 기록은 서버의 누적값과 일 최대값에 포함하지 않습니다.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

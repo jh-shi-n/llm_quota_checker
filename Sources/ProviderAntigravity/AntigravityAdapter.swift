@@ -3,6 +3,7 @@ import QuotaCore
 import QuotaInfrastructure
 
 public struct AntigravityAdapter: ProviderAdapter {
+    public static func executableURL() -> URL? { AntigravityCLI.executableURL() }
     package static func matches(_ executable: String) -> Bool { executable.hasSuffix("/agy") }
 
     public let config: AccountConfig
@@ -137,13 +138,19 @@ public struct AntigravityAdapter: ProviderAdapter {
 enum AntigravityCLI {
     enum Failure: Error { case missing, login, timeout, invalid, command }
 
+    static func executableURL() -> URL? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let env = ProcessInfo.processInfo.environment
+        return CLIPathDiscovery.locate(name: "agy", pathEnvironment: env["PATH"],
+            candidatePaths: [home.appendingPathComponent(".local/bin/agy"),
+                URL(fileURLWithPath: "/opt/homebrew/bin/agy"), URL(fileURLWithPath: "/usr/local/bin/agy")],
+            homeDirectory: home)
+    }
+
     static func process(_ arguments: [String], workspace: URL) throws -> Process {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let env = ProcessInfo.processInfo.environment
-        guard let executable = CLIPathDiscovery.locate(name: "agy", pathEnvironment: env["PATH"],
-            candidatePaths: [home.appendingPathComponent(".local/bin/agy"),
-                URL(fileURLWithPath: "/opt/homebrew/bin/agy"), URL(fileURLWithPath: "/usr/local/bin/agy")],
-            homeDirectory: home) else { throw Failure.missing }
+        guard let executable = executableURL() else { throw Failure.missing }
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments

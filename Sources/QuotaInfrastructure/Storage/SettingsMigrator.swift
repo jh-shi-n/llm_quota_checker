@@ -27,6 +27,7 @@ struct SettingsRecord: Codable, Equatable {
     let tokenUsageOptions: TokenUsageOptions?
     let automaticResetPingEnabled: Bool?
     let automaticPingProviders: [String]?
+    let fixedModels: [String: FixedPingModel]?
     let automaticRefreshEnabled: Bool?
     let notchDisplayStyle: String?
     let pingModel: PingModelSelection?
@@ -51,7 +52,10 @@ struct SettingsRecord: Codable, Equatable {
         launchAtLogin = settings.launchAtLogin
         tokenUsageOptions = settings.tokenUsageOptions
         automaticResetPingEnabled = settings.automaticResetPingEnabled
-        automaticPingProviders = settings.automaticPingProviders
+        // 0.8.3 cannot select fixed Gemini models. Never let it send with an unintended automatic model.
+        fixedModels = settings.fixedModels
+        let compatible = settings.automaticPingProviders?.filter { settings.fixedModels?[$0] == nil }
+        automaticPingProviders = compatible?.isEmpty == true ? nil : compatible
         automaticRefreshEnabled = settings.automaticRefreshEnabled
         notchDisplayStyle = settings.notchDisplayStyle
         pingModel = settings.pingModel
@@ -65,6 +69,7 @@ struct SettingsRecord: Codable, Equatable {
             let autoPing: Bool?
             let pingModel: PingModelSelection?
             let automaticPingProviders: [String]?
+            let fixedModels: [String: FixedPingModel]?
         }
         struct Display: Codable {
             let notchStyle: String?
@@ -117,6 +122,7 @@ struct SettingsRecord: Codable, Equatable {
         refreshIntervalMinutes = record.refresh.intervalMinutes
         automaticResetPingEnabled = record.resetTime.autoPing
         automaticPingProviders = record.resetTime.automaticPingProviders
+        fixedModels = record.resetTime.fixedModels
         resetReminderMinutes = record.resetTime.reminderMinutes
         pingModel = record.resetTime.pingModel
         notchDisplayStyle = record.display.notchStyle
@@ -137,7 +143,7 @@ struct SettingsRecord: Codable, Equatable {
             schemaVersion: schemaVersion, slots: slots,
             refresh: .init(automatic: automaticRefreshEnabled, intervalMinutes: refreshIntervalMinutes),
             resetTime: .init(reminderMinutes: resetReminderMinutes, autoPing: automaticResetPingEnabled,
-                             pingModel: pingModel, automaticPingProviders: automaticPingProviders),
+                             pingModel: pingModel, automaticPingProviders: automaticPingProviders, fixedModels: fixedModels),
             display: .init(notchStyle: notchDisplayStyle, linkedSessions: linkedSessions, showNames: showAccountLabels,
                            tokenChart: tokenUsageOptions?.displayMode.rawValue,
                            tokenRangeMonths: tokenUsageOptions?.displayRangeMonths, weeklyStyle: tokenUsageOptions?.chartStyle),
@@ -175,7 +181,7 @@ struct SettingsRecord: Codable, Equatable {
             quotaDecimalPlaces: places.isEmpty ? nil : places,
             tokenUsageOptions: tokenUsageOptions, automaticResetPingEnabled: automaticResetPingEnabled,
             automaticPingProviders: automaticPingProviders,
-            automaticRefreshEnabled: automaticRefreshEnabled, notchDisplayStyle: notchDisplayStyle, pingModel: pingModel)
+            automaticRefreshEnabled: automaticRefreshEnabled, notchDisplayStyle: notchDisplayStyle, pingModel: pingModel, fixedModels: fixedModels)
         return AppConfigurationDocument(schemaVersion: 3,
             installation: InstallationHistory(hasRegisteredAccount: hasRegisteredAccount, firstAccountRegisteredAt: firstAccountRegisteredAt),
             settings: payload, slots: ordered.map { Slot(index: $0.index, connection: $0.connection, pendingPath: $0.pendingPath) },

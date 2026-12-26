@@ -166,12 +166,10 @@ public struct SettingsView: View {
     private let onConnectAccount: () -> Void
     private var onConfirmLegacy: (Int) -> Void = { _ in }
     private var connectionPreferences: PreferencesStore?
-    private var loadModelSlugs: @Sendable () async -> [String] = { [] }
+    private var loadCatalog: PingCatalogLoader = { _, _, _ in .init([], stale: true) }
     @State private var legacyHomes = Set<URL>()
     @State private var cleanupRevision = 0
     private struct LegacyScan: Equatable { let folders: [URL]; let revision: Int }
-    @State private var modelDraft = ""
-    @State private var modelSlugs = [String]()
     private let appUpdateStore: AnyView?
     private let canClean: @Sendable (URL) -> Bool
     private let clean: @MainActor (URL) -> Void
@@ -182,7 +180,7 @@ public struct SettingsView: View {
     public init(
         connectionPreferences: PreferencesStore? = nil,
         onConfirmLegacy: @escaping (Int) -> Void = { _ in },
-        loadModelSlugs: @escaping @Sendable () async -> [String] = { [] },
+        loadCatalog: @escaping PingCatalogLoader = { _, _, _ in .init([], stale: true) },
         refreshIntervalMinutes: Binding<Int>,
         accountPaths: Binding<[String]>,
         launchAtLogin: Binding<Bool>,
@@ -219,7 +217,7 @@ public struct SettingsView: View {
         self._resetReminderMinutes = resetReminderMinutes
         self.connectionPreferences = connectionPreferences
         self.onConfirmLegacy = onConfirmLegacy
-        self.loadModelSlugs = loadModelSlugs
+        self.loadCatalog = loadCatalog
         self._accountPaths = accountPaths
         self._launchAtLogin = launchAtLogin
         self.launchAtLoginService = launchAtLoginService
@@ -634,56 +632,17 @@ public struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        if let preferences = connectionPreferences,
-           preferences.slots.contains(where: {
-               guard let capabilities = $0.connection?.provider.capabilities else { return false }
-               return capabilities.windowAnchorPing && capabilities.pingPolicy == .selectableModel
-           }) {
-            Section("Codex 초기화 시간 설정") {
-                Toggle(Self.automaticPingLabel, isOn: Binding(
-                    get: { preferences.automaticResetPingEnabled },
-                    set: { preferences.updateAutomaticResetPing($0) }
-                ))
-                Text("모든 Codex 계정에 적용되며 실제 사용량이 발생합니다.").font(.caption).foregroundStyle(.secondary)
-                let slug = modelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                let luna = modelSlugs.filter { $0.lowercased().contains("luna") }
-                HStack {
-                    TextField("최신 Luna 자동 선택", text: $modelDraft)
-                    if !luna.isEmpty {
-                        Menu("Luna 목록") {
-                            ForEach(luna, id: \.self) { slug in
-                                Button(slug) { modelDraft = slug }
-                            }
-                        }.fixedSize()
-                    }
-                    Button("적용") { preferences.updatePingModel(modelDraft) }
-                        .disabled(!slug.isEmpty && !PingModelSelection.isValid(slug))
-                    Button("자동") { modelDraft = ""; preferences.updatePingModel("") }
-                }
-                .onAppear { if case .fixed(let slug) = preferences.pingModel { modelDraft = slug } }
-                .task(id: navigation.selectedTab) {
-                    guard navigation.selectedTab == .quota else { return }
-                    let slugs = await loadModelSlugs()
-                    if !Task.isCancelled { modelSlugs = slugs }
-                }
-                if !slug.isEmpty && !modelSlugs.isEmpty && !modelSlugs.contains(slug) {
-                    Text("최근 CLI 카탈로그에 없는 모델입니다.").font(.caption).foregroundStyle(.orange)
-                }
-                Text("직접 입력한 모델이 CLI 카탈로그에 없으면 Ping을 보내지 않습니다.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
         if let preferences = connectionPreferences {
-            ForEach(ProviderRegistry.providers.filter { descriptor in
-                descriptor.capabilities.windowAnchorPing && descriptor.capabilities.pingPolicy == .automaticModel
-                    && preferences.slots.contains { $0.connection?.provider == descriptor.id }
-            }, id: \.id) { descriptor in
-                Section("\(descriptor.displayName) 초기화 시간 설정") {
-                    Toggle(Self.automaticPingLabel, isOn: Binding(
-                        get: { preferences.automaticPingEnabled(for: descriptor.id) },
-                        set: { preferences.updateAutomaticResetPing($0, for: descriptor.id) }
-                    ))
-                    Text("현재 로그인한 계정의 경량 모델로 한 번 요청합니다. 실제 토큰을 사용하며 주간 잔량이 10% 이하이거나 잔량 미확인 시 건너뜁니다.")
+            let services = ProviderRegistry.providers.filter { item in
+                item.capabilities.windowAnchorPing && preferences.slots.contains { $0.connection?.provider == item.id }
+            }
+            if !services.isEmpty {
+                Section("초기화 시간 설정") {
+                    ForEach(services, id: \.id) { item in
+                        PingModelSettings(service: item.id, preferences: preferences,
+                                          active: navigation.selectedTab == .quota, load: loadCatalog)
+                    }
+                    Text("모델을 선택해도 요청을 보내지 않습니다.\nPing은 실제 한도를 사용합니다.\n주간 잔량이 10% 이하이거나 잔량을 확인할 수 없으면 자동 전송하지 않습니다.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

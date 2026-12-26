@@ -11,6 +11,19 @@ final class AppContainer {
     var activeProbes: [String: Task<UsageWindowProbeResult, Never>] = [:]
     var runningProbes: [String: UUID] = [:]
     let probeRunner = UsageWindowProbeLiveProcessRunner(catalogCache: ModelCatalogCache())
+    lazy var modelCatalog = PingModelCatalogCache(executable: { id in
+        switch id {
+        case .codex: CodexLocator().locate()
+        case .antigravity: AntigravityAdapter.executableURL()
+        default: nil
+        }
+    }, fetch: { [probeRunner] id in
+        switch id {
+        case .codex: await probeRunner.bundledModelSlugs(refresh: true)
+        case .antigravity: await AntigravityAdapter.modelSlugs()
+        default: []
+        }
+    })
     let sources: SessionSources
     let disconnect: [ProviderID: @Sendable () -> Void]
     let claude = ClaudeQuotaService()

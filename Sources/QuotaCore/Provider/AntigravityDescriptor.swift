@@ -8,7 +8,8 @@ extension ProviderDescriptor {
                             serviceStatusURL: URL(string: "https://aistudio.google.com/status"),
                             usesCurrentLogin: true, resetClock: .fixed, badgeTint: .blue, serviceName: "Gemini",
                             pingPolicy: .automaticModel),
-        plan: AntigravityPlanCatalog.lookup
+        plan: AntigravityPlanCatalog.lookup,
+        acceptsModel: { $0.hasPrefix("gemini-") && $0.count > 7 && !$0.lowercased().contains("orchestrator") }
     ) { $0.isCurrentHome(".gemini/antigravity-cli") }
 }
 

@@ -28,7 +28,7 @@ public final class PreferencesStore: ObservableObject {
     @Published public private(set) var resetReminderMinutes: Int
     /// 초기화 감지 이후 최소 Ping 자동 전송 여부; 기본 미사용
     @Published public private(set) var automaticResetPingEnabled: Bool
-    @Published private var automaticPingProviders = Set<String>()
+    @Published private var providerPings = ProviderPingPreferences()
     @Published public private(set) var automaticRefreshEnabled: Bool
     public var onAutomaticRefreshChanged: (@MainActor (Bool) -> Void)?
     // Drafts are scoped to a synchronous edit. Only a successful save publishes slots.
@@ -86,12 +86,34 @@ public final class PreferencesStore: ObservableObject {
     public var onAutomaticResetPingChanged: (@MainActor (Bool) -> Void)?
 
     @Published public private(set) var pingModel = PingModelSelection.automatic
+    public func pingModel(for provider: ProviderID) -> PingModelSelection {
+        provider.usesLegacyPingSettings ? pingModel : providerPings.model(for: provider)
+    }
+
     public func updatePingModel(_ value: String) {
         let slug = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !settingsLoadFailed, slug.isEmpty || PingModelSelection.isValid(slug) else { return }
+        updatePingModel(PingModelSelection(identifier: slug), for: .codex)
+    }
+
+    @discardableResult
+    public func updatePingModel(_ selection: PingModelSelection, for provider: ProviderID) -> Bool {
+        guard !settingsLoadFailed, provider.capabilities.windowAnchorPing else { return false }
+        if case .fixed(let slug) = selection, !provider.acceptsPingModel(slug) { return false }
+        guard selection != pingModel(for: provider) else { return true }
         let previous = pingModel
-        pingModel = PingModelSelection(identifier: slug)
-        if !persist() { pingModel = previous }
+        let previousProviders = providerPings
+        if provider.usesLegacyPingSettings {
+            pingModel = selection
+        } else {
+            let enabled = automaticPingEnabled(for: provider)
+            providerPings.update(selection, enabled: enabled, for: provider)
+        }
+        guard persist() else {
+            pingModel = previous
+            providerPings = previousProviders
+            return false
+        }
+        return true
     }
 
     @Published public private(set) var slots: [Slot] = []
@@ -252,9 +274,15 @@ public final class PreferencesStore: ObservableObject {
             settingsLoadFailed = true
             persistenceError = loadError
         }
-        pingModel = savedSettings?.pingModel ?? .automatic
+        let invalidLegacyModel: Bool
+        if case .fixed(let slug) = savedSettings?.pingModel {
+            invalidLegacyModel = !ProviderID.codex.acceptsPingModel(slug)
+        } else {
+            invalidLegacyModel = false
+        }
+        if !invalidLegacyModel { pingModel = savedSettings?.pingModel ?? .automatic }
         if loadError == nil {
-            automaticPingProviders = Set(savedSettings?.automaticPingProviders ?? [])
+            providerPings = ProviderPingPreferences(savedSettings)
             quotaDecimalPlaces = (savedSettings?.quotaDecimalPlaces ?? [:]).filter {
                 Self.stableAccountIDs.contains($0.key) && (1...2).contains($0.value)
             }
@@ -275,7 +303,7 @@ public final class PreferencesStore: ObservableObject {
         self.resetReminderMinutes = Self.normalizedResetReminderMinutes(
             readSetting(Keys.resetReminderMinutes) as? Int ?? 5
         )
-        self.automaticResetPingEnabled = readSetting(Keys.automaticResetPingEnabled) as? Bool ?? false
+        self.automaticResetPingEnabled = !invalidLegacyModel && (readSetting(Keys.automaticResetPingEnabled) as? Bool ?? false)
         self.automaticRefreshEnabled = readSetting(Keys.automaticRefreshEnabled) as? Bool ?? true
 
         let rawPaths = readSetting(Keys.accountPaths)
@@ -606,7 +634,7 @@ public final class PreferencesStore: ObservableObject {
         guard !settingsLoadFailed else { return }
         let previous = automaticResetPingEnabled
         automaticResetPingEnabled = enabled
-        guard persist() else { return }
+        guard persist() else { automaticResetPingEnabled = previous; return }
         if previous != automaticResetPingEnabled {
             onAutomaticResetPingChanged?(automaticResetPingEnabled)
         }
@@ -615,18 +643,17 @@ public final class PreferencesStore: ObservableObject {
     /// A pre-existing opt-in for the configurable model must not authorize another provider.
     public func automaticPingEnabled(for provider: ProviderID) -> Bool {
         guard provider.capabilities.windowAnchorPing else { return false }
-        return provider.capabilities.pingPolicy == .selectableModel
-            ? automaticResetPingEnabled : automaticPingProviders.contains(provider.rawValue)
+        return provider.usesLegacyPingSettings ? automaticResetPingEnabled : providerPings.enabled(for: provider)
     }
 
     public func updateAutomaticResetPing(_ enabled: Bool, for provider: ProviderID) {
         guard !settingsLoadFailed, provider.capabilities.windowAnchorPing else { return }
-        if provider.capabilities.pingPolicy == .selectableModel { return updateAutomaticResetPing(enabled) }
+        if provider.usesLegacyPingSettings { return updateAutomaticResetPing(enabled) }
         guard automaticPingEnabled(for: provider) != enabled else { return }
-        let previous = automaticPingProviders
-        if enabled { automaticPingProviders.insert(provider.rawValue) }
-        else { automaticPingProviders.remove(provider.rawValue) }
-        guard persist() else { automaticPingProviders = previous; return }
+        let previous = providerPings
+        let selection = providerPings.model(for: provider)
+        providerPings.update(selection, enabled: enabled, for: provider)
+        guard persist() else { providerPings = previous; return }
         onAutomaticResetPingChanged?(enabled)
     }
 
@@ -943,8 +970,9 @@ public final class PreferencesStore: ObservableObject {
             accountDisplayNames: accountDisplayNames, quotaDecimalPlaces: quotaDecimalPlaces.isEmpty ? nil : quotaDecimalPlaces,
             tokenUsageOptions: tokenUsageOptions,
             automaticResetPingEnabled: automaticResetPingEnabled,
-            automaticPingProviders: automaticPingProviders.isEmpty ? nil : automaticPingProviders.sorted(),
-            automaticRefreshEnabled: automaticRefreshEnabled, notchDisplayStyle: notchDisplayStyle.rawValue, pingModel: pingModel)
+            automaticPingProviders: providerPings.automaticProviders,
+            automaticRefreshEnabled: automaticRefreshEnabled, notchDisplayStyle: notchDisplayStyle.rawValue, pingModel: pingModel,
+            fixedModels: providerPings.fixedModels)
     }
 
     /// 인코딩 실패 시 직전 정상 설정 복원
@@ -959,7 +987,7 @@ public final class PreferencesStore: ObservableObject {
         refreshIntervalMinutes = value.refreshIntervalMinutes
         resetReminderMinutes = value.resetReminderMinutes
         automaticResetPingEnabled = value.automaticResetPingEnabled ?? false
-        automaticPingProviders = Set(value.automaticPingProviders ?? [])
+        providerPings = ProviderPingPreferences(value)
         automaticRefreshEnabled = value.automaticRefreshEnabled ?? true
         activityNotificationDurationSeconds = value.activityNotificationDurationSeconds
         notchDisplayStyle = NotchDisplayStyle(rawValue: value.notchDisplayStyle ?? "") ?? .ring

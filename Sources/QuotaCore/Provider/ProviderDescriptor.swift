@@ -33,11 +33,13 @@ public struct ProviderDescriptor: Sendable {
     public let environmentKey: String
     public let capabilities: ProviderCapabilities
     public let plan: @Sendable (String) -> (String, PlanTier.Rank)?
+    public let acceptsModel: @Sendable (String) -> Bool
     public let matches: @Sendable (AccountHomeReader) -> Bool
 
     public init(_ id: ProviderID, name: String, folder: String, environmentKey: String,
                 capabilities: ProviderCapabilities,
                 plan: @escaping @Sendable (String) -> (String, PlanTier.Rank)? = { _ in nil },
+                acceptsModel: @escaping @Sendable (String) -> Bool = { _ in true },
                 matches: @escaping @Sendable (AccountHomeReader) -> Bool) {
         self.id = id
         self.displayName = name
@@ -45,6 +47,7 @@ public struct ProviderDescriptor: Sendable {
         self.environmentKey = environmentKey
         self.capabilities = capabilities
         self.plan = plan
+        self.acceptsModel = acceptsModel
         self.matches = matches
     }
 }
