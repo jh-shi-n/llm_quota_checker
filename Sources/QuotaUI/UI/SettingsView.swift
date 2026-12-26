@@ -27,6 +27,7 @@ public enum SettingsWindowPresentationPolicy {
 /// 목적: 호출자 바인딩을 통해 계정 표시와 앱 설정을 편집하는 화면
 public struct SettingsView: View {
     public static let footerText = "OpenAI, Anthropic 및 Google과 제휴 관계가 없는 비공식 독립 프로젝트입니다."
+    public static let automaticPingLabel = "초기화 후 자동 Ping"
     public static let refreshSectionTitle = "새로고침"
     public static let activitySectionTitle = "활동 알림"
     public static let quotaResetNotificationSectionTitle = "할당량 초기화 알림"
@@ -601,7 +602,7 @@ public struct SettingsView: View {
                return capabilities.windowAnchorPing && capabilities.pingPolicy == .selectableModel
            }) {
             Section("Codex 초기화 시간 설정") {
-                Toggle("초기화 후 자동 Ping", isOn: Binding(
+                Toggle(Self.automaticPingLabel, isOn: Binding(
                     get: { preferences.automaticResetPingEnabled },
                     set: { preferences.updateAutomaticResetPing($0) }
                 ))
@@ -640,7 +641,7 @@ public struct SettingsView: View {
                     && preferences.slots.contains { $0.connection?.provider == descriptor.id }
             }, id: \.id) { descriptor in
                 Section("\(descriptor.displayName) 초기화 시간 설정") {
-                    Toggle("초기화 후 자동 Ping", isOn: Binding(
+                    Toggle(Self.automaticPingLabel, isOn: Binding(
                         get: { preferences.automaticPingEnabled(for: descriptor.id) },
                         set: { preferences.updateAutomaticResetPing($0, for: descriptor.id) }
                     ))

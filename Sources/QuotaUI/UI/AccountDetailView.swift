@@ -132,24 +132,7 @@ public struct AccountDetailView: View {
     }
 
     /// 서비스별 고정 색상의 독립 배지 표시
-    private var serviceBadge: some View {
-        Text(account.provider.displayName)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(Color.black)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(serviceTint))
-            .fixedSize()
-            .accessibilityLabel("사용 중인 서비스: \(account.provider.displayName)")
-    }
-
-    private var serviceTint: Color {
-        switch account.provider.capabilities.badgeTint {
-        case .white: .white
-        case .orange: .orange
-        case .blue: Color(red: 0.56, green: 0.78, blue: 1)
-        }
-    }
+    private var serviceBadge: some View { ServiceBadge(provider: account.provider) }
 
     /// 계정 정보와 버튼에 인접한 조회 시각·상태의 2행 표시
     private var header: some View {

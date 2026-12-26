@@ -363,6 +363,37 @@ final class SessionActivityMonitorTests: XCTestCase {
         XCTAssertEqual(configuredSnapshot?.state, .empty)
     }
 
+    func testMenuRejectsOldSnapshotsAfterConnectionOrProviderReplacementAtSamePath() async {
+        let id = UUID()
+        func account(_ provider: ProviderID, _ connection: UUID) -> AccountConfig {
+            .init(id: "C1", home: URL(fileURLWithPath: "/tmp/same-home"), position: .left,
+                  provider: provider, connectionID: connection)
+        }
+        let old = account(.codex, id)
+        for replacement in [account(.codex, UUID()), account(.claude, id)] {
+            let queue = SnapshotQueue(values: ["C1": [
+                snapshot(accountID: "C1", sessionID: "old", status: .working),
+                snapshot(accountID: "C1", sessionID: "new", status: .completed)
+            ]])
+            let recorder = TransitionRecorder()
+            let monitor = makeMonitor(accounts: [old], queue: queue, recorder: recorder)
+            await monitor.pollNow()
+            let before = await monitor.menuSnapshots(matching: [old])
+            XCTAssertEqual(before["C1"]?.sessionID, "old")
+            let duplicate = await monitor.menuSnapshots(matching: [replacement, old])
+            XCTAssertTrue(duplicate.isEmpty)
+            let stale = await monitor.menuSnapshots(matching: [replacement])
+            XCTAssertTrue(stale.isEmpty)
+            await monitor.reconfigure(accounts: [replacement])
+            let cleared = await monitor.snapshot(for: "C1")
+            XCTAssertNil(cleared)
+            await monitor.pollNow()
+            let current = await monitor.menuSnapshots(matching: [replacement])
+            XCTAssertEqual(current["C1"]?.sessionID, "new")
+            XCTAssertTrue(recorder.events.isEmpty)
+        }
+    }
+
     func testPathReconfigurationResetsChangedAccountBaseline() async {
         let oldAccount = makeAccount(id: "C1", home: "/tmp/monitor-old", side: .left)
         let newAccount = makeAccount(id: "C1", home: "/tmp/monitor-new", side: .left)

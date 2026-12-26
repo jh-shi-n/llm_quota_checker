@@ -11,18 +11,22 @@ public struct EmptyAccountsPresentation: Equatable, Sendable {
     public static let appName = "LLM Quota Checker"
     public static let appDescription = "Codex·Claude·Gemini 계정의 남은 할당량과 초기화 시각을 메뉴 막대에서 확인하는 앱입니다."
     public let hasRegisteredAccounts: Bool
+    public let needsConfirmation: Bool
 
     /// 경로 등록 여부를 기준으로 빈 화면 상태 구성
-    public init(hasRegisteredAccounts: Bool) {
+    public init(hasRegisteredAccounts: Bool, needsConfirmation: Bool = false) {
+        self.needsConfirmation = needsConfirmation
         self.hasRegisteredAccounts = hasRegisteredAccounts
     }
 
     public var message: String {
-        hasRegisteredAccounts ? "연결한 계정이 모두 숨겨져 있습니다." : Self.connectMessage
+        if needsConfirmation { return "이전 계정 폴더의 확인이 필요합니다." }
+        return hasRegisteredAccounts ? "연결한 계정이 모두 숨겨져 있습니다." : Self.connectMessage
     }
 
     public var detail: String {
-        hasRegisteredAccounts ? "설정 → 계정에서 표시할 계정을 선택해 주세요." : "Codex · Claude · Antigravity (Gemini)"
+        if needsConfirmation { return "설정 → 계정에서 ‘서비스 확인’을 누르세요." }
+        return hasRegisteredAccounts ? "설정 → 계정에서 표시할 계정을 선택해 주세요." : "Codex · Claude · Antigravity (Gemini)"
     }
 }
 
@@ -36,10 +40,11 @@ public struct EmptyAccountsView: View {
     /// 현재 등록 상태와 설정 이동 동작 연결
     public init(
         hasRegisteredAccounts: Bool,
+        needsConfirmation: Bool = false,
         onConnectAccount: (() -> Void)? = nil,
         onOpenSettings: @escaping () -> Void
     ) {
-        self.presentation = EmptyAccountsPresentation(hasRegisteredAccounts: hasRegisteredAccounts)
+        self.presentation = EmptyAccountsPresentation(hasRegisteredAccounts: hasRegisteredAccounts, needsConfirmation: needsConfirmation)
         self.onOpenSettings = onOpenSettings
         self.onConnectAccount = onConnectAccount ?? onOpenSettings
     }

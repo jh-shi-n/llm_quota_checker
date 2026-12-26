@@ -113,6 +113,8 @@ extension CodexQuotaMonitorAppDelegate {
         preferences.services.probes.cancelAll()
         preferences.services.tokens.invalidateAll()
         for store in preferences.services.statuses.values { store.cancel() }
+        serviceMenuTask?.cancel()
+        serviceMenuTask = nil
         updateNotices.stop()
         appUpdates.cancel()
         accountSetupModel?.close()
@@ -127,11 +129,11 @@ extension CodexQuotaMonitorAppDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         DiagnosticLogContext.record(.appTerminating)
         stopBackgroundWork()
-        emptyAccountsPopover?.performClose(nil)
-        emptyAccountsPopover = nil
-        if let hiddenAccountsStatusItem {
-            NSStatusBar.system.removeStatusItem(hiddenAccountsStatusItem)
-            self.hiddenAccountsStatusItem = nil
+        servicePopover?.performClose(nil)
+        servicePopover = nil
+        if let serviceStatusItem {
+            NSStatusBar.system.removeStatusItem(serviceStatusItem)
+            self.serviceStatusItem = nil
         }
         activityToastCancellable?.cancel()
         activityToastCancellable = nil

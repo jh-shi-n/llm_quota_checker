@@ -144,8 +144,10 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
     var statesCancellable: AnyCancellable?
     var activityToastCancellable: AnyCancellable?
     var wakeObserver: NSObjectProtocol?
-    var hiddenAccountsStatusItem: NSStatusItem?
-    var emptyAccountsPopover: NSPopover?
+    var serviceStatusItem: NSStatusItem?
+    var servicePopover: NSPopover?
+    var serviceMenuDismissal: TimeInterval?
+    var serviceMenuTask: Task<Void, Never>?
     var quotaSnapshotCleanupTask: Task<Void, Never>?
     var updateConfirmationTask: Task<Void, Never>?
 
@@ -286,7 +288,10 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
             )
         )
         super.init()
-        _ = updateNotices
+        updateNotices.onNoticeChange = { [weak self] in
+            guard let self, !self.terminating else { return }
+            self.installServiceMenuIfNeeded()
+        }
 
         // Receive the first path and all transitions in order on the main queue.
         pathMonitor.pathUpdateHandler = { [weak self] path in
@@ -474,11 +479,11 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// 설정 순서의 표시 계정 배치 및 전체 숨김 시 설정 진입점 유지
+    /// 설정 순서에 따른 계정 배치와 상단바의 공통 진입점 유지
     func render(states: [AccountSnapshot]) {
         let visible = preferences.visibleAccounts(states)
         sessionActivityToastQueue.configureDisplayedAccounts(visible.map(\.id))
-        updateHiddenAccountsSettingsAccess(isHidden: visible.isEmpty)
+        installServiceMenuIfNeeded()
         notchLayoutManager.update(
             leftAccounts: QuotaClusterView.splitVisibleAccounts(visible, side: .left),
             rightAccounts: QuotaClusterView.splitVisibleAccounts(visible, side: .right),
@@ -627,61 +632,5 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         Dictionary(uniqueKeysWithValues: configs.compactMap { config in
             config.configuredHome.map { (config.id, $0) }
         })
-    }
-
-    /// 표시 계정이 없을 때 메뉴 막대의 앱 안내 아이콘 제공
-    private func updateHiddenAccountsSettingsAccess(isHidden: Bool) {
-        guard isHidden else {
-            emptyAccountsPopover?.performClose(nil)
-            emptyAccountsPopover = nil
-            if let hiddenAccountsStatusItem {
-                NSStatusBar.system.removeStatusItem(hiddenAccountsStatusItem)
-                self.hiddenAccountsStatusItem = nil
-            }
-            return
-        }
-        if hiddenAccountsStatusItem == nil {
-            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-            item.button?.image = AppBranding.menuBarIcon()
-            item.button?.target = self
-            item.button?.action = #selector(openEmptyAccountsInfo)
-            hiddenAccountsStatusItem = item
-        }
-        hiddenAccountsStatusItem?.button?.toolTip = preferences.hasRegisteredAccounts
-            ? "LLM Quota Checker 설정" : EmptyAccountsPresentation.connectMessage
-        if let controller = emptyAccountsPopover?.contentViewController as? NSHostingController<EmptyAccountsView> {
-            controller.rootView = makeEmptyAccountsView()
-        }
-    }
-
-    /// 초기 등록 전 연결 가이드 또는 등록 완료 후 계정 상태 안내 표시
-    @objc private func openEmptyAccountsInfo() {
-        if emptyAccountsPopover?.isShown == true {
-            emptyAccountsPopover?.performClose(nil)
-        } else {
-            showEmptyAccountsInfo()
-        }
-    }
-
-    func showEmptyAccountsInfo() {
-        guard let button = hiddenAccountsStatusItem?.button, emptyAccountsPopover?.isShown != true else { return }
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.contentViewController = NSHostingController(rootView: makeEmptyAccountsView())
-        popover.contentSize = EmptyAccountsView.contentSize
-        emptyAccountsPopover = popover
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-    }
-
-    /// 등록 상태별 설명과 설정 버튼의 공통 구성
-    private func makeEmptyAccountsView() -> EmptyAccountsView {
-        EmptyAccountsView(hasRegisteredAccounts: preferences.hasRegisteredAccounts, onConnectAccount: { [weak self] in
-            self?.emptyAccountsPopover?.performClose(nil)
-            self?.openAccountSetup()
-        }) { [weak self] in
-            self?.emptyAccountsPopover?.performClose(nil)
-            self?.settingsNavigation.selectedTab = .accounts
-            self?.openSettings()
-        }
     }
 }

@@ -51,7 +51,7 @@ extension CodexQuotaMonitorAppDelegate: NSWindowDelegate {
         Task { @MainActor [weak self] in
             guard let self, !self.terminating, self.accountSetupWindow == nil,
                   !self.preferences.hasRegisteredAccounts else { return }
-            self.showEmptyAccountsInfo()
+            self.showServiceMenu()
         }
     }
 }

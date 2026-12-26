@@ -134,7 +134,7 @@ public actor SessionActivityMonitor {
     }
 
     /// Replaces configured homes while retaining baselines only for accounts
-    /// whose standardized home is unchanged. In-flight old results are
+    /// whose provider, connection ID and standardized home are unchanged. In-flight old results are
     /// discarded by the configuration revision check.
     public func reconfigure(accounts newAccounts: [AccountConfig]) {
         configurationRevision += 1
@@ -147,7 +147,7 @@ public actor SessionActivityMonitor {
         for (id, snapshot) in currentSnapshots {
             guard let oldConfig = oldByID[id],
                   let newConfig = newByID[id],
-                  oldConfig.home == newConfig.home else {
+                  Self.matches(oldConfig, newConfig) else {
                 continue
             }
             preservedSnapshots[id] = snapshot
@@ -156,7 +156,7 @@ public actor SessionActivityMonitor {
         for (id, snapshot) in comparisonSnapshots {
             guard let oldConfig = oldByID[id],
                   let newConfig = newByID[id],
-                  oldConfig.home == newConfig.home else {
+                  Self.matches(oldConfig, newConfig) else {
                 continue
             }
             preservedComparisons[id] = snapshot
@@ -166,6 +166,18 @@ public actor SessionActivityMonitor {
         currentSnapshots = preservedSnapshots
         comparisonSnapshots = preservedComparisons
         needsRecoveryBaseline = needsRecoveryBaseline.filter { preservedSnapshots[$0] != nil }
+    }
+
+    private static func matches(_ lhs: AccountConfig, _ rhs: AccountConfig) -> Bool {
+        lhs.id == rhs.id && lhs.connectionID == rhs.connectionID && lhs.provider == rhs.provider && lhs.home == rhs.home
+    }
+
+    public func menuSnapshots(matching configs: [AccountConfig]) -> [String: SessionActivitySnapshot] {
+        let expected = Self.normalizedAccounts(configs)
+        return currentSnapshots.filter { id, _ in
+            guard let stored = accounts.first(where: { $0.id == id }) else { return false }
+            return expected.contains { Self.matches($0, stored) }
+        }
     }
 
     /// Performs one coalesced poll immediately. This is used by deterministic
