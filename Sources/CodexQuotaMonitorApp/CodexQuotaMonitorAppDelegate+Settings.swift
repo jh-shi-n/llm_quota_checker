@@ -16,10 +16,10 @@ extension CodexQuotaMonitorAppDelegate {
         // Accessory apps can report `showSettingsWindow:` as handled without
         // actually presenting SwiftUI's Settings scene. Ring clicks therefore
         // use the concrete AppKit host directly and reuse it on later clicks.
-        if fallbackSettingsWindow == nil {
-            createFallbackSettingsWindow()
+        if let window = SettingsWindowPresentation.existing(system: systemSettingsWindow, fallback: fallbackSettingsWindow) {
+            SettingsWindowPresentation.show(window)
         } else {
-            fallbackSettingsWindow?.makeKeyAndOrderFront(nil)
+            createFallbackSettingsWindow()
         }
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -44,7 +44,7 @@ extension CodexQuotaMonitorAppDelegate {
     /// 목적: 설정 화면과 앱 위임자 저장·렌더 콜백 연결
     func makeSettingsView() -> some View {
         SettingsPreferencesHost(preferences: preferences) {
-            [weak self, probeRunner = container.probeRunner, launchAtLoginService, delivery = quotaResetNotifications.delivery, appUpdates] store in
+            [weak self, probeRunner = container.probeRunner, launchAtLoginService, delivery = quotaResetNotifications.delivery, appUpdates, settingsNavigation] store in
             SettingsView(
                 connectionPreferences: store,
                 onConfirmLegacy: { [weak self] index in
@@ -137,6 +137,7 @@ extension CodexQuotaMonitorAppDelegate {
                 ),
                 onConnectAccount: { [weak self] in self?.openAccountSetup() },
                 appUpdateStore: AnyView(AppUpdateSettingsSection(store: appUpdates)),
+                navigation: settingsNavigation,
                 canClean: { LegacyCleanup(home: $0) != nil },
                 clean: Self.cleanLegacyFiles
             )

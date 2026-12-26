@@ -138,7 +138,7 @@ public struct SettingsView: View {
     @State private var enabledAccountDraft: [String]
     /// 표시 순서 바인딩의 반응형 화면 초안
     @State private var accountDisplayOrderDraft: [String]
-    @State private var selectedSettingsTab: SettingsTab = .general
+    @StateObject private var navigation: SettingsNavigation
     private let accountPathValidator: AccountPathValidator
     private let onRetryNotificationAuthorization: () -> Void
     private let onSendNotificationTest: () -> Void
@@ -183,9 +183,11 @@ public struct SettingsView: View {
         tokenUsageOptions: Binding<TokenUsageOptions> = .constant(TokenUsageOptions()),
         onConnectAccount: @escaping () -> Void = {},
         appUpdateStore: AnyView? = nil,
+        navigation: SettingsNavigation = SettingsNavigation(),
         canClean: @escaping @Sendable (URL) -> Bool = { _ in false },
         clean: @escaping @MainActor (URL) -> Void = { _ in }
     ) {
+        self._navigation = StateObject(wrappedValue: navigation)
         self.appUpdateStore = appUpdateStore
         self.canClean = canClean
         self.clean = clean
@@ -251,9 +253,11 @@ public struct SettingsView: View {
         tokenUsageOptions: Binding<TokenUsageOptions> = .constant(TokenUsageOptions()),
         onConnectAccount: @escaping () -> Void = {},
         appUpdateStore: AnyView? = nil,
+        navigation: SettingsNavigation = SettingsNavigation(),
         canClean: @escaping @Sendable (URL) -> Bool = { _ in false },
         clean: @escaping @MainActor (URL) -> Void = { _ in }
     ) {
+        self._navigation = StateObject(wrappedValue: navigation)
         self.appUpdateStore = appUpdateStore
         self.canClean = canClean
         self.clean = clean
@@ -306,13 +310,14 @@ public struct SettingsView: View {
     /// 목적: 계정 표시·경로·갱신·시작 설정 화면 구성
     public var body: some View {
         VStack(spacing: 0) {
-            SettingsTabSelector(selection: $selectedSettingsTab)
+            SettingsTabSelector(selection: $navigation.selectedTab)
                 .frame(height: 68)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
 
             ZStack {
                 settingsTabPage(.general) { generalSections }
+                    .id(navigation.updateRequest)
                 settingsTabPage(.accounts) { accountSections }
                 settingsTabPage(.quota) { quotaSections }
                 settingsTabPage(.display) { displaySections }
@@ -350,10 +355,11 @@ public struct SettingsView: View {
         _ tab: SettingsTab,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        let isSelected = selectedSettingsTab == tab
+        let isSelected = navigation.selectedTab == tab
         return settingsForm(content: content)
             .opacity(isSelected ? 1 : 0)
             .allowsHitTesting(isSelected)
+            .disabled(!isSelected)
             .accessibilityHidden(!isSelected)
             .zIndex(isSelected ? 1 : 0)
     }
@@ -616,8 +622,8 @@ public struct SettingsView: View {
                     Button("자동") { modelDraft = ""; preferences.updatePingModel("") }
                 }
                 .onAppear { if case .fixed(let slug) = preferences.pingModel { modelDraft = slug } }
-                .task(id: selectedSettingsTab) {
-                    guard selectedSettingsTab == .quota else { return }
+                .task(id: navigation.selectedTab) {
+                    guard navigation.selectedTab == .quota else { return }
                     let slugs = await loadModelSlugs()
                     if !Task.isCancelled { modelSlugs = slugs }
                 }

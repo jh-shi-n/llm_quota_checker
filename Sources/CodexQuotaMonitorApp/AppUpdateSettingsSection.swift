@@ -16,25 +16,23 @@ public struct AppUpdateSettingsSection: View {
         Section("앱 업데이트") {
             LabeledContent("현재 버전", value: store.currentVersionDisplay)
             if let latest = store.latest {
-                LabeledContent("최신 릴리스", value: latest.displayVersion)
+                LabeledContent("마지막 확인 버전", value: latest.displayVersion)
             }
             HStack {
-                Text(store.isInstalling ? "다운로드·검증 후 앱을 재실행합니다." : statusText)
+                Text(store.statusText)
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if store.isChecking || store.isInstalling { ProgressView().controlSize(.small) }
                 Button("업데이트 확인") { store.check() }
-                    .disabled(store.isChecking || store.isInstalling)
+                    .disabled(!store.isOnline || store.isChecking || store.isInstalling)
             }
-            if store.updateAvailable, let latest = store.latest {
+            if store.hasNewerRelease, store.isOnline, !store.checkFailed, let latest = store.latest {
                 HStack {
-                    Button("업데이트 설치 후 재실행") { store.install() }
-                        .disabled(store.isChecking || store.isInstalling || latest.asset == nil)
+                    if store.updateAvailable {
+                        Button("업데이트 설치 후 재실행") { store.install() }
+                            .disabled(store.isChecking || store.isInstalling)
+                    }
                     Link("릴리스 내용 보기", destination: latest.pageURL)
-                }
-                if latest.asset == nil {
-                    Text("이 Mac에 맞는 배포 파일은 릴리스 페이지에서 확인해 주세요.")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             if let error = store.installationError {
@@ -44,13 +42,4 @@ public struct AppUpdateSettingsSection: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
-
-    /// 공유 업데이트 상태를 설정 화면용 완결 문장으로 표시
-    private var statusText: String {
-        if store.isChecking { return "새 버전을 확인하고 있습니다." }
-        if store.checkFailed { return AppErrorCode.updateCheck.message("업데이트를 확인하지 못했습니다. 다시 시도해 주세요.") }
-        guard store.latest != nil else { return "아직 새 버전을 확인하지 않았습니다." }
-        return store.updateAvailable ? "새 버전을 사용할 수 있습니다." : "사용 가능한 새 버전이 없습니다."
-    }
-
 }

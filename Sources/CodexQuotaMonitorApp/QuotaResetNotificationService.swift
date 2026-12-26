@@ -13,6 +13,7 @@ import UserNotifications
 final class QuotaResetNotificationService: NSObject, UNUserNotificationCenterDelegate {
     let delivery: QuotaResetNotificationDelivery
 
+    var onUpdateResponse: ((String, AppUpdateNoticeAction) -> Void)?
     private let center: UNUserNotificationCenter?
     private let logger = Logger(subsystem: AppUpdateInstaller.bundleIdentifier, category: "QuotaResetNotification")
 
@@ -31,11 +32,12 @@ final class QuotaResetNotificationService: NSObject, UNUserNotificationCenterDel
             }
         )
         super.init()
+        center?.delegate = self
+        center?.setNotificationCategories([AppUpdateNotification.category])
     }
 
     /// 앱 시작 시 시스템 알림 권한 상태만 조회
     func start() {
-        center?.delegate = self
         Task { await delivery.start() }
     }
 
@@ -58,6 +60,32 @@ final class QuotaResetNotificationService: NSObject, UNUserNotificationCenterDel
     func notify(_ reset: EarlyQuotaReset, displayName: String? = nil) {
         logger.notice("reset_detected windows=\(reset.windows.count, privacy: .public)")
         Task { await delivery.notifyReset(reset, displayName: displayName) }
+    }
+
+    func sendUpdate(_ version: String) async throws {
+        guard let center else { throw CocoaError(.featureUnsupported) }
+        let request = AppUpdateNotification.request(for: version)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            center.add(request) { @Sendable error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            }
+        }
+    }
+
+    func removeUpdate(_ version: String) {
+        let ids = [AppUpdateNotification.identifier(for: version)]
+        center?.removePendingNotificationRequests(withIdentifiers: ids)
+        center?.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
+    ) async {
+        let request = response.notification.request
+        guard let (version, action) = AppUpdateNotification.response(identifier: request.identifier,
+            category: request.content.categoryIdentifier, actionID: response.actionIdentifier) else { return }
+        await MainActor.run { self.onUpdateResponse?(version, action) }
     }
 
     /// 앱 전면 실행 중 배너와 알림 센터 표시

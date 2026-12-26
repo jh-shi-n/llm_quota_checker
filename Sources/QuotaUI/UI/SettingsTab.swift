@@ -7,6 +7,33 @@ import QuotaFeatures
 import AppKit
 import SwiftUI
 
+/// Shared by the menu bar, the native Settings scene and the fallback window.
+@MainActor
+public final class SettingsNavigation: ObservableObject {
+    @Published public var selectedTab: SettingsTab = .general
+    @Published private(set) var updateRequest = 0
+
+    public init() {}
+
+    public func showUpdates() {
+        selectedTab = .general
+        updateRequest += 1
+    }
+}
+
+@MainActor
+package enum SettingsWindowPresentation {
+    package static func existing(system: NSWindow?, fallback: NSWindow?) -> NSWindow? {
+        if let system, system.isVisible || system.isMiniaturized { return system }
+        return fallback
+    }
+
+    package static func show(_ window: NSWindow) {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+    }
+}
+
 /// 표시 순서와 번들 아이콘을 공유하는 설정 탭
 public enum SettingsTab: String, CaseIterable, Sendable {
     case general, accounts, quota, display, notifications

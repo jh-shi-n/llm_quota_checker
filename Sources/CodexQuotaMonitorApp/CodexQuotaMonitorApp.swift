@@ -56,9 +56,30 @@ struct CodexQuotaMonitorApp: App {
         // 앱 메뉴와 노치 설정 동작에서 공통 설정 콘텐츠 사용
         Settings {
             appDelegate.makeSettingsView()
+                .background(SettingsWindowObserver { [weak appDelegate] in appDelegate?.systemSettingsWindow = $0 })
         }
         .defaultSize(SettingsView.defaultWindowSize)
     }
+}
+
+/// Track the SwiftUI Settings scene so a notification can reuse it just like the menu bar window.
+private struct SettingsWindowObserver: NSViewRepresentable {
+    let attached: (NSWindow) -> Void
+    final class Observer: NSView {
+        var attached: ((NSWindow) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { attached?(window) }
+        }
+    }
+
+    func makeNSView(context: Context) -> Observer {
+        let view = Observer()
+        view.attached = attached
+        return view
+    }
+
+    func updateNSView(_ nsView: Observer, context: Context) { nsView.attached = attached }
 }
 
 @MainActor
@@ -70,6 +91,12 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
     /// 할당량 조회에 동반하여 갱신하는 네 계정 공용 서비스 상태
     let serviceStatus: OpenAIServiceStatusStore
     let appUpdates: AppUpdateStore
+    let settingsNavigation = SettingsNavigation()
+    weak var systemSettingsWindow: NSWindow?
+    lazy var updateNotices = UpdateNoticeController(store: appUpdates, notifications: quotaResetNotifications) { [weak self] in
+        self?.settingsNavigation.showUpdates()
+        self?.openSettings()
+    }
     let quotaResetNotifications: QuotaResetNotificationService
     let quotaMonitoring: QuotaMonitoringController
     var terminating = false
@@ -125,7 +152,7 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
     /// 설정과 계정 서비스 초기화 및 표시·갱신 콜백 연결
     override init() {
         self.instanceLock = CodexQuotaMonitorEntryPoint.instanceLock
-        self.appUpdates = AppUpdateStore()
+        self.appUpdates = AppUpdateStore(initiallyOnline: false)
         let container = AppContainer()
         self.container = container
         let preferences = container.preferences
@@ -259,12 +286,14 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
             )
         )
         super.init()
+        _ = updateNotices
 
         // Receive the first path and all transitions in order on the main queue.
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let available = path.status == .satisfied
             MainActor.assumeIsolated {
                 guard let self, !self.terminating else { return }
+                self.appUpdates.setNetworkAvailable(available)
                 self.quotaMonitoring.networkChanged(available: available)
             }
         }

@@ -14,6 +14,30 @@ import XCTest
 /// 표시 정책 변경과 계정 편집의 저장 경계 검증
 @MainActor
 final class SettingsConsolidationTests: XCTestCase {
+    func testUpdateRestoresExistingWindowBeforeBringingItForward() throws {
+        _ = NSApplication.shared
+        let window = TestSettingsWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: true)
+        for systemScene in [true, false] {
+            window.calls = []
+            let existing = try XCTUnwrap(SettingsWindowPresentation.existing(
+                system: systemScene ? window : nil, fallback: systemScene ? nil : window))
+            XCTAssertTrue(existing === window)
+            SettingsWindowPresentation.show(existing)
+            XCTAssertEqual(window.calls, ["restore", "front"])
+        }
+        XCTAssertNil(SettingsWindowPresentation.existing(system: nil, fallback: nil))
+    }
+
+    func testUpdateNavigationReusesStateAndOnlyResetsGeneralScroll() {
+        let navigation = SettingsNavigation()
+        for (index, tab) in SettingsTab.allCases.enumerated() {
+            navigation.selectedTab = tab
+            navigation.showUpdates()
+            XCTAssertEqual(navigation.selectedTab, .general)
+            XCTAssertEqual(navigation.updateRequest, index + 1)
+        }
+    }
+
     /// 탭 제목·순서와 전용 SVG 이름의 고정 계약 검증
     func testSettingsTabsKeepApprovedOrderAndTitles() {
         XCTAssertEqual(SettingsTab.allCases, [.general, .accounts, .quota, .display, .notifications])
@@ -166,4 +190,12 @@ final class SettingsConsolidationTests: XCTestCase {
         XCTAssertEqual(store.visibleAccounts(states).map(\.id), ["C3", "C1"])
         XCTAssertEqual(PreferencesStore(userDefaults: defaults).accountDisplayNames, store.accountDisplayNames)
     }
+}
+
+@MainActor
+private final class TestSettingsWindow: NSWindow {
+    var calls: [String] = []
+    override var isMiniaturized: Bool { true }
+    override func deminiaturize(_ sender: Any?) { calls.append("restore") }
+    override func makeKeyAndOrderFront(_ sender: Any?) { calls.append("front") }
 }

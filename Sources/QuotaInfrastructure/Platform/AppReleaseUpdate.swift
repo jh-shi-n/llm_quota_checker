@@ -15,7 +15,7 @@ public struct ReleaseVersion: Comparable, Equatable, Sendable {
         let components = normalized.split(separator: ".", omittingEmptySubsequences: false)
         guard components.count == 3, components.allSatisfy({ !$0.isEmpty && $0.allSatisfy({ $0.isASCII && $0.isNumber }) }) else { return nil }
         let numbers = components.compactMap { Int($0) }
-        guard numbers.count == 3 else { return nil }
+        guard numbers.count == 3, numbers.map(String.init).joined(separator: ".") == normalized else { return nil }
         text = normalized
         parts = numbers
     }
@@ -33,6 +33,16 @@ public struct AppReleaseAsset: Codable, Equatable, Sendable {
     public let url: URL
     public let size: Int64
     public let digest: String?
+    // Missing in the cache from older builds. Require a fresh check before offering an installation.
+    public let signatureURL: URL?
+
+    init(name: String, url: URL, size: Int64, digest: String?, signatureURL: URL? = nil) {
+        self.name = name
+        self.url = url
+        self.size = size
+        self.digest = digest
+        self.signatureURL = signatureURL
+    }
 }
 
 /// 공개 릴리스의 버전·안내 페이지·플랫폼별 앱 자산
@@ -80,20 +90,42 @@ public enum GitHubAppReleaseClient {
     public static func decode(_ data: Data, architecture: String = GitHubAppReleaseClient.architecture) throws -> AppRelease {
         let payload = try JSONDecoder().decode(Payload.self, from: data)
         guard !payload.draft, !payload.prerelease, let version = ReleaseVersion(payload.tag_name),
-              let page = URL(string: payload.html_url), isRepositoryURL(page, prefix: "/releases/tag/") else {
-            throw URLError(.cannotParseResponse)
+              let page = URL(string: payload.html_url), isReleasePage(page, version: version.text),
+              page.lastPathComponent == payload.tag_name else { throw URLError(.cannotParseResponse) }
+        let build = releaseBuild(body: payload.body, version: version)
+        for name in archiveNames(version.text, architecture: architecture) {
+            guard let zip = payload.assets.first(where: { $0.name == name && $0.state == "uploaded" }),
+                  let signature = payload.assets.first(where: { $0.name == name + ".sig" && $0.state == "uploaded" }),
+                  signature.size == 64, let url = URL(string: zip.browser_download_url),
+                  let signatureURL = URL(string: signature.browser_download_url) else { continue }
+            let asset = AppReleaseAsset(name: name, url: url, size: zip.size, digest: zip.digest, signatureURL: signatureURL)
+            let release = AppRelease(version: version.text, pageURL: page, asset: asset, build: build)
+            if isInstallable(release, architecture: architecture) { return release }
         }
-        let names = ["LLMQuotaChecker-\(version.text)-macos-\(architecture).zip",
-                     "CodexQuotaChecker-\(version.text)-macos-\(architecture).zip"]
-        let candidate = names.lazy.compactMap { name in
-            payload.assets.first { $0.name == name && $0.size > 0 }
-        }.first
-        let asset: AppReleaseAsset?
-        if let candidate, let url = URL(string: candidate.browser_download_url), isRepositoryURL(url, prefix: "/releases/download/") {
-            asset = AppReleaseAsset(name: candidate.name, url: url, size: candidate.size, digest: candidate.digest)
-        } else { asset = nil }
-        return AppRelease(version: version.text, pageURL: page, asset: asset,
-                          build: releaseBuild(body: payload.body, version: version))
+        return AppRelease(version: version.text, pageURL: page, asset: nil, build: build)
+    }
+
+    private static func archiveNames(_ version: String, architecture: String) -> [String] {
+        ["LLMQuotaChecker", "CodexQuotaChecker"].map { "\($0)-\(version)-macos-\(architecture).zip" }
+    }
+
+    static func isReleasePage(_ url: URL, version: String) -> Bool {
+        guard let parsed = ReleaseVersion(version), parsed.text == version else { return false }
+        return repositories.contains {
+            let root = "https://github.com/\($0)/releases/tag/"
+            return url.absoluteString == root + version || url.absoluteString == root + "v" + version
+        }
+    }
+
+    /// Use one eligibility rule for fresh results, old caches and the install entry point.
+    static func isInstallable(_ release: AppRelease, architecture: String = GitHubAppReleaseClient.architecture) -> Bool {
+        let page = release.pageURL
+        guard isReleasePage(page, version: release.version), let asset = release.asset,
+              archiveNames(release.version, architecture: architecture).contains(asset.name),
+              asset.size > 0, asset.size <= Int64(BoundedZipExtractor.maximumArchiveBytes),
+              AppUpdateInstaller.validDigest(asset.digest) else { return false }
+        let expected = page.absoluteString.replacingOccurrences(of: "/releases/tag/", with: "/releases/download/") + "/" + asset.name
+        return asset.url.absoluteString == expected && asset.signatureURL?.absoluteString == expected + ".sig"
     }
 
     /// 릴리스 템플릿의 동일 버전 행에서만 빌드 번호 추출
@@ -107,12 +139,12 @@ public enum GitHubAppReleaseClient {
         return String(body[buildRange])
     }
 
+    private static let repositories = [repository, "jh-shi-n/codex_quota_checker", "jh-shi-n/codex_checker"]
+
     /// 배포 안내·다운로드 경로의 저장소 범위 제한
     public static func isRepositoryURL(_ url: URL, prefix: String) -> Bool {
-        let repositories = [repository, "jh-shi-n/codex_quota_checker", "jh-shi-n/codex_checker"]
-        return url.scheme == "https" && url.host == "github.com"
-            && repositories.contains { url.path.hasPrefix("/\($0)\(prefix)") }
-            && url.user == nil && url.password == nil
+        repositories.contains { url.absoluteString.hasPrefix("https://github.com/\($0)\(prefix)") }
+            && url.query == nil && url.fragment == nil && url.standardized == url
     }
 
     /// GitHub 공개 릴리스 응답의 필요한 필드만 복원
@@ -129,6 +161,7 @@ public enum GitHubAppReleaseClient {
     private struct Asset: Decodable {
         let name: String
         let browser_download_url: String
+        let state: String?
         let size: Int64
         let digest: String?
     }

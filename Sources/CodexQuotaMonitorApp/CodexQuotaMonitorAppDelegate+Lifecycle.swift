@@ -47,11 +47,13 @@ extension CodexQuotaMonitorAppDelegate {
 
     private func startMonitoring() {
         observeAccountStates()
-        appUpdates.check(force: false)
+        appUpdates.startAutomaticChecks()
         DiagnosticLogContext.recordCLIVersion()
         installWakeObserver()
         quotaResetNotifications.start()
+        updateNotices.start()
         lifecycleCoordinator.launch()
+        if preferences.hasPendingConnections { settingsNavigation.selectedTab = .accounts }
         if preferences.persistenceError != nil || preferences.hasPendingConnections { openSettings() }
         else { openAccountSetupIfNeeded() }
         Task { await sessionActivityMonitor.start() }
@@ -111,6 +113,7 @@ extension CodexQuotaMonitorAppDelegate {
         preferences.services.probes.cancelAll()
         preferences.services.tokens.invalidateAll()
         for store in preferences.services.statuses.values { store.cancel() }
+        updateNotices.stop()
         appUpdates.cancel()
         accountSetupModel?.cancelCheck()
         quotaSnapshotCleanupTask?.cancel()
@@ -151,12 +154,14 @@ extension CodexQuotaMonitorAppDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
+                guard let self, !self.terminating else { return }
+                self.appUpdates.check(force: false)
                 DiagnosticLogContext.record(.appWoke)
                 DiagnosticLogger.shared.maintain()
-                self?.preferences.cleanupQuotaSnapshots()
-                await self?.lifecycleCoordinator.wake(startupInProgress: self?.quotaMonitoring.isStarting == true)
-                if self?.quotaMonitoring.isStarting == false {
-                    await self?.resetTime.tick()
+                self.preferences.cleanupQuotaSnapshots()
+                await self.lifecycleCoordinator.wake(startupInProgress: self.quotaMonitoring.isStarting == true)
+                if self.quotaMonitoring.isStarting == false {
+                    await self.resetTime.tick()
                 }
             }
         }
