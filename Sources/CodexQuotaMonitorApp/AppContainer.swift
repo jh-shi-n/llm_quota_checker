@@ -16,6 +16,7 @@ final class AppContainer {
     let claude = ClaudeQuotaService()
     let serviceStatus = OpenAIServiceStatusStore()
     let preferences: PreferencesStore
+    let updateSettings: UpdateSettingsTransaction?
     let accounts: AccountSnapshotStore
     let check: AccountSetupChecker
 
@@ -32,9 +33,13 @@ final class AppContainer {
                 }, minimumRefreshInterval: 300)
             ]
         )
+        let live = AppConfigurationFile(fileURL: AppConfigurationFile.defaultFileURL)
+        let staging = AppUpdateState.launchNonce.map { UpdateSettingsTransaction(live: live, nonce: $0) }
+        self.updateSettings = staging
+        let settings: any SettingsRepository = staging.map { $0 as any SettingsRepository } ?? live
         preferences = PreferencesStore(
             services: services,
-            configurationFile: AppConfigurationFile(fileURL: AppConfigurationFile.defaultFileURL),
+            configurationFile: settings,
             quotaStore: SQLiteQuotaSnapshotStore(database: database)
         )
         let codex = CodexQuotaService()

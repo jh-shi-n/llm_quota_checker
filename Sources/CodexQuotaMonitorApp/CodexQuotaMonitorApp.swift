@@ -120,6 +120,7 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
     var hiddenAccountsStatusItem: NSStatusItem?
     var emptyAccountsPopover: NSPopover?
     var quotaSnapshotCleanupTask: Task<Void, Never>?
+    var updateConfirmationTask: Task<Void, Never>?
 
     /// 설정과 계정 서비스 초기화 및 표시·갱신 콜백 연결
     override init() {
@@ -402,7 +403,10 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         notchLayoutManager.rightPanel.onSettings = { [weak self] in
             self?.openSettings()
         }
+    }
 
+    // Subscribe after the database has the confirmed connection IDs. The initial value is replayed immediately.
+    func observeAccountStates() {
         statesCancellable = accountStore.$states.sink { [weak self] states in
             if let self, !self.preferences.settingsLoadFailed, self.preferences.persistenceError == nil {
                 self.preferences.services.tokens.restore(

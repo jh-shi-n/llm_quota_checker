@@ -164,7 +164,12 @@ public final class PreferencesStore: ObservableObject {
     private var restoreAfterConfirmation = false
     public var needsCacheRestore: Bool { cacheMigrationError != nil }
     public var hasPendingConnections: Bool { slots.contains { $0.pendingPath != nil } }
-    private let quotaStore: (any QuotaSnapshotRepository)?
+    private let repository: (any QuotaSnapshotRepository)?
+    private var quotaStore: (any QuotaSnapshotRepository)? {
+        configurationFile?.isStagingUpdate == true ? nil : repository
+    }
+    private var deferredBundle: Data?
+    @Published package private(set) var deferredMigration = false
     private var cacheTaskID = 0
     private var cacheTask: Task<Void, Never>?
     private var modifiedCachePaths = Set<String>()
@@ -187,7 +192,7 @@ public final class PreferencesStore: ObservableObject {
         self.userDefaults = userDefaults
         self.configurationFile = configurationFile
         self.configurationFileWasPresentAtLaunch = configurationFile?.exists ?? true
-        self.quotaStore = quotaStore
+        self.repository = quotaStore
         self.homeDirectory = homeDirectory.standardizedFileURL
         self.fileSystem = fileSystem
         let requestedDefaults = defaultPaths ?? Array(repeating: "", count: Self.accountPathCount)
@@ -315,21 +320,36 @@ public final class PreferencesStore: ObservableObject {
             validator: AccountPathValidator(homeDirectory: self.homeDirectory, fileSystem: fileSystem),
             defaultProvider: configurationFile == nil && defaultPaths != nil ? .codex : nil)
         if loadError == nil, persist(), configurationFile != nil || bundle != nil {
-            if configurationFile != nil, let legacy = userDefaults.data(forKey: Keys.settingsBundle), bundle != nil {
-                userDefaults.set(legacy, forKey: Keys.settingsBundle + ".backup")
-                userDefaults.removeObject(forKey: Keys.settingsBundle)
-            }
-            for key in [Keys.accountPaths, Keys.enabledAccountIDs, Keys.accountDisplayOrder, Keys.accountDisplayNames,
-                        Keys.refreshIntervalMinutes, Keys.resetReminderMinutes, Keys.automaticResetPingEnabled, Keys.automaticRefreshEnabled,
-                        Keys.launchAtLogin, Keys.showAccountLabels, Keys.notchDisplayStyle, Keys.activityNotificationDurationSeconds] {
-                userDefaults.removeObject(forKey: key)
-            }
+            deferredMigration = configurationFile?.isStagingUpdate == true
+            if configurationFile != nil && bundle != nil { deferredBundle = userDefaults.data(forKey: Keys.settingsBundle) }
+            if !deferredMigration { finishDefaultsMigration() }
         }
         if configurationFile != nil {
             quotaSnapshotsStorage = quotaSnapshotsStorage.filter { path, value in
                 matchesConnection(path: path, snapshot: value)
             }
         }
+        restoreQuotaSnapshots()
+    }
+
+    private func finishDefaultsMigration() {
+        if let legacy = deferredBundle, userDefaults.data(forKey: Keys.settingsBundle) == legacy {
+            userDefaults.set(legacy, forKey: Keys.settingsBundle + ".backup")
+            userDefaults.removeObject(forKey: Keys.settingsBundle)
+        }
+        deferredBundle = nil
+        for key in PreferenceKeys.legacySettings {
+            userDefaults.removeObject(forKey: key)
+        }
+    }
+
+    /// Settings are durable now. Only this point may discard legacy defaults or initialize the UUID database.
+    package func completeUpdateMigration() throws {
+        guard deferredMigration, configurationFile?.isStagingUpdate == false,
+              !settingsLoadFailed, persistenceError == nil else { throw CocoaError(.fileWriteUnknown) }
+        defer { deferredMigration = false }
+        finishDefaultsMigration()
+        quotaStore?.configure(slots: slots)
         restoreQuotaSnapshots()
     }
 

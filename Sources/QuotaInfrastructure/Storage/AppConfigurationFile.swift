@@ -129,6 +129,20 @@ public final class AppConfigurationFile: SettingsRepository {
             try rememberPrecision(document)
             return
         }
+        try backupBeforeMigration(existing: existing, slots: slots)
+        try write(document)
+    }
+
+    /// Use the already validated, staged file for publication after the installer succeeds.
+    func prepareForUpdate(_ document: AppConfigurationDocument) throws -> Bool {
+        guard let slots = document.slots else { throw CocoaError(.fileReadCorruptFile) }
+        let existing = try read(recoveringPrecision: false)
+        if existing != document { try backupBeforeMigration(existing: existing, slots: slots) }
+        try rememberPrecision(document)
+        return existing != document
+    }
+
+    private func backupBeforeMigration(existing: AppConfigurationDocument?, slots: [Slot]) throws {
         if exists, slots.contains(where: { $0.connection?.provider.capabilities.usesCurrentLogin == true }),
            existing?.slots?.contains(where: { $0.connection?.provider.capabilities.usesCurrentLogin == true }) != true {
             let backup = fileURL.deletingLastPathComponent().appendingPathComponent("config.pre-0.8.backup.json")
@@ -144,7 +158,6 @@ public final class AppConfigurationFile: SettingsRepository {
                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
             }
         }
-        try write(document)
     }
 
     /// 앱 설정 변경 시 실행 이력의 최신 파일 값 보존

@@ -13,12 +13,46 @@ extension CodexQuotaMonitorAppDelegate {
             .version: .identifier(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"),
             .build: .identifier(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"),
         ])
+        if let transaction = container.updateSettings {
+            updateConfirmationTask = Task { await self.confirmUpdate(transaction) }
+        } else {
+            startMonitoring()
+        }
+    }
+
+    /// Updaters from 0.6.5 onwards publish the launch outcome after observing our ready file.
+    private func confirmUpdate(_ transaction: UpdateSettingsTransaction) async {
+        do {
+            try transaction.validate()
+            try AppUpdateState.publishReadiness(settingsReady: !preferences.settingsLoadFailed && preferences.persistenceError == nil)
+        } catch {
+            AppOperationFailure(.updateReadiness, "업데이트 설정을 검증하지 못했습니다.", underlying: error).record()
+            NSApp.terminate(nil)
+            return
+        }
+        do {
+            try await transaction.commitAfterInstallation(version: AppVersion.current)
+            guard !terminating else { return }
+            try preferences.completeUpdateMigration()
+            startMonitoring()
+        } catch {
+            guard !terminating else { return }
+            let failure = AppOperationFailure(.updateReadiness, "설정이 변경되었거나 설치 결과를 확인하지 못했습니다.", underlying: error)
+            failure.record()
+            AppErrorPresenter.present(title: "설정을 적용하지 못했습니다",
+                                      message: "기존 설정을 확인한 뒤 앱을 다시 실행해 주세요.", failure: failure)
+            NSApp.terminate(nil)
+        }
+    }
+
+    private func startMonitoring() {
+        observeAccountStates()
         appUpdates.check(force: false)
         DiagnosticLogContext.recordCLIVersion()
         installWakeObserver()
         quotaResetNotifications.start()
         lifecycleCoordinator.launch()
-        if preferences.persistenceError != nil { openSettings() }
+        if preferences.persistenceError != nil || preferences.hasPendingConnections { openSettings() }
         else { openAccountSetupIfNeeded() }
         Task { await sessionActivityMonitor.start() }
         quotaSnapshotCleanupTask = Task { [preferences] in
@@ -30,19 +64,13 @@ extension CodexQuotaMonitorAppDelegate {
         }
         synchronizeLaunchAtLoginStatus()
         quotaResetNotifications.refreshAuthorization()
-        do { try AppUpdateState.publishReadiness() }
-        catch {
-            let failure = AppOperationFailure(.updateReadiness, "업데이트 초기화 완료 신호를 기록하지 못했습니다.", underlying: error)
-            failure.record()
-            let message = failure.userMessage
-            FileHandle.standardError.write(Data((message + "\n").utf8))
-        }
         appUpdates.observeInstallationFailure()
     }
 
     /// 시스템 설정에서 앱으로 복귀할 때 자동실행 승인 상태 재확인
     func applicationDidBecomeActive(_ notification: Notification) {
         _ = notification
+        guard container.updateSettings?.isStagingUpdate != true else { return }
         synchronizeLaunchAtLoginStatus()
     }
 
@@ -71,6 +99,8 @@ extension CodexQuotaMonitorAppDelegate {
     private func stopBackgroundWork() {
         guard !terminating else { return }
         terminating = true
+        updateConfirmationTask?.cancel()
+        updateConfirmationTask = nil
         statesCancellable?.cancel()
         statesCancellable = nil
         quotaMonitoring.stop()

@@ -1,5 +1,10 @@
 import Foundation
 public enum PreferenceKeys {
+    package static let legacySettings = [
+        accountPaths, enabledAccountIDs, accountDisplayOrder, accountDisplayNames, refreshIntervalMinutes,
+        resetReminderMinutes, automaticResetPingEnabled, automaticRefreshEnabled, launchAtLogin,
+        showAccountLabels, notchDisplayStyle, activityNotificationDurationSeconds
+    ]
     public static let tokenUsageOptions = "CodexQuotaMonitor.tokenUsageOptions"
     public static let settingsBundle = "CodexQuotaMonitor.settings.v1"
     public static let refreshIntervalMinutes = "CodexQuotaMonitor.refreshIntervalMinutes"
@@ -195,9 +200,13 @@ public struct AppConfigurationDocument: Codable, Equatable, Sendable {
 
 
 @MainActor public protocol SettingsRepository: AnyObject {
+    var isStagingUpdate: Bool { get }
     var exists: Bool { get }
     func read() throws -> AppConfigurationDocument?
     func saveV3(settings: AppPreferencesPayload, history: InstallationHistory, removed: Bool, slots: [Slot]) throws
+}
+public extension SettingsRepository {
+    var isStagingUpdate: Bool { false }
 }
 public protocol QuotaSnapshotRepository: Sendable {
     func configure(slots: [Slot])
