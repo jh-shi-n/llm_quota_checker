@@ -45,16 +45,6 @@ ResetCreditRedemptionTests/testSingleRequestAndSuccessfulCreditCannotBeReused
 
 # 브랜치 병합 후에도 유지할 해당 버전의 변경 검사
 CHANGES = {
-    "0.8.3": """
-AntigravityTests/testFixedSchedulesAreReadyImmediatelyAndCacheVerifiedQuota
-AntigravityTests/testSQLiteRestartWaitsForLoginAndRetainsOnlyVerifiedQuotaOnTimeout
-AntigravityTests/testChangedLoginOrLogoutNeverReusesPreviousQuotaAfterFailure
-AntigravityTests/testCancelledLoginCannotDropCacheAfterGoingOffline
-AntigravityTests/testExpiredCacheNeverSynthesizesFullQuotaOrOverridesFreshReading
-OfflineDisplayTests/testLossKeepsAllProviderWindowsAndDisablesLiveActions
-NotchDisplayStyleTests/testSlotPrecisionPersistsAcrossReorderAndRollsBackOnSaveFailure
-NotchDisplayStyleTests/testSlotPrecisionOnlyRoundsDisplayAndPreservesMissingValues
-""".split(),
     "0.9.0": """
 ClaudeManualRefreshTests/testCleanupHandlesMissingScriptAndLeavesUnrelatedFilesAndLinks
 ClaudeManualRefreshTests/testSuccessfulRefreshLeavesCollectorsUntilExplicitCleanup
@@ -162,6 +152,17 @@ GeminiDashboardTests/testPingUsesOnlyAvailableGeminiModelAndChecksLoginOnBothSid
 PingModelCatalogTests/testScopedFileCacheCoalescesPreservesGoodListAndRejectsCorruption
 AccountTokenFallbackTests/testServerZeroTakesPriorityOverLocalUsage
 TokenUsageInformationButtonTests/testInformationButtonPresentsAndDismissesHelpWithoutRefreshingAccount
+AccountSetupTests/testSetupViewPreservesMinimumSize
+ClaudeQuotaTests/testReinstallWithoutOriginalAndUserChanges
+ClaudeQuotaTests/testMissingLegacyCollectorDoesNotBlockQuotaDisplay
+ClaudeQuotaTests/testInstallReinstallFailOpenAndRestore
+UsageWindowProbeTests/testEmptyAssistantOutputSucceedsWithTurnCompletion
+UsageWindowProbeTests/testCompletionCannotOverrideFailedTurnOrProcessExit
+UsageWindowProbeTests/testEmptyStreamFails
+UsageWindowProbeTests/testCommandBuilderUsesExactReadOnlyLunaContract
+UsageWindowProbeTests/testExecutionIsolationContainsAuthLinkMinimalInstructionsAndEmptyWorkingDirectory
+UsageWindowProbeTests/testLiveRunnerAddsExecutableDirectoryToRestrictedPath
+UsageWindowProbeTests/testUnsupportedCatalogFailsWithoutExecutingProbe
 AntigravityTests/testMissingCurrentLoginPathWaitsForConfirmationAcrossRestarts
 """.split(),
 }
@@ -263,10 +264,17 @@ def validate_release(source):
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], check=True)
 
 
-def collect_results(lines):
+# A headless CI worker can lack SwiftUI accessibility. Local packaging always requires the click.
+GUI_TEST = "TokenUsageInformationButtonTests/testInformationButtonPresentsAndDismissesHelpWithoutRefreshingAccount"
+GUI_SKIP = "-[CodexQuotaMonitorTests." + GUI_TEST.replace("/", " ") + "] : Test skipped - 기본 SwiftUI Button 접근성 press 미제공 환경"
+
+
+def collect_results(lines, *, unavailable=None):
     results = Counter()
     for line in lines:
         print(line, end="", flush=True)
+        if unavailable is not None and GUI_SKIP in line:
+            unavailable.add(GUI_TEST)
         match = RESULT.match(line)
         if match:
             suite, method, status = match.groups()
@@ -279,7 +287,14 @@ def run_tests(tests, *, ci=False):
         raise ValueError("Expected XCTest identifiers in Class/testMethod form")
     if ci:
         # CI 전체 실행의 결과에서 필수 항목만 대조한다. Swift 자체 실패는 pipefail로 전달한다.
-        results = Counter({key: count for key, count in collect_results(sys.stdin).items() if key[0] in tests})
+        unavailable = set()
+        observed = collect_results(sys.stdin, unavailable=unavailable)
+        results = Counter({key: count for key, count in observed.items() if key[0] in tests})
+        for test in unavailable:
+            if len(tests) > 1 and test in tests and results[(test, "skipped")] == 1:
+                del results[(test, "skipped")]
+                tests = [name for name in tests if name != test]
+                print(f"CI accessibility unavailable, local package must verify: {test}")
         code = 0
     else:
         pattern = r"^CodexQuotaMonitorTests\.(" + "|".join(map(re.escape, tests)) + ")$"

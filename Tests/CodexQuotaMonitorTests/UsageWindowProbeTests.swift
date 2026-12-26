@@ -289,6 +289,20 @@ final class UsageWindowProbeTests: XCTestCase {
     }
 
     /// 빈 JSONL stream을 정상 완료로 오인하지 않도록 검증
+    func testCompletionCannotOverrideFailedTurnOrProcessExit() async {
+        let completion = probeOutput(assistantText: nil, usage: ["input_tokens": 170, "output_tokens": 4])
+        let failed = completion + Data("\n{\"type\":\"turn.failed\"}\n".utf8)
+        for (code, events) in [(Int32(1), completion), (0, failed)] {
+            let service = makeService(
+                fileSystem: RecordingFileSystem(metadata: .init(exists: true)),
+                locator: RecordingLocator(url: executableURL),
+                runner: RecordingRunner(result: .init(exitStatus: code, stdout: events))
+            )
+            let result = await service.probe(config())
+            XCTAssertEqual(result.failureCategory, code == 0 ? .commandFailure : .nonZeroExit)
+        }
+    }
+
     func testEmptyStreamFails() async {
         let runner = RecordingRunner(result: .init(exitStatus: 0, stdout: Data()))
         let service = makeService(
@@ -511,6 +525,8 @@ final class UsageWindowProbeTests: XCTestCase {
           printf '%s\\n' '{"models":[{"slug":"gpt-6-luna"},{"slug":"gpt-5.6-luna","tool_mode":"code_mode_only","apply_patch_tool_type":"freeform","use_responses_lite":true}]}'
           exit 0
         fi
+        [ -L "$CODEX_HOME/auth.json" ] || exit 11
+        [ -z "$(/bin/ls -A .)" ] || exit 12
         printf '%s\\n' "$PATH"
         printf '%s\\n' "$@"
         for argument in "$@"; do
