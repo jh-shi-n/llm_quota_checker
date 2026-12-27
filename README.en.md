@@ -81,6 +81,7 @@ The app saves the folder and checks the quota on the next refresh.
 - **Menu bar icon** — See accounts, automatic Ping status, and active tasks by service.
 - **Account indicator** — Click it to see remaining quotas, reset times, and active sessions.
 - **Refresh** (새로고침) — Check quotas and token usage again for that account.
+- **Quota periods** — Check the five-hour and weekly limits separately. If the service reports only a weekly limit, only the weekly value appears.
 - **Dash** (`—`) — The service did not supply a value or the app has yet to retrieve it.
 
 <img src="assets/screenshots/service-menu.png" width="340" alt="Menu bar panel with accounts, activity, and automatic Ping status for Codex, Claude, and Gemini">
@@ -151,17 +152,23 @@ Click the menu bar icon. Select **Open settings** (설정 열기).
 <summary>Choose a model and use Ping for each service</summary>
 
 1. Go to **Settings → Quota → Reset time settings** (설정 → 할당량 → 초기화 시간 설정).
-2. Choose a **Model** (모델) for a connected service (Codex or Gemini).
+2. Choose a **Model** (모델) for Codex, Claude, or Gemini.
 3. To send requests automatically, turn on **Automatic Ping after reset** (초기화 후 자동 Ping).
 
 - **Codex** — The settings apply to all connected Codex accounts.
+- **Claude** — The settings apply to all connected Claude accounts. Automatic Ping defaults to **Off**.
+  - **Automatic** uses Haiku. You can also select Haiku, Sonnet, or Opus.
+  - Claude sets the weekly reset time. A Ping cannot change it.
 - **Gemini** — The settings apply to the current `agy` login.
-- **Model list** — Click the refresh button beside the model to read the list from the installed CLI.
-- **Automatic Ping** — The app must confirm that more than 10% of the weekly quota remains. If required quota data is missing, it skips the request.
+- **Model list** — For Codex and Gemini, click the refresh button beside the model to read the list from the installed CLI.
+- **Automatic Ping** — After a reset, the app checks usage and the next reset time again.
+  - It skips the Ping if you already used that period or if the next reset time is confirmed.
+  - It also skips the Ping if 10% or less of the weekly quota remains or if it cannot verify the required balance.
+- **Account details** — The **Automatic send** (자동 전송) checkbox controls the same service setting.
 - **Manual Ping** — Click **Set time** (시간 설정) in account details. The service determines the reset time.
 - **Reset credits** — Only eligible Codex accounts support credits. You cannot undo a credit redemption.
 
-<img src="assets/screenshots/quota-settings.png" width="520" alt="Quota tab with refresh interval, advance reset alerts, and Codex and Gemini model selectors">
+<img src="assets/screenshots/quota-settings.png" width="520" alt="Quota tab with refresh interval, advance reset alerts, automatic Ping, and model selectors for Codex, Claude, and Gemini">
 
 </details>
 
@@ -179,7 +186,7 @@ Before installation, it verifies the ZIP against its detached signature (`.zip.s
 
 - Settings — `~/Library/Application Support/CodexQuotaMonitor/config.json`
 - Usage and quota cache — `~/Library/Application Support/CodexQuotaMonitor/app.sqlite`
-- Model lists — One file per service in `~/Library/Caches/CodexQuotaMonitor/`
+- Codex and Gemini model lists — One file per service in `~/Library/Caches/CodexQuotaMonitor/`
 - List refresh — After 15 minutes, the app checks for models the next time you open the **Quota** tab.
 
 The app restores cached Gemini quotas only when the current login matches the saved account.
