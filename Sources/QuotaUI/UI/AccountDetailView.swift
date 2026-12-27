@@ -83,7 +83,12 @@ public struct AccountDetailView: View {
                 }
                 if account.provider.capabilities.sessionActivity != nil { accountActivity }
 
-                if account.provider.capabilities.windowAnchorPing { usageWindowProbeSection }
+                if account.provider.capabilities.windowAnchorPing {
+                    usageWindowProbeSection
+                        .task(id: probeStore.historyConnection(for: account)) {
+                            await probeStore.loadHistory(for: account)
+                        }
+                }
 
                 if account.status != .error { quotaMessage }
             }
@@ -119,8 +124,7 @@ public struct AccountDetailView: View {
     private var usageWindowProbeSection: some View {
         let section = UsageWindowProbeSection(
             account: displayedAccount, probe: currentProbePresentation,
-            isRunning: isProbeRunning, runningStartedAt: probeStore.startedAt(for: account),
-            lastExecutionAt: probeStore.lastStartedAt(for: account),
+            isRunning: isProbeRunning,
             isConfigured: displayedAccount.status != .notConfigured, onRun: runProbe,
             isConfirming: probeStore.isConfirming(for: account)
         )

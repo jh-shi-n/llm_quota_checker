@@ -58,6 +58,7 @@ package final class AppDatabase: @unchecked Sendable {
         defer { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) }
         _ = try run("CREATE TABLE IF NOT EXISTS quota_snapshots(connection_id TEXT PRIMARY KEY, snapshot BLOB NOT NULL, observed_at REAL NOT NULL, expires_at REAL NOT NULL)")
         _ = try run("CREATE TABLE IF NOT EXISTS token_usage(connection_id TEXT PRIMARY KEY, snapshot BLOB NOT NULL, observed_at REAL NOT NULL)")
+        _ = try run("CREATE TABLE IF NOT EXISTS ping_history(connection_id TEXT PRIMARY KEY, snapshot BLOB NOT NULL, executed_at REAL NOT NULL)")
         _ = try run("CREATE TABLE IF NOT EXISTS reset_evidence(connection_id TEXT NOT NULL, window_id TEXT NOT NULL, reset_at REAL NOT NULL, observed_at REAL NOT NULL, PRIMARY KEY(connection_id, window_id))")
         _ = try run("CREATE TABLE IF NOT EXISTS scan_cursors(connection_id TEXT NOT NULL, file TEXT NOT NULL, offset INTEGER NOT NULL, PRIMARY KEY(connection_id, file))")
         _ = try run("CREATE TRIGGER IF NOT EXISTS drop_evidence AFTER DELETE ON quota_snapshots BEGIN DELETE FROM reset_evidence WHERE connection_id=OLD.connection_id; END")

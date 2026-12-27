@@ -76,6 +76,7 @@ final class ClaudePingTests: XCTestCase {
             let anchor = try XCTUnwrap(f.adapter.windowAnchor)
             let result = await anchor.ping(selection: choice, expected: state)
             XCTAssertTrue(result.isSuccess, result.userMessage)
+            XCTAssertNotNil(result.executedAt)
             XCTAssertEqual(result.usage?.totalTokensIncludingComponents, 30)
             XCTAssertEqual(result.commandMetadata.modelIdentifier, model)
             XCTAssertTrue(result.commandMetadata.isEphemeral)
@@ -139,23 +140,57 @@ final class ClaudePingTests: XCTestCase {
             }
             let result = await f.adapter.ping(selection: choice, expected: expected)
             XCTAssertFalse(result.isSuccess, reason)
+            XCTAssertNil(result.executedAt, reason)
             XCTAssertFalse(FileManager.default.fileExists(atPath: f.calls.path), reason)
         }
     }
 
+    func testClaudeRequiresAReplyOrPositiveUsageAfterSuccess() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let state = try await f.quota()
+        let messages = [
+            (#"{}"#, false),
+            (#"{"result":"  ","usage":{"input_tokens":0,"output_tokens":0}}"#, false),
+            (#"{"result":"SECRET_REPLY"}"#, true),
+            (#"{"usage":{"input_tokens":12,"output_tokens":1}}"#, true)
+        ]
+        for (fields, accepted) in messages {
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(fields.utf8)) as? [String: Any])
+            object["type"] = "result"
+            object["subtype"] = "success"
+            object["is_error"] = false
+            object["num_turns"] = 1
+            try f.write("reply", String(decoding: JSONSerialization.data(withJSONObject: object), as: UTF8.self))
+            let result = await f.adapter.ping(selection: .automatic, expected: state)
+            XCTAssertEqual(result.isSuccess, accepted)
+            XCTAssertEqual(result.failureCategory, accepted ? nil : .emptyResponse)
+            XCTAssertNotNil(result.executedAt)
+            XCTAssertFalse(String(describing: result).contains("SECRET_REPLY"))
+        }
+    }
+
     func testChangedOrganizationOrInvalidResponseDoesNotReportSuccess() async throws {
-        for reason in ["switch", "unrecognized", "error", "zeroTurns"] {
+        for reason in ["switch", "unrecognized", "error", "zeroTurns", "empty"] {
             let f = try Fixture()
             defer { f.cleanup() }
             let state = try await f.quota()
             switch reason {
             case "switch": try f.login(org: "second", name: "switch")
+            case "empty": try f.write("reply", "  \n")
             case "error": try f.write("reply", #"{"type":"result","subtype":"success","is_error":true,"num_turns":1}"#)
             case "zeroTurns": try f.write("reply", #"{"type":"result","subtype":"success","is_error":false,"num_turns":0}"#)
             default: try f.write("reply", "SECRET_OUTPUT")
             }
             let result = await f.adapter.ping(selection: .automatic, expected: state)
-            XCTAssertEqual(result.failureCategory, reason == "switch" ? .authenticationFailure : .malformedOutput)
+            let expected: UsageWindowProbeFailureCategory = switch reason {
+            case "switch": .authenticationFailure
+            case "empty": .emptyResponse
+            case "error": .commandFailure
+            default: .malformedOutput
+            }
+            XCTAssertEqual(result.failureCategory, expected)
+            XCTAssertNotNil(result.executedAt, reason)
             XCTAssertFalse(result.userMessage.contains("SECRET_OUTPUT"))
             XCTAssertEqual(try String(contentsOf: f.calls, encoding: .utf8).components(separatedBy: "--print").count, 2)
         }
@@ -175,5 +210,6 @@ final class ClaudePingTests: XCTestCase {
         job.cancel()
         let result = await job.value
         XCTAssertTrue(result.isCancelled)
+        XCTAssertNotNil(result.executedAt)
     }
 }

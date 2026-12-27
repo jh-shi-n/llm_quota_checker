@@ -4,6 +4,7 @@ import CoreFoundation
 import Darwin
 import Dispatch
 import Foundation
+import os
 
 /// A parser summary that contains only structured, non-sensitive facts about
 /// the bounded JSONL stream.
@@ -13,7 +14,7 @@ public struct UsageWindowProbeParseResult: Equatable, Sendable {
     public let sawValidObject: Bool
     public let sawMalformedLine: Bool
     public let sawCompletion: Bool
-    public let sawExpectedAssistantOutput: Bool
+    public let sawAssistantOutput: Bool
     public let sawError: Bool
     /// A bounded categorical diagnosis extracted only from an error event.
     /// No source text is retained or exposed.
@@ -25,7 +26,7 @@ public struct UsageWindowProbeParseResult: Equatable, Sendable {
         sawValidObject: Bool = false,
         sawMalformedLine: Bool = false,
         sawCompletion: Bool = false,
-        sawExpectedAssistantOutput: Bool = false,
+        sawAssistantOutput: Bool = false,
         sawError: Bool = false,
         failureCategoryHint: UsageWindowProbeFailureCategory? = nil
     ) {
@@ -34,7 +35,7 @@ public struct UsageWindowProbeParseResult: Equatable, Sendable {
         self.sawValidObject = sawValidObject
         self.sawMalformedLine = sawMalformedLine
         self.sawCompletion = sawCompletion
-        self.sawExpectedAssistantOutput = sawExpectedAssistantOutput
+        self.sawAssistantOutput = sawAssistantOutput
         self.sawError = sawError
         self.failureCategoryHint = failureCategoryHint
     }
@@ -56,7 +57,7 @@ public struct UsageWindowProbeJSONLParser: Sendable {
     private var sawValidObject = false
     private var sawMalformedLine = false
     private var sawCompletion = false
-    private var sawExpectedAssistantOutput = false
+    private var sawAssistantOutput = false
     private var sawError = false
     private var failureCategoryHint: UsageWindowProbeFailureCategory?
 
@@ -96,7 +97,7 @@ public struct UsageWindowProbeJSONLParser: Sendable {
             sawValidObject: sawValidObject,
             sawMalformedLine: sawMalformedLine,
             sawCompletion: sawCompletion,
-            sawExpectedAssistantOutput: sawExpectedAssistantOutput,
+            sawAssistantOutput: sawAssistantOutput,
             sawError: sawError,
             failureCategoryHint: failureCategoryHint
         )
@@ -145,11 +146,11 @@ public struct UsageWindowProbeJSONLParser: Sendable {
         }
         if isTurnCompletionEvent(dictionary) {
             sawCompletion = true
+            if let counts = dictionary["usage"] as? [String: Any] {
+                collectUsage(from: counts)
+            }
         }
-        if hasExpectedAssistantOutput(in: dictionary) {
-            sawExpectedAssistantOutput = true
-        }
-        collectUsage(from: dictionary)
+        if hasAssistantOutput(in: dictionary) { sawAssistantOutput = true }
     }
 
     private func containsError(in dictionary: [String: Any]) -> Bool {
@@ -212,8 +213,8 @@ public struct UsageWindowProbeJSONLParser: Sendable {
         dictionary["type"] as? String == "turn.completed"
     }
 
-    /// item 완료 이벤트의 assistant 출력이 `1`인지 boolean으로만 확인하는 판별
-    private func hasExpectedAssistantOutput(in dictionary: [String: Any]) -> Bool {
+    /// Retain the presence of a reply, never its text.
+    private func hasAssistantOutput(in dictionary: [String: Any]) -> Bool {
         guard dictionary["type"] as? String == "item.completed",
               let item = dictionary["item"] as? [String: Any],
               item["type"] as? String == "agent_message",
@@ -221,7 +222,7 @@ public struct UsageWindowProbeJSONLParser: Sendable {
         else {
             return false
         }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func diagnosticHint(in dictionary: [String: Any]) -> UsageWindowProbeFailureCategory? {
@@ -526,10 +527,8 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
     }
 
     /// 취소 wakeup과 제한 종료를 포함해 격리 프로세스 실행
-    public func run(
-        command: UsageWindowProbeCommand,
-        timeout: TimeInterval
-    ) async throws -> UsageWindowProbeProcessResult {
+    public func run(command: UsageWindowProbeCommand, timeout: TimeInterval,
+                    onLaunch: @escaping @Sendable () -> Void) async throws -> UsageWindowProbeProcessResult {
         let wakeSignal = DispatchSemaphore(value: 0)
         let exitSignal = DispatchSemaphore(value: 0)
         let cancellation = ProcessCancellation(wakeSignal: wakeSignal)
@@ -544,7 +543,7 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
                             try DiagnosticLogContext.$operationID.withValue(operationID) {
                                 try self.runSynchronously(
                                     command: command, timeout: timeout, cancellation: cancellation,
-                                    wakeSignal: wakeSignal, exitSignal: exitSignal
+                                    wakeSignal: wakeSignal, exitSignal: exitSignal, onLaunch: onLaunch
                                 )
                             }
                         }
@@ -720,7 +719,8 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
         timeout: TimeInterval,
         cancellation: ProcessCancellation,
         wakeSignal: DispatchSemaphore,
-        exitSignal: DispatchSemaphore
+        exitSignal: DispatchSemaphore,
+        onLaunch: @Sendable () -> Void
     ) throws -> UsageWindowProbeProcessResult {
         let processStarted = ProcessInfo.processInfo.systemUptime
         var processFields: [DiagnosticField: DiagnosticValue] = [:]
@@ -840,6 +840,7 @@ public final class UsageWindowProbeLiveProcessRunner: UsageWindowProbeProcessRun
             }
             throw UsageWindowProbeProcessError.launchFailure
         }
+        onLaunch()
         let processGroup = ProcessGroupTermination.group(of: process)
         // 부모의 파이프 쓰기 사본 해제를 통한 EOF 지연 방지
         closeParentWritingHandles(inputPipe: inputPipe, outputPipe: outputPipe, errorPipe: errorPipe)
@@ -1135,10 +1136,14 @@ public actor UsageWindowProbeService {
             command.expectedAccountEmail = email
             command.expectedPlanType = expected.planType
         }
+        let launch = OSAllocatedUnfairLock<Date?>(initialState: nil)
+        var executedAt: Date? { launch.withLock { $0 } }
         do {
-            let processResult = try await processRunner.run(command: command, timeout: timeout)
+            let processResult = try await processRunner.run(command: command, timeout: timeout) { [clock] in
+                launch.withLock { $0 = clock() }
+            }
             if Task.isCancelled {
-                return cancelled(accountID: config.id, startedAt: startedAt, metadata: command.metadata)
+                return cancelled(accountID: config.id, startedAt: startedAt, metadata: command.metadata, executedAt: executedAt)
             }
             var parser = UsageWindowProbeJSONLParser()
             parser.append(processResult.stdout)
@@ -1151,7 +1156,7 @@ public actor UsageWindowProbeService {
                     accountID: config.id,
                     startedAt: startedAt,
                     category: boundedStreamHint ?? .nonZeroExit,
-                    metadata: command.metadata
+                    metadata: command.metadata, executedAt: executedAt
                 )
             }
 
@@ -1160,24 +1165,18 @@ public actor UsageWindowProbeService {
                     accountID: config.id,
                     startedAt: startedAt,
                     category: boundedStreamHint ?? .commandFailure,
-                    metadata: command.metadata
+                    metadata: command.metadata, executedAt: executedAt
                 )
             }
-            if parsed.isMalformedOnlyOutput {
-                return failure(
-                    accountID: config.id,
-                    startedAt: startedAt,
-                    category: .malformedOutput,
-                    metadata: command.metadata
-                )
-            }
-            guard parsed.sawCompletion else {
-                return failure(
-                    accountID: config.id,
-                    startedAt: startedAt,
-                    category: .malformedOutput,
-                    metadata: command.metadata
-                )
+            let problem: UsageWindowProbeFailureCategory?
+            if executedAt == nil { problem = .launchFailure }
+            else if !parsed.sawNonWhitespaceOutput { problem = .emptyResponse }
+            else if !parsed.sawCompletion { problem = .malformedOutput }
+            else if !parsed.sawAssistantOutput && parsed.usage?.hasPositiveUsage != true { problem = .emptyResponse }
+            else { problem = nil }
+            if let problem {
+                return failure(accountID: config.id, startedAt: startedAt, category: problem,
+                               metadata: command.metadata, executedAt: executedAt)
             }
 
             return UsageWindowProbeResult(
@@ -1186,16 +1185,17 @@ public actor UsageWindowProbeService {
                 startedAt: startedAt,
                 completedAt: clock(),
                 usage: parsed.usage,
-                commandMetadata: processResult.resolvedModel.map { .init(modelIdentifier: $0) } ?? command.metadata
+                commandMetadata: processResult.resolvedModel.map { .init(modelIdentifier: $0) } ?? command.metadata,
+                executedAt: executedAt
             )
         } catch let error as UsageWindowProbeProcessError {
             if Task.isCancelled {
-                return cancelled(accountID: config.id, startedAt: startedAt, metadata: command.metadata)
+                return cancelled(accountID: config.id, startedAt: startedAt, metadata: command.metadata, executedAt: executedAt)
             }
             let category: UsageWindowProbeFailureCategory
             switch error {
             case .cancelled:
-                return cancelled(accountID: config.id, startedAt: startedAt, metadata: command.metadata)
+                return cancelled(accountID: config.id, startedAt: startedAt, metadata: command.metadata, executedAt: executedAt)
             case .timeout:
                 category = .timeout
             case .modelUnavailable:
@@ -1213,17 +1213,17 @@ public actor UsageWindowProbeService {
                 accountID: config.id,
                 startedAt: startedAt,
                 category: category,
-                metadata: command.metadata
+                metadata: command.metadata, executedAt: executedAt
             )
         } catch {
             if Task.isCancelled {
-                return cancelled(accountID: config.id, startedAt: startedAt, metadata: command.metadata)
+                return cancelled(accountID: config.id, startedAt: startedAt, metadata: command.metadata, executedAt: executedAt)
             }
             return failure(
                 accountID: config.id,
                 startedAt: startedAt,
                 category: .processFailure,
-                metadata: command.metadata
+                metadata: command.metadata, executedAt: executedAt
             )
         }
     }
@@ -1232,14 +1232,16 @@ public actor UsageWindowProbeService {
     private func cancelled(
         accountID: String,
         startedAt: Date,
-        metadata: UsageWindowProbeCommandMetadata
+        metadata: UsageWindowProbeCommandMetadata,
+        executedAt: Date? = nil
     ) -> UsageWindowProbeResult {
         UsageWindowProbeResult(
             accountID: accountID,
             status: .cancelled,
             startedAt: startedAt,
             completedAt: clock(),
-            commandMetadata: metadata
+            commandMetadata: metadata,
+            executedAt: executedAt
         )
     }
 
@@ -1247,7 +1249,8 @@ public actor UsageWindowProbeService {
         accountID: String,
         startedAt: Date,
         category: UsageWindowProbeFailureCategory,
-        metadata: UsageWindowProbeCommandMetadata
+        metadata: UsageWindowProbeCommandMetadata,
+        executedAt: Date? = nil
     ) -> UsageWindowProbeResult {
         UsageWindowProbeResult(
             accountID: accountID,
@@ -1255,7 +1258,8 @@ public actor UsageWindowProbeService {
             startedAt: startedAt,
             completedAt: clock(),
             failureCategory: category,
-            commandMetadata: metadata
+            commandMetadata: metadata,
+            executedAt: executedAt
         )
     }
 }

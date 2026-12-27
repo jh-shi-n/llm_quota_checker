@@ -18,7 +18,26 @@ public enum UsageWindowProbeFailureCategory: String, Codable, Equatable, Sendabl
     case authenticationFailure
     case rateLimited
     case commandFailure
+    case emptyResponse
     case malformedOutput
+
+    /// Provider-neutral text for account details, notifications and restored history.
+    package var displayReason: String {
+        switch self {
+        case .emptyResponse: "응답 없음"
+        case .malformedOutput: "응답 형식 오류"
+        case .timeout: "응답 시간 초과"
+        case .commandFailure, .nonZeroExit, .processFailure: "전송 실패"
+        case .authenticationFailure, .missingAuthentication: "로그인 확인 실패"
+        case .notConfigured: "계정 미연결"
+        case .executableUnavailable: "CLI를 찾을 수 없음"
+        case .launchFailure: "명령 실행 실패"
+        case .alreadyRunning: "이미 실행 중"
+        case .configurationFailure: "CLI 설정 오류"
+        case .modelUnavailable, .unsupportedModel: "모델 사용 불가"
+        case .rateLimited: "잔량 부족 또는 한도 확인 실패"
+        }
+    }
 
     /// Compatibility spellings useful to hosts that use shorter labels.
     public static var missingAuth: Self { .missingAuthentication }
@@ -65,9 +84,17 @@ public enum UsageWindowProbeFailureCategory: String, Codable, Equatable, Sendabl
             return "Codex 요청이 제한되었습니다. 잠시 후 다시 시도해 주세요."
         case .commandFailure:
             return "Codex가 사용량 확인 요청을 처리하지 못했습니다."
+        case .emptyResponse:
+            return "Ping 응답이 없습니다."
         case .malformedOutput:
             return "Codex 사용량 확인 결과를 해석하지 못했습니다."
         }
+    }
+}
+
+extension Data {
+    package var isBlankPingOutput: Bool {
+        allSatisfy { $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }
     }
 }
 
@@ -92,6 +119,11 @@ public struct UsageWindowProbeTokenUsage: Codable, Equatable, Sendable {
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
         self.totalTokens = totalTokens
+    }
+
+    /// A bare completion marker is not a reply. Some CLI modes return usage without text.
+    package var hasPositiveUsage: Bool {
+        [inputTokens, outputTokens, totalTokens].contains { ($0 ?? 0) > 0 }
     }
 
     public var hasReportedUsage: Bool {
@@ -155,6 +187,8 @@ public struct UsageWindowProbeResult: Codable, Equatable, Sendable {
     public let status: UsageWindowProbeResultStatus
     public let startedAt: Date
     public let completedAt: Date
+    /// Nil when the request stopped at a guard, model lookup or login check.
+    public let executedAt: Date?
     public let usage: UsageWindowProbeTokenUsage?
     public let failureCategory: UsageWindowProbeFailureCategory?
     public let userMessage: String
@@ -168,12 +202,14 @@ public struct UsageWindowProbeResult: Codable, Equatable, Sendable {
         usage: UsageWindowProbeTokenUsage? = nil,
         failureCategory: UsageWindowProbeFailureCategory? = nil,
         userMessage: String? = nil,
-        commandMetadata: UsageWindowProbeCommandMetadata = .default
+        commandMetadata: UsageWindowProbeCommandMetadata = .default,
+        executedAt: Date? = nil
     ) {
         self.accountID = accountID
         self.status = status
         self.startedAt = startedAt
         self.completedAt = completedAt
+        self.executedAt = executedAt
         self.usage = usage
         self.failureCategory = failureCategory
         self.userMessage = userMessage ?? failureCategory?.userMessage ??
@@ -320,8 +356,13 @@ public struct UsageWindowProbeProcessResult: Equatable, Sendable {
 public typealias UsageWindowProbeProcessOutput = UsageWindowProbeProcessResult
 
 public protocol UsageWindowProbeProcessRunning: Sendable {
-    func run(
-        command: UsageWindowProbeCommand,
-        timeout: TimeInterval
-    ) async throws -> UsageWindowProbeProcessResult
+    /// Call onLaunch only after the actual Ping process has started.
+    func run(command: UsageWindowProbeCommand, timeout: TimeInterval,
+             onLaunch: @escaping @Sendable () -> Void) async throws -> UsageWindowProbeProcessResult
+}
+
+public extension UsageWindowProbeProcessRunning {
+    func run(command: UsageWindowProbeCommand, timeout: TimeInterval) async throws -> UsageWindowProbeProcessResult {
+        try await run(command: command, timeout: timeout, onLaunch: {})
+    }
 }
