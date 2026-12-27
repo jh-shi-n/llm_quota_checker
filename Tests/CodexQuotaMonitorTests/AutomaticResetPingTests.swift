@@ -556,6 +556,21 @@ final class AutomaticResetPingTests: XCTestCase {
         XCTAssertTrue(h.alerts.isEmpty)
     }
 
+    func testLaunchedPingWithoutAValidReplyNeverResends() async {
+        for error in [UsageWindowProbeFailureCategory.emptyResponse, .malformedOutput, .commandFailure, .timeout] {
+            let h = AutomaticPingHarness()
+            h.failures = 4
+            h.failureCategory = error
+            h.didLaunch = true
+            h.trigger()
+            await h.coordinator.waitForPendingOperations()
+            XCTAssertEqual(h.probes, 1)
+            XCTAssertEqual(h.alerts.count, 1)
+            XCTAssertEqual(h.alerts.first?.body.contains(error.displayReason), true)
+            XCTAssertTrue(h.delays.isEmpty)
+        }
+    }
+
     /// 네 번 실패 시 재시도 종료 및 실패 알림 1회 검증
     func testExhaustedRetriesNotifyOnce() async {
         let h = AutomaticPingHarness()
@@ -677,6 +692,7 @@ private final class AutomaticPingHarness {
     var probes = 0
     var refreshes = 0
     var failures = 0
+    var didLaunch = false
     var failureCategory: UsageWindowProbeFailureCategory = .timeout
     var confirmationFails = false
     var confirmationResult: ResetTimeConfirmationResult?
@@ -705,7 +721,8 @@ private final class AutomaticPingHarness {
             refreshed.secondaryResetObservation = .stableObserved
             return UsageWindowProbePresentationResult(
                 result: UsageWindowProbeResult(accountID: account.id, status: failed ? .failure : .success,
-                    startedAt: clock, completedAt: clock, failureCategory: failed ? failureCategory : nil),
+                    startedAt: clock, completedAt: clock, failureCategory: failed ? failureCategory : nil,
+                    executedAt: !failed || didLaunch ? clock : nil),
                 quotaRefreshSucceeded: !failed && !confirmationFails,
                 refreshedAccount: failed || confirmationFails ? nil : refreshed,
                 resetConfirmation: confirmationResult

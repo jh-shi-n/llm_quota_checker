@@ -137,7 +137,8 @@ public struct ClaudeCLI: Sendable {
     }
 
     /// 표준입력을 닫은 CLI 명령의 크기·시간 제한 실행, 민감 출력의 로그 제외
-    func run(arguments: [String], home: URL, limit: TimeInterval, cancellation: Progress? = nil) throws -> Data {
+    func run(arguments: [String], home: URL, limit: TimeInterval, cancellation: Progress? = nil,
+             onLaunch: () -> Void = {}) throws -> Data {
         var cancelled: Bool { Task.isCancelled || cancellation?.isCancelled == true }
         guard let executable else { throw ClaudeQuotaError.cliMissing }
         let process = Process()
@@ -157,6 +158,7 @@ public struct ClaudeCLI: Sendable {
         process.standardOutput = handle
         if cancelled { throw CancellationError() }
         try process.run()
+        onLaunch()
         let group = ProcessGroupTermination.group(of: process)
         defer { ProcessGroupTermination.terminate(process, group: group, until: Date().addingTimeInterval(0.4)) }
         let deadline = ContinuousClock.now.advanced(by: .seconds(limit))

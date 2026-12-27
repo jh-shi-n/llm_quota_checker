@@ -377,8 +377,14 @@ public final class PreferencesStore: ObservableObject {
               !settingsLoadFailed, persistenceError == nil else { throw CocoaError(.fileWriteUnknown) }
         defer { deferredMigration = false }
         finishDefaultsMigration()
-        quotaStore?.configure(slots: slots)
+        configureDataStores(for: slots)
         restoreQuotaSnapshots()
+    }
+
+    private func configureDataStores(for committedSlots: [Slot]) {
+        guard configurationFile?.isStagingUpdate != true else { return }
+        quotaStore?.configure(slots: committedSlots)
+        services.probes.configure(slots: committedSlots)
     }
 
     private func matchesConnection(path: String, snapshot: QuotaSnapshot) -> Bool {
@@ -936,7 +942,7 @@ public final class PreferencesStore: ObservableObject {
             let resolvedPending = slots.contains { previous in
                 previous.pendingPath != nil && nextSlots.contains { $0.index == previous.index && $0.pendingPath == nil }
             }
-            quotaStore?.configure(slots: nextSlots)
+            configureDataStores(for: nextSlots)
             committedBundle = candidate
             slots = nextSlots
             endSlotEdit()

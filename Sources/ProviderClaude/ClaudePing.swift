@@ -20,13 +20,15 @@ extension ClaudeAdapter: WindowAnchorCapability {
     private func sendPing(selection: PingModelSelection, expected: AccountSnapshot,
                           cancellation: Progress) -> UsageWindowProbeResult {
         let started = Date()
+        var executedAt: Date?
         var model = "Claude"
         func result(_ status: UsageWindowProbeResultStatus, _ category: UsageWindowProbeFailureCategory? = nil,
                     _ message: String? = nil, usage: UsageWindowProbeTokenUsage? = nil) -> UsageWindowProbeResult {
             .init(accountID: config.id, status: status, startedAt: started, completedAt: Date(),
                   usage: usage, failureCategory: category, userMessage: message,
                   commandMetadata: .init(displayName: "Claude", modelIdentifier: model, sandbox: "no-tools",
-                                         isEphemeral: true, skipsGitRepositoryCheck: false, ignoresRules: true))
+                                         isEphemeral: true, skipsGitRepositoryCheck: false, ignoresRules: true),
+                  executedAt: executedAt)
         }
         guard config.isConfigured, config.provider == .claude, expected.provider == config.provider,
               expected.id == config.id, expected.connectionID == config.connectionID,
@@ -61,12 +63,20 @@ extension ClaudeAdapter: WindowAnchorCapability {
                 "--tools", "", "--strict-mcp-config", "--permission-mode", "dontAsk",
                 "--max-turns", "1", "--output-format", "json", "--model", model,
                 "--system-prompt", "Reply with OK only.", "--print", "Reply with OK only."
-            ], home: config.home, limit: 40, cancellation: cancellation)
+            ], home: config.home, limit: 40, cancellation: cancellation, onLaunch: { executedAt = Date() })
             try verify()
-            guard let reply = try? JSONDecoder().decode(PingReply.self, from: data),
-                  reply.type == "result", reply.subtype == "success", !reply.is_error,
-                  reply.num_turns == 1 else {
-                return result(.failure, .malformedOutput, "Claude 전송 결과를 확인하지 못했습니다.")
+            guard executedAt != nil else { return result(.failure, .launchFailure, "Claude 명령 실행 실패") }
+            guard !data.isBlankPingOutput else { return result(.failure, .emptyResponse) }
+            guard let reply = try? JSONDecoder().decode(PingReply.self, from: data), reply.type == "result" else {
+                return result(.failure, .malformedOutput, "Claude 응답 형식 오류")
+            }
+            guard reply.subtype == "success", !reply.is_error else {
+                return result(.failure, .commandFailure, "Claude 전송 실패")
+            }
+            guard reply.num_turns == 1 else { return result(.failure, .malformedOutput, "Claude 응답 형식 오류") }
+            guard reply.result?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ||
+                    reply.usage?.counts?.hasPositiveUsage == true else {
+                return result(.failure, .emptyResponse)
             }
             return result(.success, usage: reply.usage?.counts)
         } catch is CancellationError {
@@ -87,6 +97,7 @@ extension ClaudeAdapter: WindowAnchorCapability {
         let subtype: String
         let is_error: Bool
         let num_turns: Int
+        let result: String?
         let usage: Usage?
         struct Usage: Decodable {
             let input_tokens: Int?

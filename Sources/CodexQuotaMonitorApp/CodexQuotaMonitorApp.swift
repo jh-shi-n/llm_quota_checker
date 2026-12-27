@@ -112,7 +112,9 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         checks: quotaMonitoring.checks,
         probe: { [weak self] account in
             guard let self else { return AccountDashboardDefaults.unavailableProbe(accountID: account.id, category: .notConfigured) }
-            return await self.runUsageWindowProbe(account, automatic: true)
+            return await self.preferences.services.probes.runAutomatic(for: account) { account in
+                await self.runUsageWindowProbe(account, automatic: true)
+            }
         },
         scheduled: { [weak self] alert in
             guard let self else { return }
@@ -577,7 +579,6 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Ping 이전 조회 재사용을 막고 완료 이후 한도 조회 보장
-        let generation = account.configurationGeneration
         let outcome = await quotaMonitoring.checks.observe(accountID: account.id)
         let refreshed = accountStore.state(for: account.id)
         if let failure = AccountDashboardDefaults.probePreflightFailure(
@@ -600,8 +601,12 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
         container.activeProbes[account.id] = task
         let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         if container.runningProbes[account.id] == ticket { container.activeProbes[account.id] = nil }
-        let isCurrent = !terminating && container.runningProbes[account.id] == ticket && generation == accountStore.state(for: account.id)?.configurationGeneration
-            && accountStore.configs.first(where: { $0.id == account.id }) == config
+        func stillOwnsPing() -> Bool {
+            !terminating && container.runningProbes[account.id] == ticket
+                && accountStore.state(for: account.id).map({ before.acceptsIdentity(of: $0) }) == true
+                && accountStore.configs.first(where: { $0.id == account.id }) == config
+        }
+        let isCurrent = stillOwnsPing()
         guard result.isSuccess,
               isCurrent
         else {
@@ -614,14 +619,15 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
                 primaryResetBefore: before.primaryResetAt,
                 secondaryResetBefore: before.secondaryResetAt,
                 quotaRefreshSucceeded: result.isSuccess ? false : nil,
+                refreshedAccount: isCurrent && result.executedAt != nil ? before : nil,
                 isCurrentAccount: isCurrent
             )
         }
-        preferences.services.probes.markConfirming(for: account)
+        preferences.services.probes.markConfirming(for: before, sent: result)
         let confirmation = await resetTime.confirm(before)
         let didRefresh = confirmation.lastRefreshSucceeded
-        let isStillCurrent = !terminating && container.runningProbes[account.id] == ticket && generation == accountStore.state(for: account.id)?.configurationGeneration
-            && accountStore.configs.first(where: { $0.id == account.id }) == config
+        let isStillCurrent = stillOwnsPing() && confirmation.isCurrentAccount
+            && (confirmation.account.map { before.acceptsIdentity(of: $0) } ?? true)
         let after = isStillCurrent ? confirmation.account : nil
         return UsageWindowProbePresentationResult(
             result: result,
@@ -630,8 +636,8 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
             secondaryResetBefore: before.secondaryResetAt,
             secondaryResetAfter: after?.secondaryResetAt,
             quotaRefreshSucceeded: didRefresh && isStillCurrent,
-            refreshedAccount: after,
-            isCurrentAccount: isStillCurrent && confirmation.isCurrentAccount,
+            refreshedAccount: after ?? (isStillCurrent ? before : nil),
+            isCurrentAccount: isStillCurrent,
             resetConfirmation: confirmation
         )
     }

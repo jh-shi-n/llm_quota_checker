@@ -17,7 +17,7 @@ struct UsageWindowProbePreferencesView: View {
             get: { preferences.automaticPingEnabled(for: provider) },
             set: { preferences.updateAutomaticResetPing($0, for: provider) }
         )
-        content.automaticResetPingError = preferences.persistenceError
+        content.automaticResetPingError = preferences.persistenceError ?? preferences.services.probes.notice(for: section.account)
         return content
     }
 }
@@ -34,8 +34,6 @@ public struct UsageWindowProbeSection: View {
     public let probe: UsageWindowProbePresentationResult?
     public let isRunning: Bool
     public let isConfirming: Bool
-    public let runningStartedAt: Date?
-    public let lastExecutionAt: Date?
     public let isConfigured: Bool
     public let onRun: () -> Void
     public var automaticResetPingEnabled: Binding<Bool>?
@@ -59,8 +57,6 @@ public struct UsageWindowProbeSection: View {
         account: AccountSnapshot,
         probe: UsageWindowProbePresentationResult? = nil,
         isRunning: Bool = false,
-        runningStartedAt: Date? = nil,
-        lastExecutionAt: Date? = nil,
         isConfigured: Bool? = nil,
         onRun: @escaping () -> Void = {},
         automaticResetPingEnabled: Binding<Bool>? = nil,
@@ -70,8 +66,6 @@ public struct UsageWindowProbeSection: View {
         self.probe = probe
         self.isRunning = isRunning
         self.isConfirming = isConfirming
-        self.runningStartedAt = runningStartedAt
-        self.lastExecutionAt = lastExecutionAt
         self.isConfigured = isConfigured ?? (account.status != .notConfigured)
         self.onRun = onRun
         self.automaticResetPingEnabled = automaticResetPingEnabled
@@ -118,7 +112,7 @@ public struct UsageWindowProbeSection: View {
                     : "연결한 \(account.provider.displayName) 계정의 한도를 사용합니다.\n주간 초기화 시각은 서비스가 정합니다.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if let result = probe?.result, result.isSuccess {
+            if !isRunning, let result = probe?.result, result.isSuccess, !result.commandMetadata.modelIdentifier.isEmpty {
                 Text("사용 모델 · " + result.commandMetadata.modelIdentifier)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -203,10 +197,9 @@ public struct UsageWindowProbeSection: View {
         }
     }
 
-    /// 마지막 버튼 실행 시각 표시; 서버 응답 시각으로 덮어쓰기 제외
+    /// Show the execution time of the latest Ping, independent of the subsequent quota read.
     var lastRunText: String {
-        let startedAt = lastExecutionAt ?? runningStartedAt
-        guard let startedAt else { return "—" }
+        guard let startedAt = probe?.result.executedAt else { return "—" }
         return AccountDashboardFormatting.dateText(startedAt, timeStyle: .medium)
     }
 
@@ -217,7 +210,7 @@ public struct UsageWindowProbeSection: View {
         // result is shown again as soon as the callback completes.
         if isRunning { return isConfirming ? "전송 완료 · 시각 확인 중" : "전송 중" }
         guard let result = probe?.result else {
-            return "실행 전"
+            return "기록 없음"
         }
         if result.isCancelled { return "취소됨" }
         if result.isSuccess, probe?.quotaRefreshSucceeded == false {
@@ -236,11 +229,7 @@ public struct UsageWindowProbeSection: View {
             return "전송 완료 · 시각 확인 중"
         }
         if result.isSuccess { return "전송 완료" }
-        if !automaticModel { return result.failureCategory?.userMessage ?? "실패" }
-        if result.commandMetadata == .default {
-            return result.failureCategory == .alreadyRunning ? "이미 전송 중입니다." : "전송 전 로그인과 할당량을 다시 확인해 주세요."
-        }
-        return result.userMessage
+        return "오류 · \(result.failureCategory?.displayReason ?? "전송 실패")"
     }
 
     /// 서버가 제공한 합계 또는 입력·출력 합산만 표시하고 이전 실행 수치 혼용 방지

@@ -177,8 +177,10 @@ final class DiagnosticLogContextTests: XCTestCase {
 /// 실제 CLI 호출 없이 완료 이벤트를 반환하는 테스트 경계
 private struct DiagnosticSuccessfulProbeRunner: UsageWindowProbeProcessRunning {
     /// 사용량과 정상 종료를 포함한 최소 JSONL 반환
-    func run(command: UsageWindowProbeCommand, timeout: TimeInterval) async throws -> UsageWindowProbeProcessResult {
-        UsageWindowProbeProcessResult(
+    func run(command: UsageWindowProbeCommand, timeout: TimeInterval,
+             onLaunch: @escaping @Sendable () -> Void) async throws -> UsageWindowProbeProcessResult {
+        onLaunch()
+        return UsageWindowProbeProcessResult(
             exitStatus: 0,
             stdout: Data("{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}\n".utf8)
         )

@@ -124,6 +124,7 @@ final class GeminiDashboardTests: XCTestCase {
         let result = await anchor.ping(selection: .automatic, expected: account)
         XCTAssertTrue(result.isSuccess)
         XCTAssertEqual(result.usage?.totalTokens, 24)
+        XCTAssertNotNil(result.executedAt)
         XCTAssertEqual(result.commandMetadata.modelIdentifier, "gemini-4-hydrogen-low")
         let calls = cli.commands
         XCTAssertEqual(calls.count, 4)
@@ -140,11 +141,56 @@ final class GeminiDashboardTests: XCTestCase {
         XCTAssertNil(AntigravityAdapter.pingModel(Data("claude-low\n--evil\ngemini-pro-orchestrator-low".utf8)))
     }
 
+    func testGeminiRequiresAReplyOrPositiveUsageAfterSuccess() async {
+        for (text, accepted) in [
+            ("", false),
+            (" \n", false),
+            (#"{"status":"SUCCESS","num_turns":1}"#, false),
+            (#"{"status":"SUCCESS","num_turns":1,"response":" ","usage":{"total_tokens":0}}"#, false),
+            (#"{"status":"SUCCESS","num_turns":1,"response":"SECRET_REPLY"}"#, true),
+            (#"{"status":"SUCCESS","num_turns":1,"usage":{"total_tokens":28}}"#, true)
+        ] {
+            let cli = GeminiCommandFixture(output: text)
+            let result = await AntigravityAdapter(config: config, run: cli.run).ping(selection: .automatic, expected: account)
+            XCTAssertEqual(result.isSuccess, accepted)
+            XCTAssertEqual(result.failureCategory, accepted ? nil : .emptyResponse)
+            XCTAssertNotNil(result.executedAt)
+            XCTAssertFalse(String(describing: result).contains("SECRET_REPLY"))
+        }
+    }
+
+    func testGeminiFailureToStartPrintDoesNotCreateAnExecution() async {
+        let cli = GeminiCommandFixture()
+        let adapter = AntigravityAdapter(config: config, run: { args in
+            if args.contains("--print") { throw AntigravityCLI.Failure.missing }
+            return try cli.run(args)
+        })
+        let result = await adapter.ping(selection: .automatic, expected: account)
+        XCTAssertNil(result.executedAt)
+        XCTAssertEqual(result.failureCategory, .executableUnavailable)
+    }
+
+    func testGeminiCancellationCountsOnlyAfterThePrintProcessLaunches() async {
+        for shouldLaunch in [false, true] {
+            let cli = GeminiCommandFixture()
+            let adapter = AntigravityAdapter(config: config, run: cli.run, runPing: { args, launch in
+                XCTAssertTrue(args.contains("--print"))
+                if shouldLaunch { launch() }
+                throw CancellationError()
+            })
+            let result = await adapter.ping(selection: .automatic, expected: account)
+            XCTAssertTrue(result.isCancelled)
+            XCTAssertEqual(result.executedAt != nil, shouldLaunch)
+            XCTAssertNil(result.usage)
+        }
+    }
+
     func testAccountAndModelFailuresNeverFallThroughToAnotherService() async {
         let cli = GeminiCommandFixture(login: "other@example.invalid")
         let adapter = AntigravityAdapter(config: config, run: cli.run)
         let changed = await adapter.ping(selection: .automatic, expected: account)
         XCTAssertEqual(changed.failureCategory, .authenticationFailure)
+        XCTAssertNil(changed.executedAt)
         XCTAssertFalse(cli.commands.contains { $0.contains("--print") })
         var incomplete = account
         incomplete.primaryRemainingPercent = nil
@@ -154,9 +200,13 @@ final class GeminiDashboardTests: XCTestCase {
         stale.connectionID = UUID()
         let replaced = await adapter.ping(selection: .automatic, expected: stale)
         XCTAssertEqual(replaced.failureCategory, .notConfigured)
+        let failed = GeminiCommandFixture(output: #"{"status":"FAILED","num_turns":1,"response":"hidden"}"#)
+        let rejection = await AntigravityAdapter(config: config, run: failed.run).ping(selection: .automatic, expected: account)
+        XCTAssertEqual(rejection.failureCategory, .commandFailure)
         let bad = GeminiCommandFixture(output: #"{"status":"SUCCESS","num_turns":0}"#)
         let result = await AntigravityAdapter(config: config, run: bad.run).ping(selection: .automatic, expected: account)
         XCTAssertEqual(result.failureCategory, .malformedOutput)
+        XCTAssertNotNil(result.executedAt)
         XCTAssertFalse(result.userMessage.contains("Codex"))
     }
 

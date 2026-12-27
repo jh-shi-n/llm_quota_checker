@@ -37,6 +37,7 @@ final class AppContainer {
         let database = AppDatabase(url: AppPaths.defaultDatabaseURL)
         let services = DashboardServices(
             tokens: AccountTokenUsageStore(repository: SQLiteAccountTokenUsageStore(database: database)),
+            probes: UsageWindowProbeStore(repository: SQLitePingHistoryStore(database: database)),
             statuses: [
                 .codex: serviceStatus,
                 .claude: OpenAIServiceStatusStore(fetch: ClaudeServiceStatusClient.fetch),

@@ -8,17 +8,24 @@ public struct AntigravityAdapter: ProviderAdapter {
 
     public let config: AccountConfig
     typealias Run = @Sendable ([String]) throws -> Data
+    typealias RunPing = @Sendable ([String], () -> Void) throws -> Data
     let run: Run
+    let runPing: RunPing
     let local: AntigravityLocalData
 
     public init(config: AccountConfig, local: AntigravityLocalData = AntigravityLocalData()) {
-        self.init(config: config, run: AntigravityCLI.run, local: local)
+        self.init(config: config, run: AntigravityCLI.run, local: local, runPing: AntigravityCLI.run(_:onLaunch:))
     }
 
     init(config: AccountConfig, run: @escaping Run,
-         local: AntigravityLocalData = AntigravityLocalData(readTier: { nil })) {
+         local: AntigravityLocalData = AntigravityLocalData(readTier: { nil }), runPing: RunPing? = nil) {
         self.config = config
         self.run = run
+        self.runPing = runPing ?? { args, launched in
+            let output = try run(args)
+            launched()
+            return output
+        }
         self.local = local
     }
 
@@ -173,6 +180,10 @@ enum AntigravityCLI {
     }
 
     static func run(_ arguments: [String]) throws -> Data {
+        try run(arguments, onLaunch: {})
+    }
+
+    static func run(_ arguments: [String], onLaunch: () -> Void) throws -> Data {
         let workspace = try AppPaths.temporaryWorkspace()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let process = try process(arguments, workspace: workspace)
@@ -182,6 +193,7 @@ enum AntigravityCLI {
         defer { try? handle.close() }
         try Task.checkCancellation()
         try process.run()
+        onLaunch()
         let group = ProcessGroupTermination.group(of: process)
         defer { ProcessGroupTermination.terminate(process, group: group, until: Date().addingTimeInterval(0.4)) }
         let deadline = ContinuousClock.now.advanced(by: .seconds(arguments.contains("--print") ? 50 : 12))

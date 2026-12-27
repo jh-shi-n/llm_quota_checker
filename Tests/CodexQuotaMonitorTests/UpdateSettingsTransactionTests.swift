@@ -74,6 +74,81 @@ final class UpdateSettingsTransactionTests: XCTestCase {
         XCTAssertEqual(PreferencesStore(userDefaults: f.defaults).accountPaths, store.accountPaths)
     }
 
+    func testAbortedUpdateDoesNotPruneHistoryOfAnExistingConnection() async throws {
+        let f = try fixture()
+        _ = try seed(f)
+        let url = f.root.appendingPathComponent("app.sqlite")
+        let original = Connection(folderPath: f.root.path, provider: .codex)
+        let prior = AppDatabase(url: url)
+        prior.configure(slots: [Slot(index: 1, connection: original)])
+        let repository = SQLitePingHistoryStore(database: prior)
+        var account = AccountSnapshot(id: "C1", email: "account@example.invalid", status: .normal)
+        account.connectionID = original.id
+        let launch = Date()
+        let sent = try XCTUnwrap(StoredPing(account: account, result: .init(accountID: "C1", status: .success,
+            startedAt: launch, completedAt: launch, executedAt: launch), refreshed: nil, primary: nil, secondary: nil))
+        try repository.save(sent, for: original.id)
+        let database = AppDatabase(url: url)
+        let probes = UsageWindowProbeStore(repository: SQLitePingHistoryStore(database: database))
+        let stage = PreferencesStore(services: DashboardServices(probes: probes), userDefaults: f.defaults,
+            configurationFile: f.transaction, quotaStore: SQLiteQuotaSnapshotStore(database: database))
+        XCTAssertNotEqual(stage.connectionIDs["C1"], original.id.uuidString)
+        XCTAssertThrowsError(try stage.completeUpdateMigration())
+        await stage.waitForCacheIO()
+        await probes.waitForPersistence()
+        XCTAssertNil(probes.notice(for: account))
+        XCTAssertEqual(try repository.latest(for: original.id), sent)
+        try f.transaction.validate()
+        try f.outcome("failed")
+        do {
+            try await f.transaction.commitAfterInstallation(version: "0.9.0", attempts: 1)
+            XCTFail("Failed update unexpectedly committed")
+        } catch {}
+        XCTAssertThrowsError(try stage.completeUpdateMigration())
+        await probes.waitForPersistence()
+        XCTAssertEqual(try repository.latest(for: original.id), sent)
+    }
+
+    func testPingHistoryStaysDormantWhileStagingAndFollowsCommittedConnectionOnRelaunch() async throws {
+        let f = try fixture()
+        _ = try seed(f)
+        let url = f.root.appendingPathComponent("app.sqlite")
+        func open(_ settings: any SettingsRepository) -> PreferencesStore {
+            let database = AppDatabase(url: url)
+            let probes = UsageWindowProbeStore(repository: SQLitePingHistoryStore(database: database))
+            return PreferencesStore(services: DashboardServices(probes: probes), userDefaults: f.defaults,
+                configurationFile: settings, quotaStore: SQLiteQuotaSnapshotStore(database: database))
+        }
+        let stage = open(f.transaction)
+        let probes = stage.services.probes
+        await stage.waitForCacheIO()
+        await probes.waitForPersistence()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        let id = try XCTUnwrap(stage.accountConfigs.first { $0.id == "C1" }?.connectionID)
+        try f.transaction.validate()
+        try f.outcome("success")
+        try await f.transaction.commitAfterInstallation(version: "0.9.0", attempts: 1)
+        try stage.completeUpdateMigration()
+        await stage.waitForCacheIO()
+        await probes.waitForPersistence()
+        var account = AccountSnapshot(id: "C1", email: "account@example.invalid", status: .normal)
+        account.connectionID = id
+        let sent = Date()
+        await probes.start(for: account) { state in
+            .init(result: .init(accountID: state.id, status: .success, startedAt: sent, completedAt: Date(), executedAt: sent))
+        }?.value
+        await probes.waitForPersistence()
+        XCTAssertNil(probes.notice(for: account))
+        let reloaded = open(f.live)
+        await reloaded.waitForCacheIO()
+        await reloaded.services.probes.waitForPersistence()
+        await reloaded.services.probes.loadHistory(for: account)
+        XCTAssertEqual(reloaded.accountConfigs.first { $0.id == "C1" }?.connectionID, id)
+        XCTAssertEqual(reloaded.services.probes.lastStartedAt(for: account), sent)
+        account.email = "other@example.invalid"
+        XCTAssertNil(reloaded.services.probes.presentation(for: account))
+    }
+
     func testConfirmedInstallCommitsPreparedUUIDAndDefersDatabaseUntilThen() async throws {
         let f = try fixture()
         let original = try seed(f)

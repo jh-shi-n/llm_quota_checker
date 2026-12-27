@@ -254,7 +254,7 @@ extension UsageWindowProbeFailureCategory: AppErrorCodeProviding {
         case .authenticationFailure: .pingAuthentication
         case .rateLimited: .pingRateLimit
         case .commandFailure: .pingCommand
-        case .malformedOutput: .pingOutput
+        case .emptyResponse, .malformedOutput: .pingOutput
         }
     }
 }

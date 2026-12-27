@@ -183,6 +183,7 @@ final class UsageWindowProbeTests: XCTestCase {
         let result = await service.probe(config())
 
         XCTAssertEqual(result.failureCategory, .missingAuthentication)
+        XCTAssertNil(result.executedAt)
         XCTAssertEqual(fileSystem.metadataCalls, 1)
         XCTAssertEqual(fileSystem.lastPath, config().authFile.path)
         XCTAssertEqual(locator.calls, 0)
@@ -216,6 +217,7 @@ final class UsageWindowProbeTests: XCTestCase {
         XCTAssertTrue(result.isSuccess)
         XCTAssertEqual(result.usage, UsageWindowProbeTokenUsage(inputTokens: 12, outputTokens: 7, totalTokens: 19))
         XCTAssertLessThanOrEqual(result.startedAt, result.completedAt)
+        XCTAssertNotNil(result.executedAt)
         XCTAssertNil(result.failureCategory)
         let state = await service.state(for: "C1")
         XCTAssertEqual(state.status, .success)
@@ -237,21 +239,25 @@ final class UsageWindowProbeTests: XCTestCase {
         XCTAssertNil(result.usage)
     }
 
-    /// 빈 응답과 정상 완료 이벤트의 성공 처리
-    func testEmptyAssistantOutputSucceedsWithTurnCompletion() async {
-        let runner = RecordingRunner(result: .init(
-            exitStatus: 0,
-            stdout: probeOutput(assistantText: nil)
-        ))
-        let service = makeService(
-            fileSystem: RecordingFileSystem(metadata: .init(exists: true)),
-            locator: RecordingLocator(url: executableURL),
-            runner: runner
-        )
-
-        let result = await service.probe(config())
-
-        XCTAssertTrue(result.isSuccess)
+    func testTurnCompletionRequiresAReplyOrPositiveReturnedUsage() async {
+        let unrelated = Data("{\"type\":\"other\",\"usage\":{\"input_tokens\":30}}\n".utf8)
+        let empty = probeOutput(assistantText: nil)
+        let cases: [(Data, Bool)] = [
+            (empty, false),
+            (unrelated + empty, false),
+            (probeOutput(assistantText: " \n ", usage: ["input_tokens": 0, "output_tokens": 0]), false),
+            (probeOutput(assistantText: nil, usage: ["input_tokens": 170, "output_tokens": 4]), true),
+            (probeOutput(assistantText: "OK"), true)
+        ]
+        for (data, expected) in cases {
+            let service = makeService(fileSystem: RecordingFileSystem(metadata: .init(exists: true)),
+                locator: RecordingLocator(url: executableURL),
+                runner: RecordingRunner(result: .init(exitStatus: 0, stdout: data)))
+            let result = await service.probe(config())
+            XCTAssertNotNil(result.executedAt)
+            XCTAssertEqual(result.isSuccess, expected)
+            XCTAssertEqual(result.failureCategory, expected ? nil : .emptyResponse)
+        }
     }
 
     /// 응답 내용에 의존하지 않는 정상 완료 판정
@@ -313,7 +319,16 @@ final class UsageWindowProbeTests: XCTestCase {
 
         let result = await service.probe(config())
 
-        XCTAssertEqual(result.failureCategory, .malformedOutput)
+        XCTAssertEqual(result.failureCategory, .emptyResponse)
+    }
+
+    func testLaunchFailureHasNoExecutionTime() async {
+        let service = makeService(fileSystem: RecordingFileSystem(metadata: .init(exists: true)),
+                                  locator: RecordingLocator(url: executableURL),
+                                  runner: RecordingRunner(error: .launchFailure))
+        let result = await service.probe(config())
+        XCTAssertEqual(result.failureCategory, .launchFailure)
+        XCTAssertNil(result.executedAt)
     }
 
     func testFailureDoesNotSurfaceRawProcessOutput() async {
@@ -332,6 +347,7 @@ final class UsageWindowProbeTests: XCTestCase {
         let result = await service.probe(config())
 
         XCTAssertEqual(result.failureCategory, .nonZeroExit)
+        XCTAssertNotNil(result.executedAt)
         XCTAssertFalse(result.userMessage.contains(secret))
         XCTAssertFalse(result.userMessage.contains("17"))
     }
@@ -428,6 +444,7 @@ final class UsageWindowProbeTests: XCTestCase {
 
         XCTAssertEqual(result.status, .cancelled)
         XCTAssertTrue(result.isCancelled)
+        XCTAssertNotNil(result.executedAt)
         XCTAssertNil(result.failureCategory)
         XCTAssertEqual(result.userMessage, "사용량 확인이 취소되었습니다.")
         XCTAssertEqual(state.status, .cancelled)
@@ -642,7 +659,9 @@ final class UsageWindowProbeTests: XCTestCase {
                 command.expectedAccountEmail = "expected@test"
                 let runner = UsageWindowProbeLiveProcessRunner()
                 do {
-                    _ = try await runner.run(command: command, timeout: expected == .timeout ? 0.7 : 4)
+                    _ = try await runner.run(command: command, timeout: expected == .timeout ? 0.7 : 4) {
+                        XCTFail("Login checks must not count as a Ping")
+                    }
                     XCTFail("Unexpected send")
                 } catch {
                     XCTAssertEqual(error as? UsageWindowProbeProcessError, expected)
@@ -846,9 +865,11 @@ private final class RecordingRunner: UsageWindowProbeProcessRunning, @unchecked 
 
     func run(
         command: UsageWindowProbeCommand,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        onLaunch: @escaping @Sendable () -> Void
     ) async throws -> UsageWindowProbeProcessResult {
         record(command: command)
+        if thrownError != .launchFailure { onLaunch() }
         if let thrownError { throw thrownError }
         return output!
     }
@@ -873,8 +894,10 @@ private actor BlockingRunner: UsageWindowProbeProcessRunning {
 
     func run(
         command: UsageWindowProbeCommand,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        onLaunch: @escaping @Sendable () -> Void
     ) async throws -> UsageWindowProbeProcessResult {
+        onLaunch()
         callCount += 1
         started.signal()
         return try await withCheckedThrowingContinuation { continuation in

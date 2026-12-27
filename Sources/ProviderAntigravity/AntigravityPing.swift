@@ -18,13 +18,15 @@ extension AntigravityAdapter: WindowAnchorCapability {
 
     private func sendPing(selection: PingModelSelection, expected: AccountSnapshot) -> UsageWindowProbeResult {
         let started = Date()
+        var executedAt: Date?
         var model = "Gemini"
         func result(_ status: UsageWindowProbeResultStatus, _ failure: UsageWindowProbeFailureCategory? = nil,
                     _ message: String? = nil, usage: UsageWindowProbeTokenUsage? = nil) -> UsageWindowProbeResult {
             UsageWindowProbeResult(accountID: config.id, status: status, startedAt: started, completedAt: Date(),
                 usage: usage, failureCategory: failure, userMessage: message,
                 commandMetadata: .init(displayName: "Gemini", modelIdentifier: model, sandbox: "terminal",
-                                       isEphemeral: false, skipsGitRepositoryCheck: false, ignoresRules: false))
+                                       isEphemeral: false, skipsGitRepositoryCheck: false, ignoresRules: false),
+                executedAt: executedAt)
         }
         guard isCurrentHome, expected.provider == config.provider, expected.id == config.id,
               config.connectionID == expected.connectionID, expected.status == .normal,
@@ -46,14 +48,21 @@ extension AntigravityAdapter: WindowAnchorCapability {
             guard abs(updated.timeIntervalSinceNow) <= 30 else {
                 return result(.failure, .timeout, "Gemini 잔량을 새로 조회하세요.")
             }
-            let data = try run(["--no-server", "--sandbox", "--disable-slash-commands", "--model", selected,
+            let data = try runPing(["--no-server", "--sandbox", "--disable-slash-commands", "--model", selected,
                                 "--output-format", "json", "--print-timeout", "40s", "--print",
-                                "Reply with OK only. Do not use tools."])
+                                "Reply with OK only. Do not use tools."]) { executedAt = Date() }
             try Task.checkCancellation()
             guard try login() == email else { throw AntigravityCLI.Failure.login }
-            guard let response = try? JSONDecoder().decode(PingResponse.self, from: data),
-                  response.status == "SUCCESS", response.num_turns > 0 else {
-                return result(.failure, .malformedOutput, "Gemini 전송 결과를 확인하지 못했습니다.")
+            guard executedAt != nil else { return result(.failure, .launchFailure, "Gemini 명령 실행 실패") }
+            guard !data.isBlankPingOutput else { return result(.failure, .emptyResponse) }
+            guard let response = try? JSONDecoder().decode(PingResponse.self, from: data) else {
+                return result(.failure, .malformedOutput, "Gemini 응답 형식 오류")
+            }
+            guard response.status == "SUCCESS" else { return result(.failure, .commandFailure, "Gemini 전송 실패") }
+            guard response.num_turns > 0 else { return result(.failure, .malformedOutput, "Gemini 응답 형식 오류") }
+            guard response.response?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ||
+                    response.usage?.counts?.hasPositiveUsage == true else {
+                return result(.failure, .emptyResponse)
             }
             return result(.success, usage: response.usage?.counts)
         } catch is CancellationError {
@@ -89,6 +98,7 @@ extension AntigravityAdapter: WindowAnchorCapability {
     private struct PingResponse: Decodable {
         let status: String
         let num_turns: Int
+        let response: String?
         let usage: Usage?
         struct Usage: Decodable {
             let input_tokens: Int?

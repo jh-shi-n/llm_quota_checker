@@ -436,20 +436,19 @@ final class QuotaPresentationTests: XCTestCase {
     }
 
     /// 실행 중 이전 결과의 시간·토큰을 현재 요청 값으로 오인하지 않는지 검증
-    func testProbeDetailsUseCurrentStartAndHidePreviousTokensWhileSending() {
+    func testProbeDetailsKeepOnlyTheActualLaunchAndHidePreviousTokensWhileSending() {
         let previous = Date(timeIntervalSince1970: 1_800_000_000)
-        let current = previous.addingTimeInterval(300)
         let result = UsageWindowProbeResult(accountID: "C1", status: .success,
             startedAt: previous, completedAt: previous.addingTimeInterval(5),
-            usage: UsageWindowProbeTokenUsage(inputTokens: 170, outputTokens: 4))
+            usage: UsageWindowProbeTokenUsage(inputTokens: 170, outputTokens: 4), executedAt: previous)
         let presentation = UsageWindowProbePresentationResult(result: result, quotaRefreshSucceeded: true)
         let running = UsageWindowProbeSection(account: AccountState(id: "C1", status: .normal),
-            probe: presentation, isRunning: true, runningStartedAt: current)
-        XCTAssertEqual(running.lastRunText, AccountDashboardFormatting.dateText(current, timeStyle: .medium))
+            probe: presentation, isRunning: true)
+        XCTAssertEqual(running.lastRunText, AccountDashboardFormatting.dateText(previous, timeStyle: .medium))
         XCTAssertEqual(running.tokenText, "—")
         XCTAssertEqual(running.resultText, "전송 중")
-        let finished = UsageWindowProbeSection(account: AccountState(id: "C1", status: .normal), probe: presentation, lastExecutionAt: current)
-        XCTAssertEqual(finished.lastRunText, AccountDashboardFormatting.dateText(current, timeStyle: .medium))
+        let finished = UsageWindowProbeSection(account: AccountState(id: "C1", status: .normal), probe: presentation)
+        XCTAssertEqual(finished.lastRunText, AccountDashboardFormatting.dateText(previous, timeStyle: .medium))
         XCTAssertEqual(finished.tokenText, "174 토큰")
         XCTAssertEqual(finished.resultText, "전송 완료 · 시각 확인 중")
     }

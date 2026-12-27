@@ -9,6 +9,17 @@ import XCTest
 /// 화면 수명과 독립적인 계정별 갱신 동작 검증
 @MainActor
 final class UsageWindowProbeStoreTests: XCTestCase {
+    private static func launchedSuccess(_ id: String) -> UsageWindowProbeResult {
+        let date = Date()
+        return .init(accountID: id, status: .success, startedAt: date, completedAt: date, executedAt: date)
+    }
+
+    private static func launchedFailure(accountID: String, category: UsageWindowProbeFailureCategory = .processFailure) -> UsageWindowProbePresentationResult {
+        let date = Date()
+        return .init(result: .init(accountID: accountID, status: .failure, startedAt: date, completedAt: date,
+                                   failureCategory: category, executedAt: date))
+    }
+
     /// 캐시 계정의 최초 식별 정보 보완 이후 현재 계정에 결과 연결 검증
     func testCachedProbeResultFollowsResolvedIdentity() async throws {
         let store = UsageWindowProbeStore()
@@ -17,9 +28,10 @@ final class UsageWindowProbeStoreTests: XCTestCase {
         let gate = ProbeStoreTestGate()
         let task = try XCTUnwrap(store.start(for: cached) { _ in
             await gate.wait()
+            let launch = Date()
             return UsageWindowProbePresentationResult(
                 result: UsageWindowProbeResult(accountID: "C2", status: .success,
-                    startedAt: Date(), completedAt: Date()),
+                    startedAt: launch, completedAt: Date(), executedAt: launch),
                 quotaRefreshSucceeded: true, refreshedAccount: resolved
             )
         })
@@ -34,7 +46,8 @@ final class UsageWindowProbeStoreTests: XCTestCase {
         await gate.release()
         await task.value
         XCTAssertEqual(store.presentation(for: resolved)?.refreshedAccount, resolved)
-        XCTAssertEqual(store.lastStartedAt(for: resolved), store.lastStartedAt(for: cached))
+        XCTAssertEqual(store.lastStartedAt(for: resolved), store.presentation(for: resolved)?.result.executedAt)
+        XCTAssertNil(store.lastStartedAt(for: cached))
         var different = resolved
         different.email = "changed@example.invalid"
         XCTAssertNil(store.presentation(for: different))
@@ -45,7 +58,7 @@ final class UsageWindowProbeStoreTests: XCTestCase {
         let store = UsageWindowProbeStore()
         let original = AccountState(id: "C1", email: "first@example.invalid", planType: "plus", status: .normal)
         await store.start(for: original) { account in
-            AccountDashboardDefaults.unavailableProbe(accountID: account.id)
+            Self.launchedFailure(accountID: account.id)
         }!.value
         XCTAssertNotNil(store.presentation(for: original))
         var gemini = original
@@ -74,14 +87,16 @@ final class UsageWindowProbeStoreTests: XCTestCase {
         let before = Date()
         let task = try XCTUnwrap(store.start(for: account) { account in
             await gate.wait()
-            return AccountDashboardDefaults.unavailableProbe(accountID: account.id)
+            let launched = Date()
+            return .init(result: .init(accountID: account.id, status: .success,
+                                       startedAt: launched, completedAt: Date(), executedAt: launched))
         })
         let started = try XCTUnwrap(store.startedAt(for: account))
         XCTAssertGreaterThanOrEqual(started, before)
         XCTAssertLessThanOrEqual(started, Date())
         XCTAssertNil(store.start(for: account) { _ in fatalError("중복 실행 금지") })
         XCTAssertEqual(store.startedAt(for: account), started)
-        XCTAssertEqual(store.lastStartedAt(for: account), started)
+        XCTAssertNil(store.lastStartedAt(for: account))
         var changed = account
         changed.configurationGeneration += 1
         XCTAssertNil(store.startedAt(for: changed))
@@ -90,7 +105,9 @@ final class UsageWindowProbeStoreTests: XCTestCase {
         await gate.release()
         await task.value
         XCTAssertNil(store.startedAt(for: account))
-        XCTAssertEqual(store.lastStartedAt(for: account), started)
+        let launched = try XCTUnwrap(store.presentation(for: account)?.result.executedAt)
+        XCTAssertGreaterThanOrEqual(launched, started)
+        XCTAssertEqual(store.lastStartedAt(for: account), launched)
         XCTAssertNil(UsageWindowProbeStore().lastStartedAt(for: account))
     }
 
@@ -103,7 +120,7 @@ final class UsageWindowProbeStoreTests: XCTestCase {
         let firstTask = store.start(for: first) { account in
             await gate.wait()
             XCTAssertFalse(Task.isCancelled)
-            return AccountDashboardDefaults.unavailableProbe(accountID: account.id)
+            return Self.launchedFailure(accountID: account.id)
         }!
         await gate.waitUntilStarted()
         let caller = Task { await firstTask.value }
@@ -114,7 +131,7 @@ final class UsageWindowProbeStoreTests: XCTestCase {
             return AccountDashboardDefaults.unavailableProbe(accountID: account.id)
         })
         let secondTask = store.start(for: second) { account in
-            AccountDashboardDefaults.unavailableProbe(accountID: account.id)
+            Self.launchedFailure(accountID: account.id)
         }!
         await secondTask.value
         XCTAssertEqual(store.presentation(for: second)?.result.accountID, "C2")
@@ -133,7 +150,7 @@ final class UsageWindowProbeStoreTests: XCTestCase {
         var current = old
         current.configurationGeneration += 1
         let task = store.start(for: old) { account in
-            AccountDashboardDefaults.unavailableProbe(accountID: account.id)
+            Self.launchedFailure(accountID: account.id)
         }!
         XCTAssertFalse(store.isRunning(for: current))
         await task.value
@@ -153,7 +170,7 @@ final class UsageWindowProbeStoreTests: XCTestCase {
             await quota.wait()
             XCTAssertFalse(Task.isCancelled)
             return UsageWindowProbePresentationResult(
-                result: UsageWindowProbeResult(accountID: account.id, status: .success, startedAt: Date(), completedAt: Date()),
+                result: Self.launchedSuccess(account.id),
                 quotaRefreshSucceeded: true,
                 refreshedAccount: account
             )
@@ -179,13 +196,13 @@ final class UsageWindowProbeStoreTests: XCTestCase {
         let store = UsageWindowProbeStore()
         let account = AccountState(id: "C1", status: .normal)
         await store.start(for: account) { account in
-            AccountDashboardDefaults.unavailableProbe(accountID: account.id, category: .timeout)
+            Self.launchedFailure(accountID: account.id, category: .timeout)
         }!.value
         XCTAssertFalse(store.isRunning(for: account))
         XCTAssertEqual(store.presentation(for: account)?.failureCategory, .timeout)
         let retry = store.start(for: account) { account in
             UsageWindowProbePresentationResult(
-                result: UsageWindowProbeResult(accountID: account.id, status: .success, startedAt: Date(), completedAt: Date()),
+                result: Self.launchedSuccess(account.id),
                 quotaRefreshSucceeded: false
             )
         }!
@@ -217,7 +234,7 @@ final class UsageWindowProbeStoreTests: XCTestCase {
         XCTAssertNil(store.presentation(for: account))
         await store.start(for: account) { account in
             UsageWindowProbePresentationResult(
-                result: UsageWindowProbeResult(accountID: account.id, status: .success, startedAt: Date(), completedAt: Date()),
+                result: Self.launchedSuccess(account.id),
                 isCurrentAccount: false
             )
         }!.value
@@ -233,7 +250,8 @@ final class UsageWindowProbeStoreTests: XCTestCase {
         let old = store.start(for: account) { account in
             await oldGate.wait()
             XCTAssertTrue(Task.isCancelled)
-            return AccountDashboardDefaults.unavailableProbe(accountID: account.id, category: .timeout)
+            store.markConfirming(for: account, sent: Self.launchedSuccess(account.id))
+            return Self.launchedFailure(accountID: account.id, category: .timeout)
         }!
         await oldGate.waitUntilStarted()
         store.cancelAll()
@@ -241,11 +259,12 @@ final class UsageWindowProbeStoreTests: XCTestCase {
         let newGate = ProbeStoreTestGate()
         let current = store.start(for: account) { account in
             await newGate.wait()
-            return AccountDashboardDefaults.unavailableProbe(accountID: account.id, category: .processFailure)
+            return Self.launchedFailure(accountID: account.id, category: .processFailure)
         }!
         await newGate.waitUntilStarted()
         await oldGate.release()
         await old.value
+        XCTAssertFalse(store.isConfirming(for: account))
         XCTAssertNil(store.presentation(for: account))
         XCTAssertTrue(store.isRunning(for: account))
         await newGate.release()

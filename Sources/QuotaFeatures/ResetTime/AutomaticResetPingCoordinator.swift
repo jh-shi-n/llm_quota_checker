@@ -302,7 +302,7 @@ public final class AutomaticResetPingCoordinator {
                     return
                 }
                 // A timed-out CLI request can still consume quota. Do not submit a second model request.
-                if fresh.provider.capabilities.pingPolicy == .automaticModel { break }
+                if presentation.result.executedAt != nil || fresh.provider.capabilities.pingPolicy == .automaticModel { break }
                 if let category = presentation.result.failureCategory,
                    [.notConfigured, .missingAuthentication, .executableUnavailable, .configurationFailure, .modelUnavailable,
                     .unsupportedModel, .authenticationFailure].contains(category) { break }
@@ -310,8 +310,10 @@ public final class AutomaticResetPingCoordinator {
         }
         guard isCurrent(account, operationID: operationID) else { return }
         record(.automaticResetPingFinished, id: account.id, reason: failure)
+        let reason = UsageWindowProbeFailureCategory(rawValue: failure)?.displayReason
+        let detail = didSend ? "전송 후 초기화 시각 확인 실패" : reason ?? "할당량 확인 실패"
         await notify(QuotaResetAlert(accountID: account.id, title: "할당량 자동 Ping 실패",
-            body: "\(account.id): \(didSend ? "Ping은 전송했으나 초기화 시각을 확인하지 못했습니다." : "초기화 후 자동 Ping을 완료하지 못했습니다.") 설정과 계정 상태를 확인해 주세요."))
+            body: "\(account.id) · \(detail)\n설정과 계정 상태를 확인해 주세요."))
     }
 
     /// 현재 관측 구간의 미래 시각과 고정 관측을 함께 확인

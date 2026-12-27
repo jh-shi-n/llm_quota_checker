@@ -9,7 +9,7 @@ class MinimalProbeTests(unittest.TestCase):
         self.assertEqual(run_tests(["UsageWindowProbeTests/" + name for name in methods]), 0)
 
     def test_empty_completion_and_failures(self):
-        self.check_swift("testEmptyAssistantOutputSucceedsWithTurnCompletion",
+        self.check_swift("testTurnCompletionRequiresAReplyOrPositiveReturnedUsage",
                          "testCompletionCannotOverrideFailedTurnOrProcessExit",
                          "testEmptyStreamFails")
 

@@ -87,6 +87,7 @@ extension CodexQuotaMonitorAppDelegate {
             async let sessions: Void = sessionActivityMonitor.stop()
             await preferences.waitForCacheIO()
             await preferences.services.tokens.waitForPersistence()
+            await preferences.services.probes.waitForPersistence()
             _ = await (claude, queries, processes, sessions)
             reply.finish()
         }

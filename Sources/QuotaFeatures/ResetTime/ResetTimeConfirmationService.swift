@@ -5,9 +5,7 @@ import QuotaCore
 import Foundation
 
 /// 시각 관측·조회 실패·새 구간 전환의 구분
-public enum ResetTimeConfirmationStatus: String, Equatable, Sendable {
-    case checking, stableObserved, movingObserved, unavailable, superseded, notApplicable
-
+extension ResetTimeConfirmationStatus {
     /// 전송 성공 여부와 독립적인 한도별 화면 문구
     public var text: String {
         switch self {
