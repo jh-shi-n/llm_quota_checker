@@ -299,7 +299,7 @@ final class SessionActivityProviderTests: XCTestCase {
         XCTAssertTrue(snapshot.agents.isEmpty)
     }
 
-    func testRecentOpenDescendantKeepsStaleRootActive() async throws {
+    func testRecentOpenDescendantCannotKeepStaleRootActive() async throws {
         let home = try makeTemporaryHome()
         try makeDatabase(
             at: home,
@@ -318,11 +318,59 @@ final class SessionActivityProviderTests: XCTestCase {
         let provider = SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: 2_000_000) })
         let snapshot = await provider.snapshot(accountID: "C2", home: home)
 
-        XCTAssertEqual(snapshot.state, .available)
-        XCTAssertEqual(snapshot.source, .localActivity)
-        XCTAssertEqual(snapshot.sessionID, "stale-root")
-        XCTAssertEqual(snapshot.status, .working)
-        XCTAssertEqual(snapshot.agents.map(\.status), [.working])
+        XCTAssertEqual(snapshot, .empty(accountID: "C2"))
+    }
+
+    func testCodexMainActivityAndTitleFollowTheSameThreadAcrossExpiry() async throws {
+        let home = try makeTemporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try makeDatabase(at: home, threads: [
+            .init(id: "main", updatedAt: 1_999_101, archived: false, title: "초기 이름", role: nil, nickname: nil),
+            .init(id: "child", updatedAt: 2_000_000, archived: false, name: "하위 작업", role: nil, nickname: nil),
+        ], edges: [.init(parent: "main", child: "child", status: "running")])
+        func read(_ seconds: Double) async -> SessionActivitySnapshot {
+            await SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: seconds) })
+                .snapshot(accountID: "C1", home: home)
+        }
+        let first = await read(2_000_000)
+        XCTAssertEqual(first.sessions.map(\.title), ["초기 이름"])
+        XCTAssertEqual(first.sessions.first?.lastActivityAt, Date(timeIntervalSince1970: 1_999_101))
+        XCTAssertEqual(first.agents.map(\.threadID), ["child"])
+        try execute("UPDATE threads SET name='설치 흐름 검토' WHERE id='main'", at: home)
+        let renamed = await read(2_000_000.5)
+        XCTAssertEqual(renamed.sessions.map(\.title), ["설치 흐름 검토"])
+        XCTAssertEqual(renamed.sessions.map(\.id), first.sessions.map(\.id))
+        let expired = await read(2_000_001)
+        XCTAssertEqual(expired.state, .empty)
+        try execute("UPDATE threads SET updated_at=2000002 WHERE id='main'", at: home)
+        let resumed = await read(2_000_002)
+        XCTAssertEqual(resumed.sessionID, "main")
+        XCTAssertEqual(resumed.sessions.first?.title, "설치 흐름 검토")
+    }
+
+    func testCodexMillisecondDeadlineAndLegacyTitleOnSchemasWithoutName() async throws {
+        let home = try makeTemporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try makeRawDatabase(at: home, statements: [
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, updated_at REAL, updated_at_ms INTEGER, archived INTEGER, title TEXT, agent_role TEXT, agent_nickname TEXT, agent_path TEXT, thread_source TEXT)",
+            "CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT, status TEXT)",
+            "INSERT INTO threads VALUES ('main', 1999100, 1999100750, 0, '저장된 제목', NULL, NULL, NULL, 'cli')",
+            "INSERT INTO threads VALUES ('child', 1999000, NULL, 0, '하위 제목', NULL, NULL, NULL, 'subagent')",
+            "INSERT INTO thread_spawn_edges VALUES ('main', 'child', 'running')",
+        ])
+        func read(_ now: TimeInterval) async -> SessionActivitySnapshot {
+            await SQLiteSessionActivityProvider(now: { Date(timeIntervalSince1970: now) })
+                .snapshot(accountID: "C1", home: home)
+        }
+        let recent = await read(2_000_000.749)
+        XCTAssertEqual(recent.sessions.map(\.title), ["저장된 제목"])
+        XCTAssertEqual(recent.sessions.first?.lastActivityAt, Date(timeIntervalSince1970: 1_999_100.75))
+        XCTAssertEqual(recent.agents.map(\.threadID), ["child"])
+        let expired = await read(2_000_000.75)
+        XCTAssertEqual(expired.state, .empty)
+        try execute("UPDATE threads SET updated_at_ms=NULL, updated_at=2000001 WHERE id='main'", at: home)
+        let fallback = await read(2_000_001)
+        XCTAssertEqual(fallback.sessionID, "main")
     }
 
     func testFreshOpenDescendantIsWorkingWithinExplicitAgentFreshnessWindow() async throws {
@@ -395,12 +443,12 @@ final class SessionActivityProviderTests: XCTestCase {
         XCTAssertEqual(snapshot.sessions.first?.agents.map(\.status), [.inactive])
     }
 
-    func testStaleRootWithOnlyInactiveOrCompletedChildrenIsInactive() async throws {
+    func testRecentInactiveRootKeepsInactiveAndCompletedChildren() async throws {
         let home = try makeTemporaryHome()
         try makeDatabase(
             at: home,
             threads: [
-                .init(id: "stale-root", updatedAt: 1_000, archived: false, role: nil, nickname: nil),
+                .init(id: "stale-root", updatedAt: 1_999_300, archived: false, role: nil, nickname: nil),
                 .init(id: "inactive-child", updatedAt: 1_999_850, archived: false, role: "Worker", nickname: nil),
                 .init(id: "completed-child", updatedAt: 1_999_999, archived: false, role: "Reviewer", nickname: nil),
             ],
@@ -955,7 +1003,7 @@ final class SessionActivityProviderTests: XCTestCase {
 
         XCTAssertEqual(SQLiteSessionActivityProvider.allowedThreadColumns, [
             "id", "updated_at", "archived", "name", "title", "agent_role", "agent_nickname", "agent_path", "thread_source",
-            "model", "reasoning_effort",
+            "model", "reasoning_effort", "updated_at_ms",
         ])
         XCTAssertEqual(SQLiteSessionActivityProvider.allowedEdgeColumns, [
             "parent_thread_id", "child_thread_id", "status",

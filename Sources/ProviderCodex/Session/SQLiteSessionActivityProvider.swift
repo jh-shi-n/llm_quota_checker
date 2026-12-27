@@ -27,15 +27,15 @@ package struct SQLiteSessionActivityProjectionCounts: Equatable, Sendable {
 public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unchecked Sendable {
     public static let allowedThreadColumns = [
         "id", "updated_at", "archived", "name", "title", "agent_role", "agent_nickname", "agent_path", "thread_source",
-        "model", "reasoning_effort",
+        "model", "reasoning_effort", "updated_at_ms",
     ]
     public static let allowedEdgeColumns = [
         "parent_thread_id", "child_thread_id", "status",
     ]
 
-    public static let threadProjectionSQL = "SELECT id, updated_at, archived, name, title, agent_role, agent_nickname, agent_path, thread_source, model, reasoning_effort FROM threads"
+    public static let threadProjectionSQL = "SELECT " + allowedThreadColumns.joined(separator: ", ") + " FROM threads"
     public static let edgeProjectionSQL = "SELECT parent_thread_id, child_thread_id, status FROM thread_spawn_edges"
-    public static let defaultRecentActivityWindow: TimeInterval = 15 * 60
+    public static let defaultRecentActivityWindow = SessionActivityMainSession.inactivityLimit
     /// A descendant's open/waiting state is active only when its own metadata
     /// was updated within this explicit window of the snapshot reference date.
     public static let agentActivityFreshnessWindow: TimeInterval = 120
@@ -52,21 +52,21 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
     /// retries and historical duplicate edges.
     public static let maxEdgeRows = 1_024
 
-    private static let relatedIDsCTE = """
+    /// Use the same precision to select seeds, order results and expire cards.
+    private static func activitySeconds(columns: Set<String>) -> String {
+        let fallback = "CASE WHEN ABS(updated_at) > 100000000000.0 THEN updated_at / 1000.0 ELSE updated_at END"
+        guard columns.contains("updated_at_ms") else { return fallback }
+        return "CASE WHEN updated_at_ms > 0 THEN updated_at_ms / 1000.0 ELSE \(fallback) END"
+    }
+
+    private static func relatedIDsCTE(seconds: String) -> String {
+        """
     WITH RECURSIVE
     recent_ids(id) AS (
         SELECT id
-        FROM threads
-        WHERE archived = 0
-          AND CASE
-                  WHEN ABS(updated_at) > 100000000000.0 THEN updated_at / 1000.0
-                  ELSE updated_at
-              END >= ?
-          AND CASE
-                  WHEN ABS(updated_at) > 100000000000.0 THEN updated_at / 1000.0
-                  ELSE updated_at
-              END <= ?
-        ORDER BY updated_at DESC, id ASC
+        FROM (SELECT id, \(seconds) AS activity_at FROM threads WHERE archived = 0)
+        WHERE activity_at > ? AND activity_at <= ?
+        ORDER BY activity_at DESC, id ASC
         LIMIT ?
     ),
     related_ids(id) AS (
@@ -84,22 +84,25 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
         LIMIT ?
     )
     """
+    }
 
     /// 선택 열의 존재 여부를 반영한 제한 스레드 조회문 구성
-    private static func boundedThreadProjectionSQL(modelExpression: String, reasoningEffortExpression: String) -> String {
-        """
-    \(relatedIDsCTE)
-    SELECT t.id, t.updated_at, t.archived, t.name, t.title, t.agent_role,
-           t.agent_nickname, t.agent_path, t.thread_source, \(modelExpression), \(reasoningEffortExpression)
+    private static func boundedThreadProjectionSQL(columns: Set<String>, seconds: String) -> String {
+        func optional(_ column: String) -> String { columns.contains(column) ? "t." + column : "NULL" }
+        return """
+    \(relatedIDsCTE(seconds: seconds))
+    SELECT t.id, \(seconds) AS activity_at, t.archived, \(optional("name")), t.title, t.agent_role,
+           t.agent_nickname, t.agent_path, t.thread_source, \(optional("model")), \(optional("reasoning_effort"))
     FROM threads AS t
     JOIN related_ids AS related ON related.id = t.id
-    ORDER BY t.updated_at DESC, t.id ASC
+    ORDER BY activity_at DESC, t.id ASC
     LIMIT ?
     """
     }
 
-    private static let boundedEdgeProjectionSQL = """
-    \(relatedIDsCTE)
+    private static func boundedEdgeProjectionSQL(seconds: String) -> String {
+        """
+    \(relatedIDsCTE(seconds: seconds))
     SELECT edge.parent_thread_id, edge.child_thread_id, edge.status
     FROM thread_spawn_edges AS edge
     JOIN related_ids AS parent ON parent.id = edge.parent_thread_id
@@ -108,6 +111,7 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
              COALESCE(edge.status, '') ASC
     LIMIT ?
     """
+    }
 
     private let mainTurnReader = MainSessionTurnReader()
     private let recentActivityWindow: TimeInterval
@@ -166,10 +170,10 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
             return .unavailable(accountID: accountID)
         }
         await connectionProbe?(connectionState)
-        let referenceDate = now()
-        guard let projection = readConsistentProjection(database, referenceDate: referenceDate) else {
+        guard let projection = readConsistentProjection(database) else {
             return .unavailable(accountID: accountID)
         }
+        let referenceDate = projection.referenceDate
         await projectionProbe?(SQLiteSessionActivityProjectionCounts(
             threadRows: projection.threads.count,
             edgeRows: projection.edges.count
@@ -248,9 +252,8 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
     }
 
     private func readConsistentProjection(
-        _ database: OpaquePointer,
-        referenceDate: Date
-    ) -> (threads: [ThreadRow], edges: [EdgeRow])? {
+        _ database: OpaquePointer
+    ) -> (threads: [ThreadRow], edges: [EdgeRow], referenceDate: Date)? {
         guard sqlite3_exec(database, "BEGIN", nil, nil, nil) == SQLITE_OK else {
             return nil
         }
@@ -258,35 +261,39 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
         // every read failure; no metadata mutation is ever committed.
         defer { _ = sqlite3_exec(database, "ROLLBACK", nil, nil, nil) }
 
+        // A deferred BEGIN alone does not pin the read snapshot. Read before sampling the clock.
+        guard sqlite3_exec(database, "SELECT 1 FROM sqlite_master LIMIT 1", nil, nil, nil) == SQLITE_OK else { return nil }
+        let columns = availableThreadColumns(database)
+        let seconds = Self.activitySeconds(columns: columns)
+        let referenceDate = now()
         let upperBound = referenceDate.timeIntervalSince1970
-        let lowerBound = upperBound - recentActivityWindow
+        let lowerBound = upperBound - min(recentActivityWindow, Self.defaultRecentActivityWindow)
         guard let threads = readThreads(
                 database,
+                columns: columns, seconds: seconds,
                 lowerBound: lowerBound,
                 upperBound: upperBound
             ),
             let edges = readEdges(
                 database,
+                seconds: seconds,
                 lowerBound: lowerBound,
                 upperBound: upperBound
             ) else {
             return nil
         }
-        return (threads: threads, edges: edges)
+        return (threads, edges, referenceDate)
     }
 
     private func readThreads(
         _ database: OpaquePointer,
+        columns: Set<String>, seconds: String,
         lowerBound: TimeInterval,
         upperBound: TimeInterval
     ) -> [ThreadRow]? {
-        let availableColumns = availableThreadColumns(database)
         return readRows(
             database,
-            sql: Self.boundedThreadProjectionSQL(
-                modelExpression: availableColumns.contains("model") ? "t.model" : "NULL",
-                reasoningEffortExpression: availableColumns.contains("reasoning_effort") ? "t.reasoning_effort" : "NULL"
-            ),
+            sql: Self.boundedThreadProjectionSQL(columns: columns, seconds: seconds),
             bind: { statement in
                 self.bindActivityBounds(
                     statement,
@@ -328,12 +335,13 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
 
     private func readEdges(
         _ database: OpaquePointer,
+        seconds: String,
         lowerBound: TimeInterval,
         upperBound: TimeInterval
     ) -> [EdgeRow]? {
         readRows(
             database,
-            sql: Self.boundedEdgeProjectionSQL,
+            sql: Self.boundedEdgeProjectionSQL(seconds: seconds),
             bind: { statement in
                 self.bindActivityBounds(
                     statement,
@@ -401,7 +409,10 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
         let childIDs = Set(orderedEdges.map(\.childID))
         let roots = threads.filter { !$0.archived && !childIDs.contains($0.id) }
         let candidates = roots.compactMap { root -> RootCandidate? in
-            guard let source = SessionActivitySource.normalize(raw: root.source) else {
+            guard let source = SessionActivitySource.normalize(raw: root.source),
+                  let activity = root.updatedAt,
+                  SessionActivityMainSession.isRecent(activity, at: referenceDate),
+                  referenceDate.timeIntervalSince(activity) < recentActivityWindow else {
                 // Web/browser, subagent, and future source values are never
                 // promoted to a visible main session.
                 return nil
@@ -411,19 +422,9 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
                 edgesByParent: edgesByParent,
                 threadsByID: threadsByID
             )
-            // Edge status can remain open after an interrupted Codex process,
-            // so recency of thread metadata—not the status alone—proves that
-            // this session still belongs in the live activity projection.
-            let latestActivityAt = ([root.updatedAt] + descendants.map { edge in
-                threadsByID[edge.childID]?.updatedAt
-            })
-            .compactMap { $0 }
-            .max()
-            guard isRecent(latestActivityAt, relativeTo: referenceDate) else { return nil }
             return RootCandidate(
                 root: root,
                 descendants: descendants,
-                latestActivityAt: latestActivityAt,
                 source: source
             )
         }
@@ -474,7 +475,7 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
                 ),
                 agents: agents,
                 isActive: true,
-                lastActivityAt: candidate.latestActivityAt,
+                lastActivityAt: candidate.root.updatedAt,
                 model: candidate.root.model,
                 reasoningEffort: candidate.root.reasoningEffort
             )
@@ -499,8 +500,8 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
     }
 
     private func rootComesBefore(_ lhs: RootCandidate, _ rhs: RootCandidate) -> Bool {
-        let lhsDate = lhs.latestActivityAt ?? .distantPast
-        let rhsDate = rhs.latestActivityAt ?? .distantPast
+        let lhsDate = lhs.root.updatedAt ?? .distantPast
+        let rhsDate = rhs.root.updatedAt ?? .distantPast
         if lhsDate != rhsDate { return lhsDate > rhsDate }
         return lhs.root.id < rhs.root.id
     }
@@ -530,12 +531,6 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
             }
         }
         return result
-    }
-
-    private func isRecent(_ date: Date?, relativeTo referenceDate: Date) -> Bool {
-        guard let date else { return false }
-        let age = referenceDate.timeIntervalSince(date)
-        return age >= 0 && age <= recentActivityWindow
     }
 
     private func bindActivityBounds(
@@ -617,11 +612,7 @@ public final class SQLiteSessionActivityProvider: SessionActivityProvider, @unch
 
     private func timestamp(_ statement: OpaquePointer, index: Int32) -> Date? {
         guard sqlite3_column_type(statement, index) != SQLITE_NULL else { return nil }
-        var seconds = sqlite3_column_double(statement, index)
-        if abs(seconds) > 100_000_000_000 {
-            seconds /= 1_000
-        }
-        return Date(timeIntervalSince1970: seconds)
+        return Date(timeIntervalSince1970: sqlite3_column_double(statement, index))
     }
 }
 
@@ -642,7 +633,6 @@ private struct ThreadRow {
 private struct RootCandidate {
     let root: ThreadRow
     let descendants: [EdgeRow]
-    let latestActivityAt: Date?
     let source: SessionActivitySource
 }
 

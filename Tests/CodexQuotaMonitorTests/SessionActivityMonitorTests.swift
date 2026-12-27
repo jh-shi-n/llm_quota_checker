@@ -121,6 +121,25 @@ final class SessionActivityMonitorTests: XCTestCase {
         XCTAssertEqual(recorder.events[0].status, .working)
     }
 
+    func testTitleChangesProduceNoTransitionAndCompletionUsesLatestMainName() async {
+        let account = makeAccount(id: "C1", home: "/tmp/monitor-title", side: .left)
+        let snapshots = [("처음 이름", SessionActivityStatus.working), ("알림 정리", .working), ("알림 정리", .completed)]
+            .map { title, status in
+                SessionActivitySnapshot(accountID: "C1", state: .available, sessions: [
+                    .init(threadID: "root", source: .cli, taskName: title, status: status, agents: [],
+                          lastActivityAt: Date())
+                ])
+            }
+        let recorder = TransitionRecorder()
+        let monitor = makeMonitor(accounts: [account], queue: SnapshotQueue(values: ["C1": snapshots]), recorder: recorder)
+        await monitor.pollNow()
+        await monitor.pollNow()
+        XCTAssertTrue(recorder.events.isEmpty)
+        await monitor.pollNow()
+        XCTAssertEqual(recorder.events.map(\.sessionTitle), ["알림 정리"])
+        XCTAssertEqual(recorder.events.map(\.status), [.completed])
+    }
+
     func testSourceOnlyChangeDoesNotEmitTransition() async {
         let account = makeAccount(id: "C1", home: "/tmp/monitor-c1", side: .left)
         let local = snapshot(

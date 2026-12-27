@@ -15,6 +15,35 @@ import XCTest
 /// 사용자 설정과 분리한 통합 검증
 @MainActor
 final class ClaudeIntegrationTests: XCTestCase {
+    func testClaudeMainActivityExpiresEvenWithALiveProcessAndUpdatesItsName() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let folder = home.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let id = UUID().uuidString
+        let provider = ClaudeSessionActivityProvider(isAlive: { _, _ in true })
+        let now = Date(timeIntervalSince1970: 2_000_000)
+        func read(_ status: String, _ age: Double?, _ name: String) throws -> SessionActivitySnapshot {
+            var obj: [String: Any] = ["sessionId": id, "pid": 42, "kind": "interactive",
+                                      "entrypoint": "cli", "status": status, "name": name]
+            if let age { obj["updatedAt"] = (now.timeIntervalSince1970 - age) * 1000 }
+            try JSONSerialization.data(withJSONObject: obj).write(to: folder.appendingPathComponent("42.json"))
+            return provider.read(accountID: "C1", home: home, now: now)
+        }
+        for status in ["idle", "busy"] {
+            let first = try read(status, 899, "초기 이름")
+            XCTAssertEqual(first.sessions.map(\.title), ["초기 이름"])
+            let renamed = try read(status, 899, "메뉴 배치 점검")
+            XCTAssertEqual(renamed.sessions.map(\.title), ["메뉴 배치 점검"])
+            XCTAssertEqual(renamed.sessions.map(\.id), [id])
+            XCTAssertEqual(first.sessions.first?.lastActivityAt, renamed.sessions.first?.lastActivityAt)
+            for age in [900, 901, -60, nil] as [Double?] {
+                XCTAssertEqual(try read(status, age, "메뉴 배치 점검").state, .empty)
+            }
+            XCTAssertEqual(try read(status, 0, "메뉴 배치 점검").sessionID, id)
+        }
+    }
+
     /// 정상·종료·부정확한 PID의 세션 필터 및 대화 원문 미사용 검증
     func testClaudeSessionProjectionRejectsDeadProcesses() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(".claude-" + UUID().uuidString)

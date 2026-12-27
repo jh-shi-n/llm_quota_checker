@@ -958,13 +958,93 @@ final class QuotaPresentationTests: XCTestCase {
         XCTAssertEqual(model.sessions.map(\.id), ["root"])
     }
 
+    func testMainSessionExpiryOverridesFadeAndUnreadableSnapshotsWithoutRevivingChildren() {
+        let model = SessionActivityPresentationModel()
+        let start = Date(timeIntervalSince1970: 2_000_000)
+        func main(_ title: String, activity: Date) -> SessionActivityMainSession {
+            .init(threadID: "root", source: .cli, taskName: title, status: .working,
+                  agents: [.init(threadID: "child", parentThreadID: "root", label: "Worker", status: .working)],
+                  lastActivityAt: activity)
+        }
+        let old = main("처음 이름", activity: start)
+        let renamed = main("설정 흐름 개선", activity: start)
+        let cutoff = start.addingTimeInterval(900)
+        model.update(sessions: [old], at: start)
+        model.update(sessions: [renamed], at: cutoff.addingTimeInterval(-1))
+        XCTAssertEqual(model.sessions.map(\.title), ["설정 흐름 개선"])
+        XCTAssertEqual(model.nextExpiry, cutoff)
+        model.update(snapshot: .unavailable(accountID: "C1"), at: cutoff.addingTimeInterval(-0.1))
+        XCTAssertEqual(model.sessions.map(\.id), ["root"])
+        model.update(snapshot: .unavailable(accountID: "C1"), at: cutoff)
+        XCTAssertTrue(model.sessions.isEmpty)
+        model.update(sessions: [renamed], at: cutoff)
+        XCTAssertTrue(model.sessions.isEmpty)
+        let refreshed = main("설정 흐름 개선", activity: cutoff)
+        model.update(sessions: [refreshed], at: cutoff)
+        XCTAssertEqual(model.sessions.map(\.id), ["root"])
+        model.update(sessions: [], at: cutoff.addingTimeInterval(899))
+        XCTAssertEqual(model.sessions.first?.isDeparting, true)
+        model.update(sessions: [], at: cutoff.addingTimeInterval(900))
+        XCTAssertTrue(model.sessions.isEmpty)
+        XCTAssertNil(model.nextExpiry)
+    }
+
+    func testVisibleSessionExpiresWithoutAnotherPollAndRetainsOtherRoots() async {
+        let gate = PresentationSleepGate()
+        let model = SessionActivityPresentationModel(sleep: { await gate.sleep($0) })
+        let now = Date(timeIntervalSince1970: 2_000_000)
+        let expiring = SessionActivityMainSession(threadID: "old", title: "older", status: .working,
+                                                  agents: [], lastActivityAt: now.addingTimeInterval(-899))
+        let recent = SessionActivityMainSession(threadID: "new", title: "newer", status: .waiting,
+                                                agents: [], lastActivityAt: now)
+        model.update(sessions: [expiring, recent], at: now)
+        XCTAssertEqual(model.sessions.count, 2)
+        let pending = Task {
+            var time = now
+            await model.waitForExpiry {
+                defer { time = now.addingTimeInterval(1) }
+                return time
+            }
+        }
+        await gate.waitUntilEntered()
+        let durations = await gate.requestedDurations
+        XCTAssertEqual(durations, [1])
+        if durations != [1] { pending.cancel() }
+        await gate.release()
+        await pending.value
+        XCTAssertEqual(model.sessions.map(\.id), ["new"])
+        XCTAssertEqual(model.nextExpiry, now.addingTimeInterval(900))
+        model.reset()
+        XCTAssertNil(model.nextExpiry)
+    }
+
+    func testExpiryWaitCannotRemoveRenewedRoot() async {
+        let gate = PresentationSleepGate()
+        let model = SessionActivityPresentationModel(sleep: { await gate.sleep($0) })
+        let now = Date(timeIntervalSince1970: 2_000_000)
+        let first = SessionActivityMainSession(threadID: "root", title: "first", status: .waiting,
+                                               agents: [], lastActivityAt: now.addingTimeInterval(-899))
+        model.update(sessions: [first], at: now)
+        let pending = Task { await model.waitForExpiry { now } }
+        await gate.waitUntilEntered()
+        let renewed = SessionActivityMainSession(threadID: "root", title: "new", status: .working,
+                                                 agents: [], lastActivityAt: now)
+        model.update(sessions: [renewed], at: now)
+        pending.cancel()
+        await gate.release()
+        await pending.value
+        XCTAssertEqual(model.sessions.map(\.title), ["new"])
+        XCTAssertEqual(model.nextExpiry, renewed.expiresAt)
+        model.reset()
+    }
+
     private func makeMainSession(id: String, taskName: String) -> SessionActivityMainSession {
         SessionActivityMainSession(
             threadID: id,
             source: .cli,
             taskName: taskName,
             status: .working,
-            agents: []
+            agents: [], lastActivityAt: Date()
         )
     }
 

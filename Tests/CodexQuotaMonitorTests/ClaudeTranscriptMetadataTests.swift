@@ -21,7 +21,8 @@ final class ClaudeTranscriptMetadataTests: XCTestCase {
         let project = home.appendingPathComponent("projects/-fixture-project")
         try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
-        try JSONSerialization.data(withJSONObject: ["pid": 42, "kind": "interactive", "entrypoint": "cli", "sessionId": id])
+        try JSONSerialization.data(withJSONObject: ["pid": 42, "kind": "interactive", "entrypoint": "cli",
+            "sessionId": id, "updatedAt": Date().timeIntervalSince1970 * 1000])
             .write(to: sessions.appendingPathComponent("42.json"))
         try await body(home, project.appendingPathComponent(id + ".jsonl"))
     }
@@ -38,6 +39,124 @@ final class ClaudeTranscriptMetadataTests: XCTestCase {
         let snapshot = await ClaudeSessionActivityProvider(isAlive: { _, _ in true }).snapshot(accountID: "C1", home: home)
         XCTAssertEqual(snapshot.state, .available)
         return try XCTUnwrap(snapshot.sessions.first)
+    }
+
+    func testOnlyMainTitleMetadataCanReplaceADerivedClaudeName() async throws {
+        try await withHome { home, file in
+            let registry = home.appendingPathComponent("sessions/42.json")
+            var data = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: registry)) as? [String: Any])
+            data["name"] = "처음 이름"
+            data["nameSource"] = "derived"
+            try JSONSerialization.data(withJSONObject: data).write(to: registry)
+            let first = try await session(home)
+            XCTAssertEqual(first.title, "처음 이름")
+            let generated = """
+            {"type":"ai-title","aiTitle":"맥락에 맞는 이름","sessionId":"\(id)"}
+            {"type":"last-prompt","lastPrompt":"private","sessionId":"\(id)"}
+            {"type":"ai-title","aiTitle":"잘못된 이름","sessionId":"\(UUID())"}
+            {"type":"custom-title","customTitle":"하위 대화","sessionId":"\(id)","isSidechain":true}
+            {"type":"custom-title","customTitle":"에이전트","sessionId":"\(id)","agentId":"child"}
+            {"type":"custom-title","customTitle":"/private/file","sessionId":"\(id)"}
+
+            """
+            try (Data(generated.utf8) + assistant()).write(to: file)
+            let second = try await session(home)
+            XCTAssertEqual(second.title, "맥락에 맞는 이름")
+            XCTAssertEqual(second.id, first.id)
+            XCTAssertEqual(second.model, "Claude-Opus-5-5")
+            let explicit = """
+            {"type":"custom-title","customTitle":"직접 정한 이름","sessionId":"\(id)"}
+
+            """
+            try Data((explicit + generated).utf8).write(to: file)
+            let third = try await session(home)
+            XCTAssertEqual(third.title, "직접 정한 이름")
+            data["name"] = "사용자가 변경한 이름"
+            data["nameSource"] = "custom"
+            try JSONSerialization.data(withJSONObject: data).write(to: registry)
+            let fourth = try await session(home)
+            XCTAssertEqual(fourth.title, "사용자가 변경한 이름")
+            data.removeValue(forKey: "nameSource")
+            try JSONSerialization.data(withJSONObject: data).write(to: registry)
+            let legacy = try await session(home)
+            XCTAssertEqual(legacy.title, "직접 정한 이름")
+        }
+    }
+
+    func testLongClaudeSessionRetainsOnlyVerifiedMainTitlesWhenTheFileChanges() async throws {
+        try await withHome { home, file in
+            let reader = ClaudeTranscriptMetadata()
+            let padding = Data(repeating: 32, count: ClaudeTranscriptMetadata.maximumBytes + 50) + Data([10])
+            func title(_ name: String, custom: Bool = false) throws -> Data {
+                let key = custom ? "customTitle" : "aiTitle"
+                return try JSONSerialization.data(withJSONObject: [
+                    "type": custom ? "custom-title" : "ai-title", "sessionId": id, key: name
+                ]) + Data([10])
+            }
+            func append(_ data: Data) throws {
+                let handle = try FileHandle(forWritingTo: file)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: data)
+            }
+            func current() -> String? { reader.read(home: home, sessionID: id)?.title }
+            try (title("시작 제목") + assistant() + padding).write(to: file)
+            XCTAssertEqual(current(), "시작 제목")
+            XCTAssertNil(reader.read(home: home, sessionID: id)?.model)
+            try append(title("새로운 맥락"))
+            XCTAssertEqual(current(), "새로운 맥락")
+            try append(padding + assistant("claude-sonnet-4-6"))
+            XCTAssertEqual(current(), "새로운 맥락")
+            XCTAssertEqual(reader.read(home: home, sessionID: id)?.model, "claude-sonnet-4-6")
+            try (title("사용자 제목", custom: true) + padding + title("자동 제목")).write(to: file)
+            XCTAssertEqual(current(), "사용자 제목")
+            try append(title("다시 이름 변경", custom: true))
+            XCTAssertEqual(current(), "다시 이름 변경")
+            try assistant().write(to: file)
+            XCTAssertNil(current())
+            try title("교체된 파일").write(to: file, options: .atomic)
+            XCTAssertEqual(current(), "교체된 파일")
+        }
+    }
+
+    func testClaudeTitleAtWindowBoundarySurvivesColdStartAndDenseLog() async throws {
+        try await withHome { home, file in
+            let size = ClaudeTranscriptMetadata.maximumBytes
+            let line = try JSONSerialization.data(withJSONObject: [
+                "type": "ai-title", "aiTitle": "중간 제목", "sessionId": id
+            ]) + Data([10])
+            let prefix = Data(repeating: 32, count: size + 100) + Data([10])
+            let suffix = Data(repeating: 32, count: size - line.count) + Data([10])
+            let reader = ClaudeTranscriptMetadata()
+            try (prefix + line).write(to: file)
+            XCTAssertEqual(reader.read(home: home, sessionID: id)?.title, "중간 제목")
+            let output = try FileHandle(forWritingTo: file)
+            try output.seekToEnd()
+            try output.write(contentsOf: suffix)
+            try output.close()
+            XCTAssertEqual(reader.read(home: home, sessionID: id)?.title, "중간 제목")
+            XCTAssertEqual(ClaudeTranscriptMetadata().read(home: home, sessionID: id)?.title, "중간 제목")
+            let shortLines = Data(String(repeating: "{}\n", count: 3000).utf8)
+            try (line + shortLines + prefix).write(to: file, options: .atomic)
+            XCTAssertEqual(reader.read(home: home, sessionID: id)?.title, "중간 제목")
+        }
+    }
+
+    func testClaudeTitleSearchContinuesAcrossBoundedReadsWithoutDecodingPartialLines() async throws {
+        try await withHome { home, file in
+            let size = ClaudeTranscriptMetadata.maximumBytes
+            let reader = ClaudeTranscriptMetadata()
+            let line = try JSONSerialization.data(withJSONObject: [
+                "type": "custom-title", "customTitle": "직접 변경", "sessionId": id
+            ]) + Data([10])
+            let prefix = Data(repeating: 32, count: size * 9 - 16) + Data([10])
+            let suffix = Data(repeating: 32, count: size + 12) + Data([10])
+            try (prefix + line + suffix + line.dropLast()).write(to: file)
+            XCTAssertNil(reader.read(home: home, sessionID: id)?.title)
+            XCTAssertEqual(reader.read(home: home, sessionID: id)?.title, "직접 변경")
+            try line.dropLast().write(to: file, options: .atomic)
+            XCTAssertNil(reader.read(home: home, sessionID: id)?.title)
+        }
     }
 
     /// 메타데이터 파일 없는 활성 세션의 모델·effort 추출
