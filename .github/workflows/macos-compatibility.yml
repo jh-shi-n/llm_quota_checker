@@ -2,6 +2,8 @@
 # 이용처: PR과 main 변경의 SDK별 회귀 검사
 # 사용방법: GitHub Actions 자동 실행 또는 workflow_dispatch 수동 실행
 name: macOS compatibility
+run-name: >-
+  ${{ github.event_name == 'pull_request' && format('PR #{0} {1}', github.event.number, github.sha) || format('{0} {1}', github.event_name, github.sha) }}
 
 on:
   pull_request:
@@ -12,8 +14,38 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: macos-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  scope:
+    name: Check compatibility inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      mode: ${{ steps.route.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Test build and release checks
+        run: python3 -m unittest Tests.Python.test_build_tests Tests.Python.test_ci_policy Tests.Python.test_publish_release
+      - id: route
+        name: Check the tested merge
+        env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 scripts/ci_policy.py
+
   compatibility:
+    needs: scope
+    if: needs.scope.outputs.mode != 'docs' && needs.scope.outputs.mode != 'reuse'
     name: ${{ matrix.os }} / Xcode ${{ matrix.xcode }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -28,7 +60,9 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Report OS, toolchain and SDK
         run: |
           sw_vers

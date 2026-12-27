@@ -118,7 +118,7 @@ final class AppStartupValidatorTests: XCTestCase {
                     self.assertEqual(build.run_tests(tests), expected)
 
     def test_invalid_ids_never_run_a_broad_filter(self):
-        for tests in ([], ["ExampleTests/.*"], ["testMissingSuite"]):
+        for tests in ([], ["ExampleTests/.*"], ["testMissingSuite"], ["Sample/testCase"] * 2):
             with self.subTest(tests=tests), self.assertRaises(ValueError):
                 build.run_tests(tests)
 
