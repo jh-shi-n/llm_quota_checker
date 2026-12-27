@@ -205,7 +205,8 @@ final class ClaudeIntegrationTests: XCTestCase {
             throw XCTSkip("실계정 폴더를 명시한 경우에만 실행")
         }
         let home = URL(fileURLWithPath: path)
-        let model = AccountSetupModel(checker: ClaudeQuotaService().state)
+        let quota = ClaudeQuotaService()
+        let model = AccountSetupModel(checker: quota.state)
         model.path = home.path
         await model.checkConnection()
         XCTAssertEqual(model.connectedAccount?.provider, .claude)
@@ -215,13 +216,10 @@ final class ClaudeIntegrationTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = PreferencesStore(userDefaults: defaults)
         XCTAssertEqual(preferences.registerAccount(path: try XCTUnwrap(model.registrationPath())), "C1")
-        let store = AccountStore(configs: AccountConfig.accounts(for: preferences.accountPaths), preferencesStore: preferences)
-        let deadline = Date().addingTimeInterval(25)
-        repeat {
-            _ = await store.refresh(accountID: "C1")
-            if store.state(for: "C1")?.primaryUsedPercent != nil { break }
-            try await Task.sleep(for: .milliseconds(500))
-        } while Date() < deadline
+        let store = AccountStore(configs: preferences.accountConfigs, preferencesStore: preferences,
+                                 stateLoader: { config in await quota.state(for: config) })
+        let refreshed = await store.refresh(accountID: "C1")
+        XCTAssertTrue(refreshed)
         let account = try XCTUnwrap(store.state(for: "C1"))
         XCTAssertEqual(account.status, .normal)
         XCTAssertEqual(account.provider, .claude)
