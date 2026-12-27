@@ -225,6 +225,8 @@ def collect_results(lines, *, unavailable=None):
 
 
 def run_tests(tests, *, ci=False):
+    if len(set(tests)) != len(tests):
+        raise ValueError("Duplicate required XCTest identifiers")
     if not tests or any(not re.fullmatch(r"\w+/test\w+", name) for name in tests):
         raise ValueError("Expected XCTest identifiers in Class/testMethod form")
     if ci:
@@ -232,7 +234,7 @@ def run_tests(tests, *, ci=False):
         unavailable = set()
         observed = collect_results(sys.stdin, unavailable=unavailable)
         results = Counter({key: count for key, count in observed.items() if key[0] in tests})
-        for test in unavailable:
+        for test in sorted(unavailable):
             if len(tests) > 1 and test in tests and results[(test, "skipped")] == 1:
                 del results[(test, "skipped")]
                 tests = [name for name in tests if name != test]
