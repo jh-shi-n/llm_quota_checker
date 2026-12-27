@@ -62,7 +62,8 @@ extension CodexQuotaMonitorAppDelegate: NSPopoverDelegate {
                 let snapshots = await self.sessionActivityMonitor.menuSnapshots(matching: configs)
                 guard !Task.isCancelled, self.servicePopover === popover else { return }
                 guard self.preferences.monitoredAccounts == configs else { continue }
-                let state = self.serviceMenuState(snapshots: snapshots)
+                let now = Date()
+                let state = self.serviceMenuState(snapshots: snapshots, now: now)
                 if state != previous || self.appUpdates.noticeVersion != previousNotice {
                     previousNotice = self.appUpdates.noticeVersion
                     self.populate(popover, with: state)
@@ -72,7 +73,10 @@ extension CodexQuotaMonitorAppDelegate: NSPopoverDelegate {
                     }
                     previous = state
                 }
-                try? await Task.sleep(for: .seconds(2))
+                let nextExpiry = snapshots.values.flatMap(\.sessions).compactMap(\.expiresAt)
+                    .filter { $0 > now }.min()
+                let delay = min(2, max(0, nextExpiry?.timeIntervalSinceNow ?? 2))
+                try? await Task.sleep(for: .seconds(delay))
             }
         }
     }
@@ -95,9 +99,9 @@ extension CodexQuotaMonitorAppDelegate: NSPopoverDelegate {
         servicePopover = nil
     }
 
-    private func serviceMenuState(snapshots: [String: SessionActivitySnapshot]) -> ServiceMenuState {
+    private func serviceMenuState(snapshots: [String: SessionActivitySnapshot], now: Date) -> ServiceMenuState {
         ServiceMenuState(slots: preferences.slots, displayOrder: preferences.accountDisplayOrder,
-                         states: accountStore.states, snapshots: snapshots,
+                         states: accountStore.states, snapshots: snapshots, now: now,
                          pingEnabled: preferences.automaticPingEnabled(for:))
     }
 

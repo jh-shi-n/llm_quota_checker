@@ -195,8 +195,8 @@ final class AntigravityLocalDataTests: XCTestCase {
             CREATE TABLE conversation_summaries(conversation_id TEXT,parent_conversation_id TEXT,
               status TEXT,not_fully_idle INT,last_modified_time TEXT,killed INT,step_count INT,title TEXT,preview TEXT);
             INSERT INTO conversation_summaries VALUES
-              ('\(running)','','CASCADE_RUN_STATUS_RUNNING',1,'2026-01-10 00:00:00.123456+00:00',0,4,'secret','secret'),
-              ('\(waiting)','','CASCADE_RUN_STATUS_IDLE',0,'2026-01-10 00:00:10.000000+00:00',0,2,'secret','secret'),
+              ('\(running)','','CASCADE_RUN_STATUS_RUNNING',1,'2026-01-10 00:00:00.123456+00:00',0,4,'빌드 확인','secret'),
+              ('\(waiting)','','CASCADE_RUN_STATUS_IDLE',0,'2026-01-10 00:00:10.000000+00:00',0,2,'/private/file','secret'),
               ('\(child)','\(running)','CASCADE_RUN_STATUS_RUNNING',1,'2026-01-10 00:00:00+00:00',0,2,'secret','secret'),
               ('\(UUID())','','CASCADE_RUN_STATUS_IDLE',0,'2026-01-10 00:00:00+00:00',1,4,'',''),
               ('\(UUID())','','CASCADE_RUN_STATUS_RUNNING',1,'2026-01-09 20:00:00+00:00',0,4,'',''),
@@ -210,6 +210,7 @@ final class AntigravityLocalDataTests: XCTestCase {
         let result = AntigravitySessions.read(home: home, accountID: "C2", since: .distantPast, now: now)
         XCTAssertEqual(result.state, .available)
         XCTAssertEqual(result.sessions.map(\.id), [running, waiting])
+        XCTAssertEqual(result.sessions.map(\.title), ["빌드 확인", "Antigravity CLI"])
         XCTAssertEqual(result.sessions.map(\.status), [.working, .waiting])
         XCTAssertEqual(result.sessions.first?.agents.first?.id, child)
         XCTAssertEqual(result.sessions.first?.model, "Gemini-4-Neon-High")
@@ -246,7 +247,7 @@ final class AntigravityLocalDataTests: XCTestCase {
         XCTAssertEqual(AntigravitySessions.read(home: home, accountID: "C2", since: now, now: now).state, .empty)
     }
 
-    func testRecentDescendantsRemainVisibleWithoutRestoringOlderParentAndClosedIndexStaysUnchanged() throws {
+    func testRecentDescendantsNeverBecomeRootsAndClosedIndexStaysUnchanged() throws {
         let home = try root(), old = UUID().uuidString, child = UUID().uuidString
         let nested = UUID().uuidString, leaf = UUID().uuidString, cycle = UUID().uuidString
         let url = home.appendingPathComponent("conversation_summaries.db")
@@ -267,13 +268,147 @@ final class AntigravityLocalDataTests: XCTestCase {
         XCTAssertEqual(sqlite3_close(db), SQLITE_OK)
         let before = try FileManager.default.contentsOfDirectory(atPath: home.path).sorted()
         let result = AntigravitySessions.read(home: home, accountID: "C2", since: .distantPast, now: now)
-        XCTAssertEqual(result.sessions.map(\.id), [child])
-        let session = try XCTUnwrap(result.sessions.first)
-        XCTAssertEqual(session.status, .working)
-        XCTAssertEqual(Set(session.agents.map(\.id)), [nested, leaf])
-        XCTAssertEqual(session.agents.first(where: { $0.id == leaf })?.parentThreadID, nested)
-        XCTAssertEqual(session.lastActivityAt, now.addingTimeInterval(-58))
+        XCTAssertEqual(result.state, .empty)
+        XCTAssertTrue(result.sessions.isEmpty)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path).sorted(), before)
+        XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "UPDATE conversation_summaries SET last_modified_time='2026-01-09 23:46:01+00:00' WHERE conversation_id='\(old)'", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(db), SQLITE_OK)
+        let shown = AntigravitySessions.read(home: home, accountID: "C2", since: .distantPast, now: now)
+        XCTAssertEqual(shown.sessions.map(\.id), [old])
+        let session = try XCTUnwrap(shown.sessions.first)
+        XCTAssertEqual(session.status, .working)
+        XCTAssertEqual(Set(session.agents.map(\.id)), [child, nested, leaf])
+        XCTAssertEqual(session.agents.first(where: { $0.id == leaf })?.parentThreadID, nested)
+        XCTAssertEqual(session.lastActivityAt, now.addingTimeInterval(-899))
+        let expired = AntigravitySessions.read(home: home, accountID: "C2", since: .distantPast, now: now.addingTimeInterval(1))
+        XCTAssertEqual(expired.state, .empty)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path).sorted(), before)
+    }
+
+    func testGeminiFollowsOnlyMainTitleAndNeverPromotesDetachedChildren() throws {
+        let home = try root(), id = UUID().uuidString
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(home.appendingPathComponent("conversation_summaries.db").path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let sql = """
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE conversation_summaries(conversation_id TEXT,parent_conversation_id TEXT,
+                status TEXT,not_fully_idle INT,last_modified_time TEXT,killed INT,step_count INT,
+                title TEXT,preview TEXT,non_top_level INT,nesting_depth INT);
+            INSERT INTO conversation_summaries VALUES
+              ('\(id)',NULL,'CASCADE_RUN_STATUS_RUNNING',1,'2026-01-09 23:46:00.500+00:00',0,4,'초기 이름','private',0,0),
+              ('\(UUID())','','CASCADE_RUN_STATUS_IDLE',0,'2026-01-10 00:00:00+00:00',0,2,'독립 아님','private',1,0),
+              ('\(UUID())','','CASCADE_RUN_STATUS_IDLE',0,'2026-01-10 00:00:00+00:00',0,2,'하위','private',0,1),
+              ('\(UUID())','\(UUID())','CASCADE_RUN_STATUS_RUNNING',1,'2026-01-10 00:00:01+00:00',0,3,'누락','private',0,1);
+            """
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+        func read(_ delta: Double = 0) -> SessionActivitySnapshot {
+            AntigravitySessions.read(home: home, accountID: "C2", since: .distantPast,
+                                     now: now.addingTimeInterval(delta))
+        }
+        XCTAssertEqual(read().sessions.map(\.title), ["초기 이름"])
+        XCTAssertEqual(sqlite3_exec(db, "UPDATE conversation_summaries SET title='배포 절차 개선' WHERE conversation_id='\(id)'", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(read().sessions.map(\.title), ["배포 절차 개선"])
+        XCTAssertEqual(read().sessionID, id)
+        XCTAssertEqual(read(0.5).state, .empty)
+        XCTAssertEqual(sqlite3_exec(db, "UPDATE conversation_summaries SET last_modified_time='2026-01-10 00:01:01+00:00' WHERE conversation_id='\(id)'", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(read(1).sessionID, id)
+    }
+
+    func testGeminiInitialNameIsShortDetailOnlyAndYieldsToTheMainTitle() throws {
+        let home = try root(), id = UUID().uuidString
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(home.appendingPathComponent("conversation_summaries.db").path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let sql = """
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE conversation_summaries(conversation_id TEXT,parent_conversation_id TEXT,status TEXT,
+              not_fully_idle INT,last_modified_time TEXT,killed INT,step_count INT,title TEXT,preview TEXT,spawner_conversation_id TEXT);
+            INSERT INTO conversation_summaries VALUES
+              ('\(id)',NULL,'CASCADE_RUN_STATUS_IDLE',0,'2026-01-10 00:00:00+00:00',0,4,NULL,'설치 절차 확인'||char(10)||'private',NULL),
+              ('\(UUID())','\(id)','CASCADE_RUN_STATUS_RUNNING',1,'2026-01-10 00:00:02+00:00',0,2,'','child input',NULL),
+              ('\(UUID())',NULL,'CASCADE_RUN_STATUS_RUNNING',1,'2026-01-10 00:00:03+00:00',0,2,'','spawned','\(id)');
+            """
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+        func read(_ detail: Bool) -> SessionActivitySnapshot {
+            AntigravitySessions.read(home: home, accountID: "C2", since: .distantPast, now: now, forDetail: detail)
+        }
+        XCTAssertEqual(read(false).sessions.map(\.title), ["Antigravity CLI"])
+        let first = read(true)
+        XCTAssertEqual(first.sessions.map(\.title), ["설치 절차 확인"])
+        XCTAssertEqual(first.sessions.first?.agents.map(\.taskName), ["Gemini 에이전트"])
+        XCTAssertFalse(String(describing: first).contains("private"))
+        XCTAssertFalse(String(describing: read(false)).contains("설치 절차 확인"))
+        XCTAssertEqual(sqlite3_exec(db, "UPDATE conversation_summaries SET preview='secret value' WHERE conversation_id='\(id)'", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(read(true).sessions.first?.title, "Antigravity CLI")
+        XCTAssertEqual(sqlite3_exec(db, "UPDATE conversation_summaries SET title='설치 오류 분석' WHERE conversation_id='\(id)'", nil, nil, nil), SQLITE_OK)
+        for detail in [true, false] {
+            let latest = read(detail)
+            XCTAssertEqual(latest.sessions.map(\.title), ["설치 오류 분석"])
+            XCTAssertEqual(latest.sessionID, first.sessionID)
+            XCTAssertEqual(latest.sessions.first?.lastActivityAt, first.sessions.first?.lastActivityAt)
+        }
+    }
+
+    func testGeminiBlankAndAbsentTitleUseOnlyTheDetailFallback() throws {
+        let home = try root(), id = UUID().uuidString
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(home.appendingPathComponent("conversation_summaries.db").path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let sql = """
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE conversation_summaries(conversation_id TEXT,parent_conversation_id TEXT,status TEXT,
+              not_fully_idle INT,last_modified_time TEXT,killed INT,step_count INT,preview TEXT);
+            INSERT INTO conversation_summaries VALUES
+              ('\(id)',NULL,'CASCADE_RUN_STATUS_IDLE',0,'2026-01-10 00:00:00+00:00',0,2,'이름 변경');
+            """
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+        for command in ["SELECT 1", "ALTER TABLE conversation_summaries ADD COLUMN title TEXT",
+                        "UPDATE conversation_summaries SET title=char(9,10,13,32)"] {
+            XCTAssertEqual(sqlite3_exec(db, command, nil, nil, nil), SQLITE_OK)
+            for detail in [true, false] {
+                let state = AntigravitySessions.read(home: home, accountID: "C2", since: .distantPast, now: now, forDetail: detail)
+                XCTAssertEqual(state.sessions.map(\.title), [detail ? "이름 변경" : "Antigravity CLI"])
+            }
+        }
+    }
+
+    func testGeminiInitialNameFailsClosedOnSensitiveAndStructuredInputs() {
+        for input in ["", " ", "/private/tmp", "key=abcd", "name@example.invalid", "https://example.invalid",
+                      "전화 010-0000-0000", "API key abcd", "token 123", "암호 확인", "Authorization Basic abc",
+                      "비밀번호 1234", "ghp_example", "0123456789abcdef0123456789abcdef", "결과\u{202E}확인",
+                      "project.invalid", "password test", "Bearer abcd", "-----BEGIN PRIVATE KEY-----"] {
+            XCTAssertNil(AntigravitySessions.initialName(input))
+        }
+        XCTAssertEqual(AntigravitySessions.initialName("새 빌드 검사\n비밀번호 1234"), "새 빌드 검사")
+        XCTAssertEqual(AntigravitySessions.initialName(String(repeating: "가", count: 80)),
+                       String(repeating: "가", count: 31) + "…")
+    }
+
+    func testGeminiRecentRootSurvivesManyOrphansAndUncommittedRows() throws {
+        let home = try root(), id = UUID().uuidString
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(home.appendingPathComponent("conversation_summaries.db").path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let create = """
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE conversation_summaries(conversation_id TEXT,parent_conversation_id TEXT,status TEXT,
+              not_fully_idle INT,last_modified_time TEXT,killed INT,step_count INT);
+            INSERT INTO conversation_summaries VALUES ('\(id)',NULL,'CASCADE_RUN_STATUS_IDLE',0,'2026-01-10 00:00:00+00:00',0,2);
+            """
+        XCTAssertEqual(sqlite3_exec(db, create, nil, nil, nil), SQLITE_OK)
+        for _ in 0..<130 {
+            let more = """
+                INSERT INTO conversation_summaries VALUES
+                  ('\(UUID())',NULL,'CASCADE_RUN_STATUS_RUNNING',1,NULL,0,0),
+                  ('\(UUID())','\(UUID())','CASCADE_RUN_STATUS_RUNNING',1,'2026-01-10 00:00:39+00:00',0,1);
+                """
+            XCTAssertEqual(sqlite3_exec(db, more, nil, nil, nil), SQLITE_OK)
+        }
+        let result = AntigravitySessions.read(home: home, accountID: "C2", since: .distantPast, now: now, forDetail: true)
+        XCTAssertEqual(result.sessions.map(\.id), [id])
+        XCTAssertEqual(result.sessions.map(\.title), ["Antigravity CLI"])
     }
 
     func testMissingIndexDoesNotCreateAFileAndInvalidIndexIsUnavailable() async throws {

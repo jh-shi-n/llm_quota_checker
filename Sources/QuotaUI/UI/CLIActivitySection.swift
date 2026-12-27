@@ -78,6 +78,9 @@ public struct CLIActivitySection: View {
                 }
             )
         }
+        .task(id: presentationModel.nextExpiry) {
+            await presentationModel.waitForExpiry()
+        }
         .task(id: LinkRequest(scope: scope, enabled: linkedSessionLoader != nil, roots: visibleRoots)) {
             guard !Task.isCancelled else { return }
             let roots = visibleRoots
@@ -102,7 +105,8 @@ public struct CLIActivitySection: View {
     }
 
     private var visibleRoots: Set<String> {
-        Set(snapshot?.sessions.filter { $0.isActive && $0.source == .cli }.map(\.id) ?? [])
+        guard snapshot?.state == .available else { return [] }
+        return Set(presentationModel.sessions.filter { !$0.isDeparting && $0.source == .cli }.map(\.id))
     }
 
     private struct Scope: Equatable {

@@ -30,9 +30,8 @@ public typealias SessionActivityPresentationState = SessionActivityPresentationM
 
 /// Main-actor lifecycle state for local activity rows.
 ///
-/// A missing or explicitly inactive root is retained at reduced opacity and
-/// removed exactly five seconds later. A fresh active snapshot for the same
-/// root cancels the pending removal and restores full opacity.
+/// A missing or explicitly inactive root fades for five seconds. The main
+/// session's inactivity deadline always takes precedence over the fade.
 @MainActor
 public final class SessionActivityPresentationModel: ObservableObject {
     public static let departureDuration: TimeInterval = 5
@@ -45,8 +44,7 @@ public final class SessionActivityPresentationModel: ObservableObject {
 
     public init(
         sleep: @escaping @Sendable (TimeInterval) async -> Void = { seconds in
-            let nanoseconds = UInt64(max(0, seconds) * 1_000_000_000)
-            try? await Task.sleep(nanoseconds: nanoseconds)
+            try? await Task.sleep(for: .seconds(max(0, seconds)))
         }
     ) {
         self.sleep = sleep
@@ -55,21 +53,45 @@ public final class SessionActivityPresentationModel: ObservableObject {
     public var items: [SessionActivityPresentationItem] { sessions }
     public var presentedSessions: [SessionActivityPresentationItem] { sessions }
 
-    public func update(snapshot: SessionActivitySnapshot) {
-        switch snapshot.state {
-        case .unavailable:
-            // A failed read is not evidence of termination. Keep the last
-            // known rows and wait for a readable snapshot.
-            return
-        case .empty, .available:
-            update(sessions: snapshot.sessions)
+    package var nextExpiry: Date? { sessions.compactMap(\.session.expiresAt).min() }
+
+    /// SwiftUI cancels this wait when the earliest deadline changes or the detail closes.
+    package func waitForExpiry(now: () -> Date = Date.init) async {
+        guard let deadline = nextExpiry else { return }
+        while !Task.isCancelled, nextExpiry == deadline {
+            let current = now()
+            guard deadline > current else {
+                removeExpired(at: current)
+                return
+            }
+            await sleep(deadline.timeIntervalSince(current))
         }
     }
 
-    public func update(sessions incoming: [SessionActivityMainSession]) {
+    private func removeExpired(at now: Date) {
+        let expired = sessions.filter { !$0.session.isRecent(at: now) }
+        guard !expired.isEmpty else { return }
+        for item in expired {
+            cancelRemoval(for: item.id)
+            removalGenerations[item.id] = nil
+        }
+        sessions.removeAll { !$0.session.isRecent(at: now) }
+    }
+
+    public func update(snapshot: SessionActivitySnapshot, at now: Date = Date()) {
+        switch snapshot.state {
+        case .unavailable:
+            removeExpired(at: now)
+        case .empty, .available:
+            update(sessions: snapshot.sessions, at: now)
+        }
+    }
+
+    public func update(sessions incoming: [SessionActivityMainSession], at now: Date = Date()) {
+        removeExpired(at: now)
         var uniqueIncoming: [SessionActivityMainSession] = []
         var incomingIDs: Set<String> = []
-        for session in incoming where incomingIDs.insert(session.threadID).inserted {
+        for session in incoming where session.isRecent(at: now) && incomingIDs.insert(session.threadID).inserted {
             uniqueIncoming.append(session)
         }
         let incomingByID = Dictionary(

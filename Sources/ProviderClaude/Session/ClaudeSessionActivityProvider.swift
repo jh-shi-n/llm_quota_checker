@@ -10,6 +10,7 @@ import Foundation
 /// 제한된 모델 메타데이터와 살아 있는 Claude CLI 프로세스만 투영
 public struct ClaudeSessionActivityProvider: SessionActivityProvider {
     private let isAlive: @Sendable (Int32, String?) -> Bool
+    private let transcripts = ClaudeTranscriptMetadata()
 
     /// 프로세스 생존·시작 시각 확인 경계의 주입
     public init(isAlive: @escaping @Sendable (Int32, String?) -> Bool = Self.isClaudeProcess) {
@@ -22,7 +23,7 @@ public struct ClaudeSessionActivityProvider: SessionActivityProvider {
     }
 
     /// JSON 허용 필드·파일 크기·프로세스 생존·세션 ID 검증
-    public func read(accountID: String, home: URL, now: Date = Date()) -> SessionActivitySnapshot {
+    public func read(accountID: String, home: URL, now reference: Date? = nil) -> SessionActivitySnapshot {
         let directory = home.appendingPathComponent("sessions")
         guard FileManager.default.fileExists(atPath: directory.path) else { return .empty(accountID: accountID, source: .cli) }
         do {
@@ -40,6 +41,10 @@ public struct ClaudeSessionActivityProvider: SessionActivityProvider {
                       String(pid) == file.deletingPathExtension().lastPathComponent,
                       isAlive(pid, object["procStart"] as? String),
                       let id = object["sessionId"] as? String, UUID(uuidString: id) != nil,
+                      let updated = object["updatedAt"] as? Double else { continue }
+                let now = reference ?? Date()
+                let activity = Date(timeIntervalSince1970: updated / 1000)
+                guard SessionActivityMainSession.isRecent(activity, at: now),
                       seen.insert(id).inserted else { continue }
                 let status: SessionActivityStatus
                 switch object["status"] as? String {
@@ -47,15 +52,19 @@ public struct ClaudeSessionActivityProvider: SessionActivityProvider {
                 case "idle": status = .waiting
                 default: status = .unknown
                 }
-                let updated = (object["updatedAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
-                let validUpdated = updated.flatMap { $0 <= now.addingTimeInterval(30) ? $0 : nil }
+                let name = SessionActivityMetadataSanitizer.text(object["name"] as? String)
+                let nameSource = object["nameSource"] as? String
+                let derived = nameSource == "derived"
                 let metadata = ClaudeSessionMetadata.read(home: home, sessionID: id, now: now)
-                    .map { (model: $0.model, effort: $0.effort) }
-                    ?? ClaudeTranscriptMetadata.read(home: home, sessionID: id)
+                let transcript = metadata == nil || derived || name == nil || nameSource == nil
+                    ? transcripts.read(home: home, sessionID: id) : nil
+                let preferTitle = derived || (nameSource == nil && transcript?.hasCustomTitle == true)
+                let title = preferTitle ? (transcript?.title ?? name) : (name ?? transcript?.title)
                 sessions.append(SessionActivityMainSession(threadID: id, source: .cli,
-                    taskName: SessionActivityMetadataSanitizer.text(object["name"] as? String) ?? "Claude session",
-                    status: status, agents: [], isActive: true, lastActivityAt: validUpdated,
-                    model: metadata?.model, reasoningEffort: metadata?.effort))
+                    taskName: title ?? "Claude session",
+                    status: status, agents: [], isActive: true, lastActivityAt: activity,
+                    model: metadata?.model ?? transcript?.model,
+                    reasoningEffort: metadata == nil ? transcript?.effort : metadata?.effort))
             }
             return SessionActivitySnapshot(accountID: accountID, state: .available,
                 sessions: SessionActivityMainSession.ordered(sessions), source: .cli)

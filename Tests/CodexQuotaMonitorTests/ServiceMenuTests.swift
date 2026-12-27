@@ -31,7 +31,7 @@ final class ServiceMenuTests: XCTestCase {
     private func session(_ id: String = "first", _ status: SessionActivityStatus = .working,
                          active: Bool = true, operation: String? = nil) -> SessionActivityMainSession {
         .init(threadID: id, source: .cli, taskName: "Private task title", status: status, agents: [],
-              isActive: active, planStep: "Private step", activeOperation: operation)
+              isActive: active, planStep: "Private step", activeOperation: operation, lastActivityAt: Date())
     }
 
     private func snapshot(_ sessions: [SessionActivityMainSession]) -> SessionActivitySnapshot {
@@ -176,6 +176,27 @@ final class ServiceMenuTests: XCTestCase {
         XCTAssertEqual(activity([session(operation: "untrusted --command")]), "현재 작업 진행 중")
         XCTAssertEqual(activity([session("first", .waiting), session("second", operation: "Review")]), "현재 검토 작업 진행 중")
         XCTAssertEqual(activity([session(), session("second")]), "현재 작업 2개 진행 중")
+    }
+
+    func testCachedWorkingRootsExpireAtTheSameInstantForEveryProvider() {
+        let start = Date(timeIntervalSince1970: 2_000_000)
+        let old = SessionActivityMainSession(threadID: "old", source: .cli, taskName: "Private", status: .working,
+            agents: [.init(threadID: "child", parentThreadID: "old", label: "Agent", status: .working)],
+            lastActivityAt: start)
+        let other = SessionActivityMainSession(threadID: "new", source: .cli, taskName: "New", status: .working,
+            agents: [], lastActivityAt: start.addingTimeInterval(1))
+        for provider in [ProviderID.codex, .claude, .antigravity] {
+            let slot = entry(1, provider)
+            func activity(_ elapsed: Double, _ roots: [SessionActivityMainSession]) -> String? {
+                ServiceMenuState(slots: [slot], states: [account(slot)], snapshots: ["C1": snapshot(roots)],
+                                 now: start.addingTimeInterval(elapsed), pingEnabled: { _ in false })
+                    .sections.first?.accounts.first?.activity
+            }
+            XCTAssertEqual(activity(899, [old, other]), "현재 작업 2개 진행 중")
+            XCTAssertEqual(activity(900, [old, other]), "현재 작업 진행 중")
+            XCTAssertNil(activity(900, [old]))
+            XCTAssertNil(activity(901, [old, other]))
+        }
     }
 
     func testNoConnectionsHiddenAndPendingRequireDifferentActions() {

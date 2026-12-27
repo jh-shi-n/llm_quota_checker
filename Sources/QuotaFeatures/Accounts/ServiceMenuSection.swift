@@ -18,7 +18,7 @@ public struct ServiceMenuSection: Identifiable, Equatable, Sendable {
 
     static func sections(
         slots: [Slot], states: [AccountSnapshot], snapshots: [String: SessionActivitySnapshot],
-        pingEnabled: (ProviderID) -> Bool
+        now: Date, pingEnabled: (ProviderID) -> Bool
     ) -> [Self] {
         var result = [Self]()
         for slot in slots {
@@ -32,7 +32,7 @@ public struct ServiceMenuSection: Identifiable, Equatable, Sendable {
             let snapshot = snapshots[id]
             let entry = Entry(id: id, displayName: AccountDisplayName.resolved(connection.displayName, slotID: id),
                               verified: verified, email: email?.isEmpty == false ? email : nil,
-                              activity: verified && snapshot?.accountID == id ? activity(snapshot) : nil)
+                              activity: verified && snapshot?.accountID == id ? activity(snapshot, at: now) : nil)
             if let index = result.firstIndex(where: { $0.id == provider }) {
                 result[index].accounts.append(entry)
             } else {
@@ -43,9 +43,9 @@ public struct ServiceMenuSection: Identifiable, Equatable, Sendable {
         return result
     }
 
-    private static func activity(_ snapshot: SessionActivitySnapshot?) -> String? {
+    private static func activity(_ snapshot: SessionActivitySnapshot?, at now: Date) -> String? {
         guard let snapshot, snapshot.state == .available else { return nil }
-        let working = snapshot.sessions.filter { $0.isActive && $0.status == .working }
+        let working = snapshot.sessions.filter { $0.isActive && $0.status == .working && $0.isRecent(at: now) }
         guard let session = working.first else { return nil }
         if working.count > 1 { return "현재 작업 \(working.count)개 진행 중" }
         let category = SessionActivityOperationCategory.normalize(raw: session.activeOperation)
@@ -68,7 +68,7 @@ public struct ServiceMenuState: Equatable, Sendable {
     public let needsConfirmation: Bool
 
     public init(slots: [Slot], displayOrder: [String] = [], states: [AccountSnapshot], snapshots: [String: SessionActivitySnapshot],
-                pingEnabled: (ProviderID) -> Bool) {
+                now: Date = Date(), pingEnabled: (ProviderID) -> Bool) {
         let count = slots.filter { !$0.path.isEmpty }.count
         hasAccounts = count > 0
         canAdd = count < SlotLayout.capacity
@@ -78,6 +78,6 @@ public struct ServiceMenuState: Equatable, Sendable {
                 (displayOrder.firstIndex(of: "C\($1.index)") ?? Int.max)
         }
         sections = ServiceMenuSection.sections(slots: ordered, states: states, snapshots: snapshots,
-                                               pingEnabled: pingEnabled)
+                                               now: now, pingEnabled: pingEnabled)
     }
 }

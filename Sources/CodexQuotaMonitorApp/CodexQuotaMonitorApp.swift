@@ -521,10 +521,12 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
 
     private func loadSessionActivity(_ account: AccountSnapshot) async -> SessionActivitySnapshot {
         guard let config = accountStore.configs.first(where: { $0.id == account.id }), config.isConfigured,
-              config.provider == account.provider, config.connectionID == account.connectionID else {
+              config.provider == account.provider, config.connectionID == account.connectionID,
+              config.provider.capabilities.sessionActivity != nil,
+              let adapter = sessionActivityProvider.adapter(for: config) else {
             return .unavailable(accountID: account.id)
         }
-        let snapshot = await sessionActivityProvider.snapshot(accountID: config.id, home: config.home, provider: config.provider)
+        let snapshot = await adapter.sessionActivityForDetail()
         guard !Task.isCancelled, let current = accountStore.state(for: account.id),
               current.configurationGeneration == account.configurationGeneration,
               current.provider == account.provider, current.connectionID == account.connectionID,

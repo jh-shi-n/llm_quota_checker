@@ -297,7 +297,7 @@ public struct SessionActivityMainSession: Identifiable, Equatable, Sendable {
     /// 메인 세션에서 관측한 모델·추론 등급
     public let model: String?
     public let reasoningEffort: String?
-    /// Last metadata activity used only for deterministic card ordering.
+    /// Only the main session's own activity controls visibility and ordering.
     public let lastActivityAt: Date?
 
     public var id: String { threadID }
@@ -405,6 +405,19 @@ public struct SessionActivityMainSession: Identifiable, Equatable, Sendable {
 }
 
 public extension SessionActivityMainSession {
+    package static let inactivityLimit: TimeInterval = 15 * 60
+
+    package static func isRecent(_ activity: Date?, at now: Date) -> Bool {
+        guard let activity, activity <= now else { return false }
+        return now < activity.addingTimeInterval(inactivityLimit)
+    }
+
+    package var expiresAt: Date? { lastActivityAt?.addingTimeInterval(Self.inactivityLimit) }
+
+    package func isRecent(at now: Date) -> Bool {
+        Self.isRecent(lastActivityAt, at: now)
+    }
+
     /// Stable card ordering: active work first, then waiting work, then all
     /// remaining states by most recent safe metadata activity.
     package static func ordered(_ sessions: [SessionActivityMainSession]) -> [SessionActivityMainSession] {
