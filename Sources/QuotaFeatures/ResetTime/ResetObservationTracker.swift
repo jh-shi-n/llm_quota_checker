@@ -26,6 +26,12 @@ struct ResetObservationTracker {
         -> (staleBaseline: AccountSnapshot?, changes: [QuotaResetChange]) {
         var changes: [QuotaResetChange] = []
         if state.status == .normal {
+            if state.ambiguousPingQuota {
+                if let prior = resetBaselines[state.id], !prior.acceptsIdentity(of: state) {
+                    invalidate(state.id)
+                }
+                return (nil, [])
+            }
             var history = resetHistories[state.id]
             if history?.email != state.email || history?.planType != state.planType {
                 history = nil

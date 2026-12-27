@@ -10,6 +10,42 @@ import XCTest
 /// 조회 취소 후 화면 상태 복원 검증
 @MainActor
 final class RefreshCancellationStateTests: XCTestCase {
+
+    func testWakeJoinsAnInFlightRefreshAndRetriesOnlyAnObsoleteResult() async throws {
+        for scenario in ["timeout", "old", "fresh", "cancel", "offline", "replace", "login"] {
+            let fixture = CancellationStateFixture()
+            defer { fixture.cleanup() }
+            let source = WakeQuotaFixture()
+            let store = AccountStore(configs: fixture.configs, preferencesStore: fixture.preferences) { config in
+                await source.read(id: config.id, scenario: scenario)
+            }
+            let checks = QuotaRefreshCoordinator(store: store)
+            let prior = Task { await checks.refresh(accountID: "C1") }
+            await source.waitForFirstRead()
+            let wake = Task { await checks.refreshAll(afterWake: true) }
+            let duplicate = Task {
+                if scenario == "timeout" || scenario == "old" { await checks.refreshAll(afterWake: true) }
+            }
+            try await Task.sleep(for: .milliseconds(40))
+            if scenario == "cancel" { wake.cancel() }
+            if scenario == "offline" { store.setNetworkAvailable(false) }
+            if scenario == "replace" {
+                store.reconfigure([AccountConfig(id: "C1", home: fixture.root.appendingPathComponent("other"), position: .left)])
+            }
+            await source.finish()
+            await prior.value
+            await wake.value
+            await duplicate.value
+            let calls = await source.calls
+            XCTAssertEqual(calls, ["timeout", "old"].contains(scenario) ? 2 : 1, scenario)
+            if ["timeout", "old", "fresh"].contains(scenario) {
+                XCTAssertEqual(store.state(for: "C1")?.status, .normal)
+                XCTAssertEqual(store.state(for: "C1")?.secondaryUsedPercent, 14)
+            }
+            await store.shutdown()
+        }
+    }
+
     /// 캐시 없는 최초 조회 취소 후 대기 상태 및 수동 재조회 가능 상태 확인
     func testCancellingInitialRefreshRestoresWaitingAndAllowsManualRefresh() async throws {
         let fixture = CancellationStateFixture()
@@ -364,5 +400,35 @@ private actor NestedForcedCancellationSource {
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while calls < count && ContinuousClock.now < deadline { await Task.yield() }
         XCTAssertGreaterThanOrEqual(calls, count)
+    }
+}
+
+private actor WakeQuotaFixture {
+    private(set) var calls = 0
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func read(id: String, scenario: String) async -> AccountSnapshot {
+        calls += 1
+        if calls == 1 {
+            await withCheckedContinuation { continuation = $0 }
+            if scenario == "login" { return AccountSnapshot(id: id, status: .loginRequired) }
+            if scenario != "fresh" && scenario != "old" { return AccountSnapshot(id: id, status: .timeout) }
+            if scenario == "old" {
+                return AccountSnapshot(id: id, secondaryUsedPercent: 51,
+                                       lastUpdated: Date().addingTimeInterval(-300), status: .normal)
+            }
+        }
+        return AccountSnapshot(id: id, secondaryUsedPercent: 14, lastUpdated: Date(), status: .normal)
+    }
+
+    func waitForFirstRead() async {
+        let limit = ContinuousClock.now.advanced(by: .seconds(5))
+        while continuation == nil && ContinuousClock.now < limit { await Task.yield() }
+        XCTAssertNotNil(continuation)
+    }
+
+    func finish() {
+        continuation?.resume()
+        continuation = nil
     }
 }

@@ -33,6 +33,27 @@ final class CodexQuotaServiceTests: XCTestCase {
         XCTAssertEqual(read(.object(["rateLimits": .object([:])])).status, .error)
         XCTAssertEqual(read(.object(["rateLimits": .object(["secondary": .null])])).status, .error)
         XCTAssertEqual(read(.object(["rateLimits": .object(["primary": .null, "secondary": .null])])).quotaReport, .unlimited)
+        let week: CodexJSONValue = .object(["windowDurationMins": .number(10080), "usedPercent": .number(45)])
+        let single = read(.object(["rateLimits": .object(["primary": .null, "secondary": week])]))
+        XCTAssertNil(single.primaryWindowMinutes)
+        XCTAssertNil(single.primaryUsedPercent)
+        XCTAssertEqual(single.secondaryRemainingPercent, 55)
+        XCTAssertTrue(single.hasOnlyWeeklyPingWindow)
+        for invalid in [week, .string("invalid"), .object(["windowDurationMins": .number(0)]),
+                        .object(["windowDurationMins": .string("300"), "usedPercent": .number(3)])] {
+            let bad = read(.object(["rateLimits": .object(["primary": invalid, "secondary": week])]))
+            XCTAssertEqual(bad.status, .error)
+            XCTAssertFalse(bad.hasPingBalance)
+        }
+        let short: CodexJSONValue = .object(["windowDurationMins": .number(300), "usedPercent": .number(18)])
+        for invalid: CodexJSONValue in [.null, .number(.infinity), .number(-1), .number(101), .string("3")] {
+            let malformed: CodexJSONValue = .object(["windowDurationMins": .number(10080), "usedPercent": invalid])
+            for (first, second) in [(short, malformed), (malformed, short)] {
+                let bad = read(.object(["rateLimits": .object(["primary": first, "secondary": second])]))
+                XCTAssertEqual(bad.status, .error)
+                XCTAssertFalse(bad.hasPingBalance)
+            }
+        }
     }
 
     /// 기존 응답·다른 제품과 Codex 버킷의 구간·플랜·차단 상태 혼합 방지

@@ -9,6 +9,12 @@ public enum AccountIdentityGuard {
         if allowInitialIdentity && expected.status == .loading && expected.email == nil && expected.planType == nil {
             return true
         }
+        // Loading and timeout placeholders have no live organization identity.
+        // Two successful reads must agree, including whether verification was present.
+        if expected.status == .normal && result.status == .normal,
+           expected.verifiedLoginID != result.verifiedLoginID {
+            return false
+        }
         return expected.email == result.email && expected.planType == result.planType
     }
 }

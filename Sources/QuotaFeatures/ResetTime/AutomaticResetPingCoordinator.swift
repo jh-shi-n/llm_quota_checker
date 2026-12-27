@@ -19,6 +19,7 @@ public final class AutomaticResetPingCoordinator {
 
     private var accounts: [String: AccountSnapshot] = [:]
     private var baselines: [String: AccountSnapshot] = [:]
+    private var sleepBaselines: [String: (state: AccountSnapshot, started: Date)] = [:]
     private var operations: [String: Operation] = [:]
     private var enabled = false
     private let refresh: @MainActor (String) async -> AccountSnapshot?
@@ -44,14 +45,48 @@ public final class AutomaticResetPingCoordinator {
         self.sleep = sleep
     }
 
+    /// Keep only live, opted-in, upcoming deadlines across a macOS sleep-related network loss.
+    /// Normal offline periods, app restarts and opt-in changes never create this evidence.
+    func prepareForSleep() {
+        guard enabled else { return }
+        let instant = now()
+        // A dark wake can go back to sleep before any account has returned a complete reading.
+        for (id, state) in baselines where sleepBaselines[id] == nil && operations[id] == nil {
+            guard state.connectionID != nil, state.email?.isEmpty == false,
+                  state.supportsStandardQuotaWindows else { continue }
+            let upcoming = Window.allCases.contains {
+                guard let old = state.observations[$0.rawValue], old.resetObservation == .stableObserved,
+                      !old.resetVerificationPending, let date = old.resetAt else { return false }
+                return date.timeIntervalSince1970.isFinite && date > instant
+            }
+            if upcoming { sleepBaselines[id] = (state, instant) }
+        }
+    }
+
     /// Each provider gets a baseline only while opted in. Removing it must not cancel other providers.
-    func reconcile(states: [AccountSnapshot], pingProviders: Set<ProviderID>) {
+    func reconcile(states: [AccountSnapshot], pingProviders: Set<ProviderID>, suspended: Bool = false) {
         let optedIn = states.filter { $0.provider.capabilities.windowAnchorPing && pingProviders.contains($0.provider) }
-        reconcile(states: optedIn, enabled: !optedIn.isEmpty)
+        sleepBaselines = sleepBaselines.filter { id, saved in
+            guard let current = optedIn.first(where: { $0.id == id }),
+                  ![.notConfigured, .loginRequired, .codexNotFound].contains(current.status) else { return false }
+            let prior = saved.state
+            if current.status == .normal { return sameIdentity(prior, current) }
+            return prior.connectionID == current.connectionID && prior.provider == current.provider
+                && prior.configurationGeneration == current.configurationGeneration
+                && (current.email == nil || current.email == prior.email)
+                && (current.planType == nil || current.planType == prior.planType)
+                && (current.verifiedLoginID == nil || current.verifiedLoginID == prior.verifiedLoginID)
+        }
+        apply(states: suspended ? [] : optedIn, enabled: !suspended && !optedIn.isEmpty)
     }
 
     /// 최초 조회·기능 활성화는 기준 상태만 수집하고 이후 실제 초기화에만 반응
     public func reconcile(states: [AccountSnapshot], enabled: Bool) {
+        if !enabled { sleepBaselines.removeAll() }
+        apply(states: states, enabled: enabled)
+    }
+
+    private func apply(states: [AccountSnapshot], enabled: Bool) {
         let wasEnabled = self.enabled
         self.enabled = enabled
         accounts = Dictionary(states.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
@@ -86,15 +121,39 @@ public final class AutomaticResetPingCoordinator {
                 }
                 continue
             }
-            let previous = baselines[current.id]
-            baselines[current.id] = current
-            guard enabled, wasEnabled, let previous, sameIdentity(previous, current),
-                  let updated = current.lastUpdated, abs(updated.timeIntervalSince(now())) <= 30,
+            // Partial output is safe to display but must not consume or create a verified deadline.
+            if current.ambiguousPingQuota || current.isWaitingForRefresh {
+                if !enabled || baselines[current.id].map({ !sameIdentity($0, current) }) == true {
+                    baselines[current.id] = nil
+                }
+                continue
+            }
+            guard enabled, let updated = current.lastUpdated, abs(updated.timeIntervalSince(now())) <= 30 else {
+                // Other accounts' updates can replay an older value. Never arm a new deadline from it.
+                if !enabled || baselines[current.id]?.lastUpdated != current.lastUpdated {
+                    baselines[current.id] = nil
+                }
+                continue
+            }
+            let prior = baselines.updateValue(current, forKey: current.id)
+            let sleep = sleepBaselines[current.id]
+            if let stamp = sleep?.state.lastUpdated, updated > stamp { sleepBaselines[current.id] = nil }
+            let recovering = !wasEnabled || prior == nil
+            guard let previous = recovering ? sleep?.state : prior, sameIdentity(previous, current),
                   previous.lastUpdated.map({ updated > $0 }) ?? false
             else { continue }
-            let changes = current.primaryResetSegmentID != nil || current.secondaryResetSegmentID != nil
-                ? current.resetChanges : QuotaResetChange.detect(previous: previous, current: current, now: now())
-            let windows = changes.filter { $0.kind == .reset }.map(\.window)
+            let changes: [QuotaResetChange]
+            if recovering { changes = [] }
+            else if current.primaryResetSegmentID != nil || current.secondaryResetSegmentID != nil {
+                changes = current.resetChanges
+            } else {
+                changes = QuotaResetChange.detect(previous: previous, current: current, now: now())
+            }
+            let windows = [Window.primary, .secondary].filter { window in
+                changes.contains { $0.kind == .reset && $0.window == window }
+                    || crossedDeadline(window, previous: previous, current: current,
+                                       after: recovering ? sleep?.started ?? .distantPast : .distantPast)
+            }
             guard !windows.isEmpty else { continue }
             record(.automaticResetPingDetected, id: current.id, reason: "reset_confirmed")
             guard Self.canSend(current) else {
@@ -123,6 +182,7 @@ public final class AutomaticResetPingCoordinator {
         for operation in operations.values { operation.task.cancel() }
         operations.removeAll()
         baselines.removeAll()
+        sleepBaselines.removeAll()
     }
 
     /// 현재 예약 작업의 완료 대기; 실제 지연 없는 회귀 검사 경계
@@ -132,19 +192,35 @@ public final class AutomaticResetPingCoordinator {
 
     /// 주간 10% 초과·정상 조회 필수, 서버의 명시적 주간 전용 구간에 한해 5시간 검사 제외
     static func canSend(_ state: AccountSnapshot) -> Bool {
-        guard state.supportsStandardQuotaWindows, state.status == .normal,
-              state.secondaryRemainingPercent.map({ $0 > 10 }) == true else { return false }
-        if let remaining = state.primaryRemainingPercent { return remaining > 0 }
-        return state.hasOnlyWeeklyPingWindow
+        state.provider.capabilities.windowAnchorPing && state.hasPingBalance
+            && (state.secondaryRemainingPercent ?? 0) > 10
+    }
+
+    /// A sleeping Mac can miss the regular reset event. Only a verified deadline observed
+    /// in this enabled session can recover a zero-to-zero transition after the boundary.
+    private func crossedDeadline(_ window: Window, previous: AccountSnapshot, current: AccountSnapshot, after: Date) -> Bool {
+        guard previous.supportsStandardQuotaWindows, !previous.ambiguousPingQuota,
+              previous.email?.isEmpty == false, let observed = previous.lastUpdated,
+              let old = previous.observations[window.rawValue], old.resetObservation == .stableObserved,
+              !old.resetVerificationPending, old.usedPercent != nil, let due = old.resetAt,
+              due.timeIntervalSince1970.isFinite, due > observed, due > after, due <= now(),
+              let updated = current.lastUpdated, updated >= due,
+              let value = current.observations[window.rawValue] else { return false }
+        return value.usedPercent == 0 && value.resetAt == nil
+    }
+
+    private func needsStart(_ state: AccountSnapshot, window: Window) -> Bool {
+        guard let value = state.observations[window.rawValue], value.usedPercent == 0 else { return false }
+        // A fixed CLI timestamp already identifies the next reset even before our second read.
+        if state.provider.capabilities.resetClock == .fixed { return value.resetAt == nil }
+        return !hasResetTimes(state, windows: [window])
     }
 
     public func stillNeedsPing(_ state: AccountSnapshot) -> Bool {
         guard let operation = operations[state.id], isCurrent(state, operationID: operation.id),
               sameIdentity(operation.account, state), Self.canSend(state),
-              !hasResetTimes(state, windows: operation.windows) else { return false }
-        return operation.windows.contains { window in
-            (window == .primary ? state.primaryUsedPercent : state.secondaryUsedPercent) == 0
-        }
+              let updated = state.lastUpdated, abs(updated.timeIntervalSince(now())) <= 30 else { return false }
+        return operation.windows.contains { needsStart(state, window: $0) }
     }
 
     /// 최초 전송 후 5·15·30초 간격 최대 3회 재시도; Ping 성공 후에는 조회만 재시도
@@ -191,9 +267,7 @@ public final class AutomaticResetPingCoordinator {
                 failure = "reset_confirmation_failed"
                 continue
             }
-            if windows.allSatisfy({ window in
-                (window == .primary ? fresh.primaryUsedPercent : fresh.secondaryUsedPercent).map { $0 > 0 } == true
-            }) || hasResetTimes(fresh, windows: windows) {
+            if !windows.contains(where: { needsStart(fresh, window: $0) }) {
                 record(.automaticResetPingSkipped, id: account.id, reason: "already_in_use_or_stable")
                 return
             }

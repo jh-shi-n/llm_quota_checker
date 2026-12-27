@@ -8,6 +8,40 @@ import XCTest
 
 @MainActor
 final class OfflineDisplayTests: XCTestCase {
+    func testOnlineRestoreFiltersExpiredFixedWindowsAndKeepsOfflineEvidence() async throws {
+        for provider in [ProviderID.codex, .claude] {
+            let f = Fixture(provider)
+            defer { f.cleanup() }
+            let stale = Date().addingTimeInterval(-900)
+            let future = Date().addingTimeInterval(7200)
+            let old = QuotaWindow(id: "model:old", kind: .model, remaining: 17, resetAt: stale, minutes: 10080)
+            let live = QuotaWindow(id: "model:live", kind: .model, remaining: 30, resetAt: future, minutes: 10080)
+            f.preferences.updateQuotaSnapshot(for: f.home, snapshot: .init(usedPercent: 91, resetAt: stale,
+                secondaryUsedPercent: 32, secondaryResetAt: future, primaryWindowMinutes: 300, secondaryWindowMinutes: 10080,
+                lastUpdated: stale.addingTimeInterval(-60), email: "first", additionalWindows: [old, live],
+                detailWindows: [old, live], provider: provider))
+            let online = try XCTUnwrap(f.store().state(for: "C1"))
+            XCTAssertEqual(online.status, .loading)
+            XCTAssertTrue(online.isWaitingForRefresh)
+            let fixed = provider.capabilities.resetClock == .fixed
+            XCTAssertEqual(online.primaryResetAt, fixed ? nil : stale)
+            XCTAssertEqual(online.primaryWindowMinutes, fixed ? nil : 300)
+            XCTAssertEqual(online.primaryUsedPercent, fixed ? nil : 91)
+            XCTAssertEqual(online.secondaryResetAt, future)
+            XCTAssertEqual(online.secondaryUsedPercent, 32)
+            XCTAssertEqual(online.additionalWindows, fixed ? [live] : [old, live])
+            XCTAssertEqual(online.detailWindows, fixed ? [live] : [old, live])
+            XCTAssertFalse(online.hasPingBalance)
+            for network in [AccountSnapshotStore.NetworkState.pending, .offline] {
+                let state = try XCTUnwrap(f.store(network: network).state(for: "C1"))
+                XCTAssertEqual(state.primaryResetAt, stale)
+                XCTAssertEqual(state.primaryUsedPercent, 91)
+                XCTAssertEqual(state.additionalWindows, [old, live])
+                XCTAssertFalse(state.hasPingBalance)
+            }
+        }
+    }
+
     func testQueuedOnlineEventWithUnsatisfiedLivePathDoesNotLoseStartupOrRecovery() async {
         for initialOffline in [false, true] {
             let fixture = Fixture(.antigravity)

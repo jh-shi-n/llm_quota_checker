@@ -23,7 +23,7 @@ extension AntigravityAdapter: WindowAnchorCapability {
                     _ message: String? = nil, usage: UsageWindowProbeTokenUsage? = nil) -> UsageWindowProbeResult {
             UsageWindowProbeResult(accountID: config.id, status: status, startedAt: started, completedAt: Date(),
                 usage: usage, failureCategory: failure, userMessage: message,
-                commandMetadata: .init(displayName: "Gemini", modelIdentifier: model, sandbox: "plan",
+                commandMetadata: .init(displayName: "Gemini", modelIdentifier: model, sandbox: "terminal",
                                        isEphemeral: false, skipsGitRepositoryCheck: false, ignoresRules: false))
         }
         guard isCurrentHome, expected.provider == config.provider, expected.id == config.id,
@@ -31,9 +31,9 @@ extension AntigravityAdapter: WindowAnchorCapability {
               let email = expected.email, !email.isEmpty else {
             return result(.failure, .notConfigured, "Gemini 로그인을 먼저 확인해 주세요.")
         }
-        guard let short = expected.primaryRemainingPercent, let weekly = expected.secondaryRemainingPercent,
-              short > 0, weekly > 0 else {
-            return result(.failure, .rateLimited, "Gemini 잔량을 확인할 수 없거나 모두 소진했습니다.")
+        guard expected.hasPingBalance, let updated = expected.lastUpdated,
+              abs(updated.timeIntervalSince(started)) <= 30 else {
+            return result(.failure, .rateLimited, "Gemini 잔량을 새로 조회하세요.")
         }
         do {
             try Task.checkCancellation()
@@ -43,7 +43,10 @@ extension AntigravityAdapter: WindowAnchorCapability {
             model = selected
             guard try login() == email else { throw AntigravityCLI.Failure.login }
             try Task.checkCancellation()
-            let data = try run(["--sandbox", "--mode", "plan", "--disable-slash-commands", "--model", selected,
+            guard abs(updated.timeIntervalSinceNow) <= 30 else {
+                return result(.failure, .timeout, "Gemini 잔량을 새로 조회하세요.")
+            }
+            let data = try run(["--no-server", "--sandbox", "--disable-slash-commands", "--model", selected,
                                 "--output-format", "json", "--print-timeout", "40s", "--print",
                                 "Reply with OK only. Do not use tools."])
             try Task.checkCancellation()

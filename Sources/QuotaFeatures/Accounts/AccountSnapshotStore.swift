@@ -290,6 +290,8 @@ public final class AccountSnapshotStore: ObservableObject {
 
     /// 정상 한도와 계정 식별 정보를 앱의 연결별 캐시에 저장
     private func saveVerifiedSnapshot(_ state: AccountSnapshot) {
+        // A malformed or conflicting bucket is not a verified change to weekly-only.
+        guard !state.ambiguousPingQuota else { return }
         if state.provider.capabilities.usesCurrentLogin {
             guard state.email?.isEmpty == false, state.lastUpdated != nil else { return }
         }
@@ -811,7 +813,13 @@ public final class AccountSnapshotStore: ObservableObject {
             provider: config.provider
         )
         state.connectionID = config.connectionID
-        state.additionalWindows = snapshot.additionalWindows ?? []
+        // Observed clocks keep the previous reading during startup verification. The loading
+        // state is never a live quota. Fixed clocks can discard expired values immediately.
+        let now = Date()
+        let hideExpired = network == .online && config.provider.capabilities.resetClock == .fixed
+        state.additionalWindows = (snapshot.additionalWindows ?? []).filter { window in
+            !hideExpired || window.resetAt.map { $0 > now } != false
+        }
         for model in state.additionalWindows {
             if let evidence = snapshot.modelResetEvidence?[model.id], evidence.matches(model.resetAt) {
                 state.observations[model.id]?.resetEvidence = evidence
@@ -820,22 +828,18 @@ public final class AccountSnapshotStore: ObservableObject {
         }
         state.hasNoFixedLimit = snapshot.hasNoFixedLimit == true
         state.detailWindows = snapshot.detailWindows ?? []
-        if config.provider.capabilities.usesCurrentLogin {
-            // An expired agy deadline is not evidence that 100% is available.
-            let now = Date()
+        if hideExpired {
             if let reset = state.primaryResetAt, reset <= now {
                 state.primaryUsedPercent = nil
                 state.primaryResetAt = nil
+                state.primaryWindowMinutes = nil
             }
             if let reset = state.secondaryResetAt, reset <= now {
                 state.secondaryUsedPercent = nil
                 state.secondaryResetAt = nil
+                state.secondaryWindowMinutes = nil
             }
             state.detailWindows.removeAll { $0.resetAt.map { $0 <= now } == true }
-        } else if network == .online, config.provider.capabilities.resetClock == .fixed,
-           snapshot.primaryResetAt.map({ $0 <= Date() }) == true {
-            state.primaryUsedPercent = 0
-            state.primaryResetAt = nil
         }
         state.isWaitingForRefresh = true
         if let evidence = snapshot.primaryResetEvidence, evidence.matches(state.primaryResetAt) {

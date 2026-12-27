@@ -2,7 +2,7 @@ import QuotaCore
 
 public struct ClaudeAdapter: ProviderAdapter {
     public let config: AccountConfig
-    private let quota: ClaudeQuotaService
+    let quota: ClaudeQuotaService
     private let tokens: ClaudeTokenUsageProvider
     private let sessions: ClaudeSessionActivityProvider
 

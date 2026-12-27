@@ -128,6 +128,12 @@ public actor ClaudeUsageQuery {
                 snapshot.undatedWindows[key] = .init(usedPercentage: percent, observedAt: now)
             }
         }
+        // A reported but unreadable window cannot establish a change in quota coverage.
+        snapshot.ambiguousQuota = [("five_hour", "Current session"), ("seven_day", "Current week (all models)")]
+            .contains { key, title in
+                snapshot.windows[key] == nil && snapshot.undatedWindows[key] == nil
+                    && text.localizedCaseInsensitiveContains(title)
+            }
         return VerifiedUsage(snapshot: snapshot, authentication: verified)
     }
 

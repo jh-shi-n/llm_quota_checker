@@ -69,11 +69,28 @@ public struct AccountSnapshot: Identifiable, Codable, Equatable, Sendable {
     /// Keep a restriction across transient failures without displaying a stale email.
     /// Deliberately omitted from CodingKeys.
     package var restrictionOwner: String?
+    /// Live verification only, never persisted or restored from the cache.
+    package var verifiedLoginID: String?
+    package var ambiguousPingQuota = false
     /// 고정 5시간·주간 알림을 적용할 수 있는 구간 여부
     public var supportsStandardQuotaWindows: Bool {
         (primaryWindowMinutes == nil || primaryWindowMinutes == 300)
             && (secondaryWindowMinutes == nil || secondaryWindowMinutes == 10080)
     }
+    /// 5시간 정보가 일부 남아 있거나 주간 길이가 불분명하면 단독 구간으로 간주하지 않는다.
+    package var hasOnlyWeeklyPingWindow: Bool {
+        provider.capabilities.windowAnchorPing && !ambiguousPingQuota
+            && secondaryWindowMinutes == 10080 && secondaryUsedPercent != nil
+            && primaryUsedPercent == nil && primaryWindowMinutes == nil && primaryResetAt == nil
+    }
+
+    package var hasPingBalance: Bool {
+        guard status == .normal, !isWaitingForRefresh, supportsStandardQuotaWindows, !ambiguousPingQuota,
+              !hasNoFixedLimit, codexUsageAccess?.isBlocked != true,
+              let weekly = secondaryRemainingPercent, weekly > 0 else { return false }
+        return primaryRemainingPercent.map { $0 > 0 } ?? hasOnlyWeeklyPingWindow
+    }
+
     /// 현재 정상 응답에서 확인한 변화; 캐시 복원과 다음 조회 간 재사용 제외
     public var resetChanges: [QuotaResetChange] = []
     public var lastUpdated: Date?

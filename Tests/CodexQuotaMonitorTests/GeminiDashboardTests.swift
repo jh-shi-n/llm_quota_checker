@@ -32,6 +32,39 @@ private final class GeminiCommandFixture: @unchecked Sendable {
 
 @MainActor
 final class GeminiDashboardTests: XCTestCase {
+
+    func testWeeklyOnlyPingRequiresAnUnambiguousReportedWeek() async {
+        let cli = GeminiCommandFixture()
+        let adapter = AntigravityAdapter(config: config, run: cli.run)
+        var weekly = account
+        weekly.primaryUsedPercent = nil
+        weekly.secondaryWindowMinutes = 10080
+        for kind in ["duplicate", "missing", "exhausted", "unknownPeriod"] {
+            var state = weekly
+            if kind == "duplicate" { state.ambiguousPingQuota = true }
+            if kind == "missing" { state.secondaryUsedPercent = nil }
+            if kind == "exhausted" { state.secondaryRemainingPercent = 0 }
+            if kind == "unknownPeriod" { state.secondaryWindowMinutes = nil }
+            let blocked = await adapter.ping(selection: .automatic, expected: state)
+            XCTAssertEqual(blocked.failureCategory, .rateLimited, kind)
+            XCTAssertFalse(UsageWindowProbeSection(account: state).canRun, kind)
+        }
+        XCTAssertTrue(cli.commands.isEmpty)
+        XCTAssertTrue(UsageWindowProbeSection(account: weekly).canRun)
+        for reason in ["stale", "missing", "pending"] {
+            var cached = weekly
+            if reason == "stale" { cached.lastUpdated = Date().addingTimeInterval(-60) }
+            if reason == "missing" { cached.lastUpdated = nil }
+            if reason == "pending" { cached.isWaitingForRefresh = true }
+            let result = await adapter.ping(selection: .automatic, expected: cached)
+            XCTAssertFalse(result.isSuccess, reason)
+        }
+        XCTAssertTrue(cli.commands.isEmpty)
+        let sent = await adapter.ping(selection: .automatic, expected: weekly)
+        XCTAssertTrue(sent.isSuccess)
+        XCTAssertEqual(cli.commands.filter { $0.contains("--print") }.count, 1)
+    }
+
     private var config: AccountConfig {
         AccountConfig(id: "C2", home: FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".gemini/antigravity-cli"), position: .left, provider: .antigravity)
@@ -98,6 +131,8 @@ final class GeminiDashboardTests: XCTestCase {
         XCTAssertEqual(calls.filter { $0 == ["login", "--status"] }.count, 2)
         let prompt = try XCTUnwrap(calls.first { $0.contains("--print") })
         XCTAssertTrue(prompt.contains("--sandbox"))
+        XCTAssertTrue(prompt.contains("--no-server"))
+        XCTAssertFalse(prompt.contains("--mode"))
         XCTAssertTrue(prompt.contains("--disable-slash-commands"))
         XCTAssertTrue(prompt.contains("gemini-4-hydrogen-low"))
         XCTAssertFalse(prompt.contains("gpt-sample"))

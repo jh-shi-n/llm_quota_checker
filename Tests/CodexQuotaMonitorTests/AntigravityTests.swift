@@ -74,6 +74,23 @@ final class AntigravityTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(AccountSnapshot.self, from: JSONEncoder().encode(state)), state)
     }
 
+    func testWeeklyOnlyDoesNotInventSessionMetadataOrPlan() async throws {
+        let weekly = try parse([bucket("gemini-weekly", 0.72, reset: "2099-03-03T03:00:00Z"), bucket("3p-5h", 0.6)])
+        XCTAssertNil(weekly.primaryRemainingPercent)
+        XCTAssertNil(weekly.primaryWindowMinutes)
+        XCTAssertNil(weekly.primaryResetAt)
+        XCTAssertNil(weekly.planType)
+        XCTAssertEqual(weekly.secondaryWindowMinutes, 10080)
+        XCTAssertNotNil(weekly.secondaryResetAt)
+        XCTAssertTrue(weekly.hasOnlyWeeklyPingWindow)
+        XCTAssertTrue(weekly.hasPingBalance)
+        XCTAssertTrue(UsageWindowProbeSection(account: weekly).canRun)
+        let short = try parse([bucket("gemini-5h", 0.5)])
+        XCTAssertEqual(short.primaryWindowMinutes, 300)
+        XCTAssertNil(short.secondaryWindowMinutes)
+        XCTAssertFalse(short.hasPingBalance)
+    }
+
     func testPartialDataKeepsZeroAndStableSlots() async throws {
         for invalid: Any in [true, "0", NSNull(), -0.01, 1.01] as [Any] {
             let state = try parse([bucket("gemini-5h", invalid), bucket("gemini-weekly", 0)])
@@ -92,11 +109,24 @@ final class AntigravityTests: XCTestCase {
         var wrong = bucket("gemini-5h", 0.95)
         wrong["window"] = "weekly"
         let weekly = bucket("gemini-weekly", 0.22, reset: "bad")
+        let short = bucket("gemini-5h", 1)
+        let validWeek = bucket("gemini-weekly", 0.72)
+        let unnamed: [String: Any] = ["window": "5h", "remaining_fraction": 1]
+        for input in [[short, weekly], [short, validWeek, validWeek], [short, bucket("gemini-weekly", false)],
+                      [unnamed, validWeek], [bucket(" ", 1), validWeek], [bucket(" gemini-5h ", 1), validWeek]] {
+            let state = try parse(input)
+            XCTAssertTrue(state.ambiguousPingQuota)
+            XCTAssertFalse(state.hasOnlyWeeklyPingWindow)
+            XCTAssertFalse(state.hasPingBalance)
+        }
+        XCTAssertTrue(try parse([short, validWeek]).hasPingBalance)
         for input in [[wrong, weekly], [bucket("gemini-5h", 0), bucket("gemini-5h", 1), weekly]] {
             let state = try parse(input)
             XCTAssertNil(state.primaryRemainingPercent)
             XCTAssertNil(state.secondaryResetAt)
             XCTAssertEqual(state.secondaryRemainingPercent, 22)
+            XCTAssertFalse(state.hasOnlyWeeklyPingWindow)
+            XCTAssertFalse(UsageWindowProbeSection(account: state).canRun)
         }
     }
 

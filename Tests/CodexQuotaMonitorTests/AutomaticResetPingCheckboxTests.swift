@@ -12,6 +12,32 @@ import XCTest
 /// 실제 SwiftUI 접근성 입력과 격리된 설정으로 체크 표시 일치 검증
 @MainActor
 final class AutomaticResetPingCheckboxTests: XCTestCase {
+
+    func testClaudeSettingsAndDetailShareOnePersistedIndependentSwitch() async throws {
+        try await withFixture { defaults, file, preferences in
+            preferences.updateAutomaticResetPing(true, for: .codex)
+            preferences.updateAutomaticResetPing(true, for: .antigravity)
+            let detail = makeWindow(preferences, provider: .claude)
+            let settings = makeWindow(content: PingModelSettings(service: .claude, preferences: preferences,
+                active: true, load: { _, _, _ in
+                    XCTFail("CLI aliases must not request a Codex or Gemini catalog")
+                    return .init([], stale: true)
+                }).padding())
+            defer { detail.close(); settings.close() }
+            try await assertValue(0, in: detail)
+            try await assertValue(0, in: settings)
+            try press(try await checkbox(in: settings))
+            try await assertValue(1, in: detail)
+            let restored = PreferencesStore(userDefaults: defaults, configurationFile: file)
+            XCTAssertTrue(restored.automaticPingEnabled(for: .claude))
+            try press(try await checkbox(in: detail))
+            try await assertValue(0, in: settings)
+            XCTAssertFalse(preferences.automaticPingEnabled(for: .claude))
+            XCTAssertTrue(preferences.automaticPingEnabled(for: .antigravity))
+            XCTAssertTrue(preferences.automaticPingEnabled(for: .codex))
+        }
+    }
+
     private static var didFinishLaunching = false
     private static var accessibilityAvailable: Bool?
     /// 클릭 결과의 다른 상세 화면 전파·설정 복원·재진입 검증
@@ -152,6 +178,10 @@ final class AutomaticResetPingCheckboxTests: XCTestCase {
 
     /// 실제 체크박스 접근성 press 동작 수행
     private func press(_ node: NSObject) throws {
+        if let control = node as? NSSwitch {
+            control.performClick(nil)
+            return
+        }
         let selector = NSSelectorFromString("accessibilityPerformPress")
         guard node.responds(to: selector) else {
             XCTFail("체크박스 press 동작 부재")
@@ -159,7 +189,7 @@ final class AutomaticResetPingCheckboxTests: XCTestCase {
         }
         typealias Press = @convention(c) (AnyObject, Selector) -> Bool
         let action = unsafeBitCast(node.method(for: selector), to: Press.self)
-        XCTAssertTrue(action(node, selector))
+        XCTAssertTrue(action(node, selector), "\(type(of: node))")
     }
 
     /// 저장값과 독립적인 실제 체크 표시의 비동기 갱신 확인

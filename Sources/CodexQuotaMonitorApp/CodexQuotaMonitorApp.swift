@@ -129,13 +129,9 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
     )
 
     func reconcileResets(_ states: [AccountSnapshot]) {
-        guard accountStore.canRefresh else {
-            resetTime.reconcile(states: [], reminderMinutes: preferences.resetReminderMinutes, pingProviders: [])
-            return
-        }
         let enabled = Set(states.map(\.provider).filter { preferences.automaticPingEnabled(for: $0) })
         resetTime.reconcile(states: states, reminderMinutes: preferences.resetReminderMinutes,
-                            pingProviders: quotaMonitoring.isStarting ? [] : enabled)
+                            pingProviders: enabled, online: accountStore.canRefresh, starting: quotaMonitoring.isStarting)
     }
 
     let launchAtLoginService: LaunchAtLoginService
@@ -151,6 +147,7 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
     var accountSetupModel: AccountConnectionGuide?
     var statesCancellable: AnyCancellable?
     var activityToastCancellable: AnyCancellable?
+    var sleepObserver: NSObjectProtocol?
     var wakeObserver: NSObjectProtocol?
     var serviceStatusItem: NSStatusItem?
     var servicePopover: NSPopover?
@@ -263,6 +260,9 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
                 },
                 refreshNow: {
                     await quotaMonitoring.checks.refreshAll()
+                },
+                refreshAfterWake: {
+                    await quotaMonitoring.checks.refreshAll(afterWake: true)
                 },
                 restartRefresh: { minutes in
                     quotaMonitoring.restart(minutes: minutes)

@@ -47,7 +47,7 @@ final class ServiceMenuTests: XCTestCase {
             "C1": snapshot([session(operation: "File change")])
         ], pingEnabled: { $0 == .codex })
         XCTAssertEqual(state.sections.map(\.id), [.antigravity, .codex, .claude])
-        XCTAssertEqual(state.sections.map(\.pingText), ["Off", "On", nil])
+        XCTAssertEqual(state.sections.map(\.pingText), ["Off", "On", "Off"])
         XCTAssertEqual(state.sections.flatMap(\.accounts).map(\.email),
                        ["user3@example.com", "user4@example.com", "user1@example.com", "user2@example.com"])
         XCTAssertFalse(state.canAdd)
@@ -102,7 +102,7 @@ final class ServiceMenuTests: XCTestCase {
         }
     }
 
-    func testMenuReadsPingOncePerSupportedServiceAndOmitsClaude() {
+    func testMenuReadsPingOncePerServiceIncludingClaude() {
         let slots = [entry(1, .claude), entry(2, .codex), entry(3, .codex), entry(4, .antigravity)]
         for enabled in [true, false] {
             var requested = [ProviderID]()
@@ -110,14 +110,14 @@ final class ServiceMenuTests: XCTestCase {
                 requested.append(provider)
                 return enabled
             }
-            XCTAssertEqual(requested, [.codex, .antigravity])
+            XCTAssertEqual(requested, [.claude, .codex, .antigravity])
             let label = enabled ? "On" : "Off"
-            XCTAssertEqual(state.sections.map(\.pingText), [nil, label, label])
+            XCTAssertEqual(state.sections.map(\.pingText), [label, label, label])
         }
     }
 
     @MainActor
-    func testMenuWrapsLongLoginsAndOmitsUnsupportedPingRow() {
+    func testMenuWrapsLongLoginsAndAlignsPingAcrossServices() {
         func size(_ provider: ProviderID, email: String?) -> CGSize {
             let slot = entry(1, provider)
             var state = account(slot)
@@ -133,7 +133,7 @@ final class ServiceMenuTests: XCTestCase {
         XCTAssertLessThan(short.height, 200)
         XCTAssertEqual(long.width, short.width, accuracy: 1)
         XCTAssertGreaterThan(long.height, short.height + 10)
-        XCTAssertGreaterThan(supported.height, short.height + 10)
+        XCTAssertEqual(supported.height, short.height, accuracy: 1)
     }
 
     @MainActor

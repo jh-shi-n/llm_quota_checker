@@ -28,11 +28,18 @@ struct PingModelSettings: View {
         return Key(active: active, connections: ids, refresh: refresh)
     }
 
+    private var automaticTitle: String {
+        if let alias = service.capabilities.pingModelAliases.first { return "자동 · " + alias.capitalized }
+        return service.capabilities.usesCurrentLogin ? "자동 · 경량 모델" : "자동 · 최신 Luna"
+    }
+
     var body: some View {
         let current = preferences.pingModel(for: service)
         let selection = current.identifier
         let automatic = PingModelSelection.automatic.identifier
-        let missing = selection != automatic && !models.contains(selection)
+        let aliases = service.capabilities.pingModelAliases
+        let choices = aliases.isEmpty ? models : aliases
+        let missing = selection != automatic && !choices.contains(selection)
         let request = key
         VStack(alignment: .leading, spacing: 9) {
             HStack {
@@ -45,18 +52,22 @@ struct PingModelSettings: View {
             }
             HStack {
                 Picker("모델", selection: Binding(get: { selection }, set: { slug in
-                    guard slug == automatic || models.contains(slug) else { return }
+                    guard slug == automatic || choices.contains(slug) else { return }
                     preferences.updatePingModel(.init(identifier: slug), for: service)
                 })) {
-                    Text(service.capabilities.usesCurrentLogin ? "자동 · 경량 모델" : "자동 · 최신 Luna").tag(automatic)
+                    Text(automaticTitle).tag(automatic)
                     if missing { Text(selection).tag(selection) }
-                    ForEach(models, id: \.self) { Text($0).tag($0) }
+                    ForEach(choices, id: \.self) { slug in
+                        Text(aliases.isEmpty ? slug : slug.capitalized).tag(slug)
+                    }
                 }
                 .lineLimit(1)
-                if busy { ProgressView().controlSize(.small) }
-                Button { refresh += 1 } label: { Image(systemName: "arrow.clockwise") }
-                    .disabled(busy).help("모델 목록 새로고침")
-                    .accessibilityLabel("\(service.displayName) 모델 목록 새로고침")
+                if aliases.isEmpty {
+                    if busy { ProgressView().controlSize(.small) }
+                    Button { refresh += 1 } label: { Image(systemName: "arrow.clockwise") }
+                        .disabled(busy).help("모델 목록 새로고침")
+                        .accessibilityLabel("\(service.displayName) 모델 목록 새로고침")
+                }
             }
             if failed {
                 Text(models.isEmpty ? "모델 목록을 불러오지 못했습니다.\nCLI 설치와 로그인 상태를 확인하세요."
@@ -72,7 +83,7 @@ struct PingModelSettings: View {
         }
         .padding(.vertical, 4)
         .task(id: request) {
-            guard request.active else { return }
+            guard request.active, aliases.isEmpty else { return }
             busy = true
             failed = false
             let cached = await load(service, request.connections, .cached)

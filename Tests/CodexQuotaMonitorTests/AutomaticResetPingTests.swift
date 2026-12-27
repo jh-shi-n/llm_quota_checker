@@ -9,6 +9,204 @@ import XCTest
 /// 주입한 시계·네트워크·대기로 자동 전송 정책 검증
 @MainActor
 final class AutomaticResetPingTests: XCTestCase {
+    func testIncompleteResponsesPreserveOnlyTheSameVerifiedDeadline() async {
+        for scenario in ["awake", "sleep", "darkWake", "differentLogin", "repeatedSleep"] {
+            let h = AutomaticPingHarness()
+            h.before.provider = .claude
+            h.before.connectionID = UUID()
+            h.before.verifiedLoginID = "initial"
+            h.before.primaryUsedPercent = 0
+            h.before.primaryResetAt = h.clock.addingTimeInterval(60)
+            let ping = h.coordinator
+            ping.reconcile(states: [h.before], pingProviders: [.claude])
+            if scenario != "awake" {
+                ping.prepareForSleep()
+                ping.reconcile(states: [h.before], pingProviders: [.claude], suspended: true)
+            }
+            h.clock.addTimeInterval(600)
+            if scenario == "darkWake" { ping.prepareForSleep() }
+            var partial = h.before
+            partial.lastUpdated = h.clock
+            partial.ambiguousPingQuota = true
+            partial.primaryResetAt = nil
+            partial.primaryUsedPercent = nil
+            if scenario == "differentLogin" { partial.verifiedLoginID = "new" }
+            ping.reconcile(states: [partial], pingProviders: [.claude])
+            await ping.waitForPendingOperations()
+            XCTAssertEqual(h.probes, 0, scenario)
+            if scenario == "repeatedSleep" { ping.prepareForSleep() }
+            h.after = h.before
+            h.after.primaryResetAt = nil
+            h.after.primaryResetObservation = .checking
+            for _ in 0..<2 {
+                h.clock.addTimeInterval(5)
+                h.after.lastUpdated = h.clock
+                ping.reconcile(states: [h.after], pingProviders: [.claude])
+                await ping.waitForPendingOperations()
+            }
+            XCTAssertEqual(h.probes, scenario == "differentLogin" ? 0 : 1, scenario)
+        }
+    }
+
+    func testOnlySleepCanCarryAFutureDeadlineAcrossNetworkLoss() async {
+        for scenario in ["sleep", "networkOnly", "disable", "logout", "reconnect", "changedOrg", "unverified",
+                         "alreadyExpired", "inUse", "quit", "anotherProvider", "clockBeforeDue"] {
+            let h = AutomaticPingHarness()
+            h.before.provider = .claude
+            h.before.primaryUsedPercent = 0
+            h.before.primaryResetAt = h.clock.addingTimeInterval(scenario == "alreadyExpired" ? -1 : 60)
+            h.before.connectionID = UUID()
+            h.before.verifiedLoginID = "org"
+            let opted: Set<ProviderID> = [.claude]
+            let ping = h.coordinator
+            ping.reconcile(states: [h.before], pingProviders: opted)
+            if scenario != "networkOnly" { ping.prepareForSleep() }
+            var offline = h.before
+            offline.status = .offline
+            ping.reconcile(states: [offline], pingProviders: opted, suspended: true)
+            if scenario == "disable" {
+                ping.reconcile(states: [offline], pingProviders: [], suspended: true)
+            }
+            if scenario == "logout" {
+                offline.status = .loginRequired
+                ping.reconcile(states: [offline], pingProviders: opted, suspended: true)
+            }
+            if scenario == "quit" { ping.stop() }
+            if scenario == "anotherProvider" {
+                ping.reconcile(states: [offline], pingProviders: [.claude, .codex], suspended: true)
+            }
+            h.clock.addTimeInterval(scenario == "clockBeforeDue" ? 10 : 7200)
+            h.after = h.before
+            h.after.lastUpdated = h.clock
+            h.after.primaryResetAt = nil
+            h.after.primaryResetObservation = .checking
+            if scenario == "inUse" { h.after.primaryUsedPercent = 1 }
+            if scenario == "reconnect" { h.after.connectionID = UUID() }
+            if scenario == "changedOrg" { h.after.verifiedLoginID = "other" }
+            if scenario == "unverified" { h.after.verifiedLoginID = nil }
+            ping.reconcile(states: [h.after], pingProviders: opted, suspended: true)
+            await ping.waitForPendingOperations()
+            XCTAssertEqual(h.probes, 0, scenario)
+            ping.reconcile(states: [h.after], pingProviders: opted)
+            await ping.waitForPendingOperations()
+            h.clock.addTimeInterval(1)
+            h.after.lastUpdated = h.clock
+            ping.reconcile(states: [h.after], pingProviders: opted)
+            await ping.waitForPendingOperations()
+            XCTAssertEqual(h.probes, ["sleep", "anotherProvider"].contains(scenario) ? 1 : 0, scenario)
+        }
+    }
+
+    func testLiveOrganizationVerificationCannotDisappearAtPreflight() async {
+        let h = AutomaticPingHarness()
+        h.before.provider = .claude
+        h.after.provider = .claude
+        h.before.verifiedLoginID = "verified"
+        h.after.verifiedLoginID = "verified"
+        h.after.primaryResetAt = nil
+        var missing = h.after
+        missing.verifiedLoginID = nil
+        XCTAssertFalse(h.after.acceptsIdentity(of: missing))
+        XCTAssertFalse(missing.acceptsIdentity(of: h.after))
+        h.fresh = missing
+        h.trigger()
+        await h.coordinator.waitForPendingOperations()
+        XCTAssertEqual(h.probes, 0)
+        missing.status = .loading
+        XCTAssertTrue(missing.acceptsIdentity(of: h.after))
+    }
+
+
+    func testVerifiedDeadlineAfterSleepStartsAnUndatedWindowExactlyOnce() async {
+        for provider in [ProviderID.codex, .claude, .antigravity] {
+            for used in [0.0, 18.0] {
+                let h = AutomaticPingHarness()
+                h.before.provider = provider
+                h.before.connectionID = UUID()
+                h.before.primaryWindowMinutes = 300
+                h.before.secondaryWindowMinutes = 10080
+                h.before.primaryUsedPercent = used
+                h.before.primaryResetAt = h.clock.addingTimeInterval(60)
+                h.before.secondaryResetSegmentID = UUID()
+                h.coordinator.reconcile(states: [h.before], pingProviders: [provider])
+                h.clock.addTimeInterval(7_200)
+                var timeout = h.before
+                timeout.status = .timeout
+                h.coordinator.reconcile(states: [timeout], pingProviders: [provider])
+                h.after = h.before
+                h.after.primaryUsedPercent = 0
+                h.after.primaryResetAt = nil
+                h.after.primaryResetObservation = .checking
+                h.after.lastUpdated = h.clock
+                h.coordinator.reconcile(states: [h.after], pingProviders: [provider])
+                await h.coordinator.waitForPendingOperations()
+                h.clock.addTimeInterval(5)
+                h.after.lastUpdated = h.clock
+                h.coordinator.reconcile(states: [h.after], pingProviders: [provider])
+                await h.coordinator.waitForPendingOperations()
+                XCTAssertEqual(h.probes, 1, "\(provider.rawValue), \(used)")
+            }
+        }
+    }
+
+    func testUnverifiedReplacedOrStaleDeadlineNeverStartsAPing() async {
+        for scenario in ["moving", "stale", "newLogin", "alreadyActive", "absent", "before", "low",
+                         "changedConnection", "disabled", "restarted", "pending", "ambiguous"] {
+            let h = AutomaticPingHarness()
+            h.before.provider = .claude
+            h.before.verifiedLoginID = "original"
+            h.before.primaryUsedPercent = 0
+            h.before.primaryResetAt = h.clock.addingTimeInterval(120)
+            h.before.secondaryWindowMinutes = 10080
+            if scenario == "stale" { h.before.lastUpdated = h.clock.addingTimeInterval(-300) }
+            if scenario == "moving" { h.before.primaryResetObservation = .movingObserved }
+            if scenario == "pending" { h.before.isResetVerificationPending = true }
+            h.coordinator.reconcile(states: [h.before], pingProviders: [.claude])
+            if scenario == "disabled" { h.coordinator.reconcile(states: [h.before], pingProviders: []) }
+            if scenario == "restarted" { h.coordinator.stop() }
+            h.clock.addTimeInterval(scenario == "before" ? 60 : 3600)
+            h.after = h.before
+            h.after.primaryResetAt = nil
+            h.after.lastUpdated = h.clock
+            if scenario == "changedConnection" { h.after.connectionID = UUID() }
+            if scenario == "newLogin" { h.after.verifiedLoginID = "other-org" }
+            if scenario == "alreadyActive" { h.after.primaryResetAt = h.clock.addingTimeInterval(600) }
+            if scenario == "absent" { h.after.primaryUsedPercent = nil }
+            if scenario == "low" { h.after.secondaryRemainingPercent = 10 }
+            if scenario == "ambiguous" { h.after.ambiguousPingQuota = true }
+            h.coordinator.reconcile(states: [h.after], pingProviders: [.claude])
+            await h.coordinator.waitForPendingOperations()
+            XCTAssertEqual(h.probes, 0, scenario)
+        }
+    }
+
+    func testClaudePreflightHonorsFixedTimesAndDoesNotRetryBilledRequests() async {
+        for scenario in ["active", "timeout", "exhausted", "missingAtPreflight", "alreadyUsed", "weeklyFixed"] {
+            let h = AutomaticPingHarness()
+            h.before.provider = .claude
+            h.after.provider = .claude
+            h.after.primaryResetAt = nil
+            h.after.secondaryWindowMinutes = 10080
+            if scenario == "active" { h.after.primaryResetAt = h.clock.addingTimeInterval(1_800) }
+            if scenario == "timeout" { h.failures = 4 }
+            if scenario == "exhausted" { h.after.secondaryRemainingPercent = 10 }
+            if scenario == "missingAtPreflight" { h.fresh = h.after; h.fresh?.primaryUsedPercent = nil }
+            if scenario == "alreadyUsed" { h.fresh = h.after; h.fresh?.primaryUsedPercent = 1 }
+            if scenario == "weeklyFixed" {
+                h.before.primaryResetAt = nil
+                h.before.primaryUsedPercent = nil
+                h.before.secondaryResetAt = h.clock.addingTimeInterval(-1)
+                h.after.primaryUsedPercent = nil
+                h.after.secondaryUsedPercent = 0
+                h.after.secondaryResetObservation = .checking
+            }
+            h.trigger()
+            await h.coordinator.waitForPendingOperations()
+            XCTAssertEqual(h.probes, scenario == "timeout" ? 1 : 0, scenario)
+            XCTAssertEqual(h.alerts.count, scenario == "timeout" ? 1 : 0, scenario)
+        }
+    }
+
     func testHostEmptyOfflineScheduleCannotReplayOrSendPendingPing() async {
         for pending in [false, true] {
             let h = AutomaticPingHarness()
@@ -40,10 +238,17 @@ final class AutomaticResetPingTests: XCTestCase {
     }
 
     func testProviderOptOutPreservesOtherBaselineAndDoesNotReplayDisabledOrStartupResets() async {
-        for selected in [ProviderID.codex, .antigravity] {
+        for selected in [ProviderID.codex, .antigravity, .claude] {
             let h = AutomaticPingHarness()
             h.before.provider = selected
             h.after.provider = selected
+            if selected.capabilities.resetClock == .fixed {
+                var confirmed = h.after
+                confirmed.primaryResetObservation = .stableObserved
+                h.confirmationResult = .init(primary: .stableObserved, secondary: .stableObserved, account: confirmed,
+                                             lastRefreshSucceeded: true, isCurrentAccount: true, queryCount: 1)
+                h.after.primaryResetAt = nil
+            }
             var otherBefore = h.before, otherAfter = h.after
             let other: ProviderID = selected == .codex ? .antigravity : .codex
             otherBefore.provider = other
@@ -286,6 +491,22 @@ final class AutomaticResetPingTests: XCTestCase {
         XCTAssertTrue(h.alerts.isEmpty)
     }
 
+    func testPartialReadingCancelsPendingAutomaticPreflight() async {
+        let h = AutomaticPingHarness()
+        h.before.provider = .claude
+        h.after.provider = .claude
+        h.after.primaryResetAt = nil
+        h.trigger()
+        XCTAssertTrue(h.coordinator.stillNeedsPing(h.after))
+        var partial = h.after
+        partial.ambiguousPingQuota = true
+        h.coordinator.reconcile(states: [partial], enabled: true)
+        XCTAssertFalse(h.coordinator.stillNeedsPing(h.after))
+        await h.coordinator.waitForPendingOperations()
+        XCTAssertEqual(h.probes, 0)
+        XCTAssertTrue(h.alerts.isEmpty)
+    }
+
     /// 최신 할당량 조회가 계속 실패하면 Ping 미전송과 최종 실패 1회 검증
     func testPreflightFailuresNeverSendPingAndNotifyOnce() async {
         let h = AutomaticPingHarness()
@@ -449,7 +670,7 @@ final class AutomaticResetPingTests: XCTestCase {
 /// 초기화 이전·이후 스냅샷과 실제 소비 없는 전송 결과 fixture
 @MainActor
 private final class AutomaticPingHarness {
-    let clock = Date(timeIntervalSince1970: 1_800_000_000)
+    var clock = Date(timeIntervalSince1970: 1_800_000_000)
     var before: AccountState
     var after: AccountState
     var fresh: AccountState?

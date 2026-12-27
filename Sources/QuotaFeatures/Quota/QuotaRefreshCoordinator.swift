@@ -16,6 +16,7 @@ public final class QuotaRefreshCoordinator {
         let network: Int
     }
     private var running: [Request: [AsyncStream<AccountSnapshot>.Continuation]] = [:]
+    private var wakeChecks = Set<Request>()
 
     /// 실제 저장소와 테스트 가능한 시계·대기 연결
     public init(store: AccountSnapshotStore, now: @escaping () -> Date = { Date() },
@@ -39,15 +40,44 @@ public final class QuotaRefreshCoordinator {
     public func current(_ id: String) -> AccountSnapshot? { store.state(for: id) }
 
     /// 등록 계정별 확인을 병행하되 동일 계정의 중복 확인 차단
-    public func refreshAll(startup: Bool = false) async {
+    public func refreshAll(startup: Bool = false, afterWake: Bool = false) async {
         let network = store.networkRevision
         guard store.acceptsNetworkRevision(network) else { return }
+        let wake = afterWake ? now() : nil
         await withTaskGroup(of: Void.self) { group in
             for config in store.configs where config.isConfigured {
                 let id = config.id
-                group.addTask { await self.refresh(accountID: id, startup: startup, network: network) }
+                group.addTask {
+                    if let wake {
+                        await self.refreshAfterWake(id, network: network, wake: wake)
+                    } else {
+                        await self.refresh(accountID: id, startup: startup, network: network)
+                    }
+                }
             }
         }
+    }
+
+    /// Join a pre-sleep request. If it timed out or still describes the old window,
+    /// take one fresh sample without waiting for the next polling interval.
+    private func refreshAfterWake(_ id: String, network: Int, wake: Date) async {
+        guard store.acceptsNetworkRevision(network), let initial = current(id) else { return }
+        let request = Request(id: id, generation: initial.configurationGeneration, network: network)
+        guard wakeChecks.insert(request).inserted else { return }
+        defer { wakeChecks.remove(request) }
+        if running[request] != nil {
+            guard let result = await refreshForBoundary(accountID: id),
+                  store.acceptsNetworkRevision(network), let active = current(id),
+                  active.configurationGeneration == request.generation,
+                  active.connectionID == initial.connectionID else { return }
+            switch result.status {
+            case .normal:
+                if let updated = result.lastUpdated, updated >= wake, abs(updated.timeIntervalSince(now())) <= 30 { return }
+            case .error, .timeout, .loading: break
+            case .offline, .loginRequired, .notConfigured, .codexNotFound: return
+            }
+        }
+        await refresh(accountID: id, startup: false, network: network)
     }
 
     /// 도달 시점에 정기·수동 조회가 이미 시작된 경우 같은 세대의 최종 결과를 기다린다.

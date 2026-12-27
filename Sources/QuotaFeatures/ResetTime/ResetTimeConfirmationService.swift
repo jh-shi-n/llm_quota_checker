@@ -4,14 +4,6 @@ import QuotaCore
 // 사용방법: 전송 성공 후 confirm 호출, 조회·시계·대기 주입 가능
 import Foundation
 
-extension AccountSnapshot {
-    /// 5시간 정보가 일부 남아 있거나 주간 길이가 불분명하면 단독 구간으로 간주하지 않는다.
-    package var hasOnlyWeeklyPingWindow: Bool {
-        provider.capabilities.windowAnchorPing && secondaryWindowMinutes == 10080 && secondaryUsedPercent != nil
-            && primaryUsedPercent == nil && primaryWindowMinutes == nil && primaryResetAt == nil
-    }
-}
-
 /// 시각 관측·조회 실패·새 구간 전환의 구분
 public enum ResetTimeConfirmationStatus: String, Equatable, Sendable {
     case checking, stableObserved, movingObserved, unavailable, superseded, notApplicable
