@@ -422,20 +422,19 @@ public struct CodexQuotaService: Sendable {
         let limits = bucket ?? [:]
         planType = limits["planType"]?.stringValue ?? planType
         let access = CodexUsageAccess.parse(result: result, limits: limits)
-        let candidates = [
-            classifyLimit(
-                key: "primary",
-                values: limits["primary"]?.objectValue
-            ),
-            classifyLimit(
-                key: "secondary",
-                values: limits["secondary"]?.objectValue
-            ),
-        ].compactMap { $0 }
-        let primary = selectLimit(candidates, window: .primary)
-        let secondary = selectLimit(candidates, window: .secondary)
-        guard let selected = primary ?? secondary,
-              let selectedUsedPercent = finiteUsedPercent(in: selected.values) else {
+        var candidates = [ClassifiedLimit]()
+        for key in ["primary", "secondary"] {
+            guard let raw = limits[key], raw != .null else { continue }
+            guard let window = classifyLimit(key: key, values: raw.objectValue),
+                  !candidates.contains(where: { $0.window == window.window }) else {
+                if access.isBlocked { continue }
+                throw CodexQuotaServiceError.malformedResponse("Invalid or ambiguous quota window")
+            }
+            candidates.append(window)
+        }
+        let primary = candidates.first { $0.window == .primary }
+        let secondary = candidates.first { $0.window == .secondary }
+        guard let selected = primary ?? secondary else {
             // Do not interpret unknown or missing fields as an affirmative no-limit response.
             let flexible = ["enterprise", "ent26", "edu", "enterprise_cbp_usage_based", "self_serve_business_usage_based"]
             let empty = limits["primary"] == .null && limits["secondary"] == .null
@@ -452,9 +451,9 @@ public struct CodexQuotaService: Sendable {
         var quota = CodexQuota(
             email: email,
             planType: planType,
-            primaryUsedPercent: selectedUsedPercent,
+            primaryUsedPercent: selected.usedPercent,
             primaryWindowIsOverall: primary == nil && secondary != nil,
-            secondaryUsedPercent: secondary.flatMap { finiteUsedPercent(in: $0.values) },
+            secondaryUsedPercent: secondary?.usedPercent,
             primaryResetAt: primary.flatMap { resetDate(in: $0.values) },
             secondaryResetAt: secondary.flatMap { resetDate(in: $0.values) },
             resetCredits: RateLimitResetCredits.parse(result["rateLimitResetCredits"])
@@ -467,40 +466,25 @@ public struct CodexQuotaService: Sendable {
 
     private struct ClassifiedLimit {
         let window: QuotaWindow.Kind
+        let usedPercent: Double
         let values: [String: CodexJSONValue]
-        let usesExplicitDuration: Bool
     }
 
     private func classifyLimit(
         key: String,
         values: [String: CodexJSONValue]?
     ) -> ClassifiedLimit? {
-        guard let values else { return nil }
-        if let duration = values["windowDurationMins"]?.numberValue {
-            guard duration.isFinite, duration > 0, duration <= Double(Int32.max), duration.rounded() == duration else { return nil }
-            if duration == 300 {
-                return ClassifiedLimit(window: .primary, values: values, usesExplicitDuration: true)
-            }
-            if duration == 10080 {
-                return ClassifiedLimit(window: .secondary, values: values, usesExplicitDuration: true)
-            }
-            return ClassifiedLimit(window: key == "primary" ? .primary : .secondary, values: values, usesExplicitDuration: true)
+        guard let values, let usedPercent = values["usedPercent"]?.numberValue,
+              (0...100).contains(usedPercent) else { return nil }
+        if let raw = values["resetsAt"], raw != .null, raw.numberValue?.isFinite != true { return nil }
+        var window: QuotaWindow.Kind = key == "primary" ? .primary : .secondary
+        if let raw = values["windowDurationMins"], raw != .null {
+            guard let duration = raw.numberValue, duration.isFinite, duration > 0,
+                  duration <= Double(Int32.max), duration.rounded() == duration else { return nil }
+            if duration == 300 { window = .primary }
+            if duration == 10080 { window = .secondary }
         }
-
-        let window: QuotaWindow.Kind = key == "primary" ? .primary : .secondary
-        return ClassifiedLimit(window: window, values: values, usesExplicitDuration: false)
-    }
-
-    private func selectLimit(
-        _ candidates: [ClassifiedLimit],
-        window: QuotaWindow.Kind
-    ) -> ClassifiedLimit? {
-        candidates.first { $0.window == window && $0.usesExplicitDuration }
-            ?? candidates.first { $0.window == window }
-    }
-
-    private func finiteUsedPercent(in values: [String: CodexJSONValue]) -> Double? {
-        values["usedPercent"]?.numberValue.flatMap { $0.isFinite ? $0 : nil }
+        return ClassifiedLimit(window: window, usedPercent: usedPercent, values: values)
     }
 
     private func resetDate(in values: [String: CodexJSONValue]) -> Date? {

@@ -109,7 +109,9 @@ public struct ClaudeCLI: Sendable {
                                    userHome: URL = FileManager.default.homeDirectoryForCurrentUser,
                                    executable: URL? = nil) -> [String: String] {
         var environment = inherited
-        for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR"] {
+        // Keep all reads and the optional Ping on the selected local login.
+        for key in inherited.keys where key.hasPrefix("ANTHROPIC_") || key.hasPrefix("CLAUDE_CODE_OAUTH")
+            || key.hasPrefix("CLAUDE_CODE_USE_") || key == "CLAUDE_CONFIG_DIR" || key == "CLAUDECODE" {
             environment.removeValue(forKey: key)
         }
         if let executable {
@@ -123,7 +125,11 @@ public struct ClaudeCLI: Sendable {
 
     /// API 키 환경 우회를 제거하고 선택 설정 폴더의 로그인 상태만 조회
     public func authentication(home: URL) throws -> ClaudeAuthentication {
-        let data = try run(arguments: ["auth", "status"], home: home, limit: timeout)
+        try authentication(home: home, cancellation: nil)
+    }
+
+    func authentication(home: URL, cancellation: Progress?) throws -> ClaudeAuthentication {
+        let data = try run(arguments: ["auth", "status"], home: home, limit: timeout, cancellation: cancellation)
         guard let authentication = try? JSONDecoder().decode(ClaudeAuthentication.self, from: data) else { throw ClaudeQuotaError.invalidData }
         guard authentication.loggedIn, authentication.email?.isEmpty == false else { throw ClaudeQuotaError.loginRequired }
         if let expiration = authentication.loginExpiresAt, expiration <= Date() { throw ClaudeQuotaError.loginRequired }
@@ -131,7 +137,8 @@ public struct ClaudeCLI: Sendable {
     }
 
     /// 표준입력을 닫은 CLI 명령의 크기·시간 제한 실행, 민감 출력의 로그 제외
-    func run(arguments: [String], home: URL, limit: TimeInterval) throws -> Data {
+    func run(arguments: [String], home: URL, limit: TimeInterval, cancellation: Progress? = nil) throws -> Data {
+        var cancelled: Bool { Task.isCancelled || cancellation?.isCancelled == true }
         guard let executable else { throw ClaudeQuotaError.cliMissing }
         let process = Process()
         process.executableURL = executable
@@ -148,19 +155,16 @@ public struct ClaudeCLI: Sendable {
         let handle = try FileHandle(forWritingTo: output)
         defer { try? handle.close() }
         process.standardOutput = handle
-        try Task.checkCancellation()
+        if cancelled { throw CancellationError() }
         try process.run()
         let group = ProcessGroupTermination.group(of: process)
         defer { ProcessGroupTermination.terminate(process, group: group, until: Date().addingTimeInterval(0.4)) }
-        let deadline = Date().addingTimeInterval(limit)
-        while process.isRunning && Date() < deadline && !Task.isCancelled {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(limit))
+        while process.isRunning && ContinuousClock.now < deadline && !cancelled {
             Thread.sleep(forTimeInterval: 0.02)
         }
-        if process.isRunning {
-            if Task.isCancelled { throw CancellationError() }
-            throw ClaudeQuotaError.timeout
-        }
-        try Task.checkCancellation()
+        if cancelled { throw CancellationError() }
+        if process.isRunning { throw ClaudeQuotaError.timeout }
         let size = try FileManager.default.attributesOfItem(atPath: output.path)[.size] as? NSNumber
         guard (size?.intValue ?? 0) <= 1_048_576 else { throw ClaudeQuotaError.invalidData }
         let data = try Data(contentsOf: output)

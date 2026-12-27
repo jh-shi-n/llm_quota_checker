@@ -12,6 +12,7 @@ public struct AppLifecycleActions: Sendable {
     public let stopObservers: @MainActor @Sendable () -> Void
     public let relayout: @MainActor @Sendable () -> Void
     public let refreshNow: @MainActor @Sendable () async -> Void
+    public let refreshAfterWake: @MainActor @Sendable () async -> Void
     public let restartRefresh: @MainActor @Sendable (Int) -> Void
     public let reconfigurePaths: @MainActor @Sendable ([String]) -> Void
     public let readLaunchAtLoginStatus: @MainActor @Sendable () -> LaunchAtLoginStatus
@@ -27,6 +28,7 @@ public struct AppLifecycleActions: Sendable {
         stopObservers: @escaping @MainActor @Sendable () -> Void,
         relayout: @escaping @MainActor @Sendable () -> Void,
         refreshNow: @escaping @MainActor @Sendable () async -> Void,
+        refreshAfterWake: (@MainActor @Sendable () async -> Void)? = nil,
         restartRefresh: @escaping @MainActor @Sendable (Int) -> Void,
         reconfigurePaths: @escaping @MainActor @Sendable ([String]) -> Void,
         readLaunchAtLoginStatus: @escaping @MainActor @Sendable () -> LaunchAtLoginStatus
@@ -41,6 +43,7 @@ public struct AppLifecycleActions: Sendable {
         self.stopObservers = stopObservers
         self.relayout = relayout
         self.refreshNow = refreshNow
+        self.refreshAfterWake = refreshAfterWake ?? refreshNow
         self.restartRefresh = restartRefresh
         self.reconfigurePaths = reconfigurePaths
         self.readLaunchAtLoginStatus = readLaunchAtLoginStatus
@@ -81,7 +84,7 @@ public final class AppLifecycleCoordinator {
     public func wake(startupInProgress: Bool = false) async {
         guard isLaunched else { return }
         actions.relayout()
-        if !startupInProgress { await actions.refreshNow() }
+        if !startupInProgress { await actions.refreshAfterWake() }
     }
 
     public func restartRefresh(intervalMinutes: Int) {

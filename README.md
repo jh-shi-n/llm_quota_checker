@@ -81,6 +81,7 @@ Codex와 Claude에서 **폴더만 저장**이 보이면 연결 확인을 미룰 
 - **상단바 앱 아이콘** — 서비스별 연결 계정, 자동 Ping 상태, 진행 중인 작업을 봅니다.
 - **상단바의 계정 표시** — 누르면 남은 한도와 초기화 시각, 활성 세션이 표시됩니다.
 - **새로고침** — 해당 계정의 한도와 토큰 사용량을 다시 조회합니다.
+- **한도 구간** — 서비스가 제공하는 5시간 한도와 주간 한도를 각각 확인하세요. 주간 한도만 있는 계정은 주간 값만 표시합니다.
 - **값이 `—`인 항목** — 서비스가 값을 제공하지 않았거나 앱이 아직 확인하지 못한 항목입니다.
 
 <img src="assets/screenshots/service-menu.png" width="340" alt="Codex, Claude, Gemini별 계정과 작업 및 자동 Ping 상태를 표시한 상단바 메뉴">
@@ -151,17 +152,23 @@ Claude와 Gemini의 로컬 집계에는 웹과 다른 기기의 기록이 없습
 <summary>서비스별 모델 선택과 Ping 사용 방법</summary>
 
 1. **설정 → 할당량 → 초기화 시간 설정**으로 이동하세요.
-2. 연결한 서비스(Codex 또는 Gemini)의 **모델**을 선택하세요.
+2. Codex, Claude 또는 Gemini에서 **모델**을 선택하세요.
 3. 자동으로 요청을 보내려면 **초기화 후 자동 Ping**을 켜세요.
 
 - **Codex** — 연결한 모든 Codex 계정에 적용됩니다.
+- **Claude** — 연결한 모든 Claude 계정에 적용됩니다. 기본값은 **Off**입니다.
+  - **자동**은 Haiku를 사용합니다. Haiku, Sonnet 또는 Opus를 직접 선택할 수 있습니다.
+  - 주간 초기화 시각은 Claude가 정합니다. Ping으로 바꿀 수 없습니다.
 - **Gemini** — 현재 `agy` 로그인에 적용됩니다.
-- **목록 갱신** — 모델 옆의 새로고침 버튼으로 설치된 CLI의 목록을 다시 읽습니다.
-- **전송 조건** — 주간 잔량이 10% 이하이거나 필요한 잔량을 확인할 수 없으면 자동 전송하지 않습니다.
+- **목록 갱신** — Codex와 Gemini에서 모델 옆의 새로고침 버튼을 누르세요. 설치된 CLI의 모델 목록을 다시 읽습니다.
+- **전송 조건** — 초기화를 확인한 뒤 사용량과 다음 초기화 시각을 다시 조회합니다.
+  - 해당 구간을 이미 사용했거나 다음 초기화 시각이 확정되면 전송하지 않습니다.
+  - 주간 잔량이 10% 이하이거나 필요한 잔량을 확인할 수 없으면 전송하지 않습니다.
+- **계정 상세** — **자동 전송**을 선택하면 같은 서비스의 설정도 바뀝니다.
 - **수동 실행** — 계정 상세에서 **시간 설정**을 누르세요. 초기화 시각은 서비스가 결정합니다.
 - **리셋권** — 지원하는 Codex 계정에서만 사용할 수 있습니다. 사용 후에는 취소할 수 없습니다.
 
-<img src="assets/screenshots/quota-settings.png" width="520" alt="할당량 탭의 새로고침 간격, 초기화 사전 알림과 Codex·Gemini 모델 선택">
+<img src="assets/screenshots/quota-settings.png" width="520" alt="할당량 탭의 조회 간격, 초기화 사전 알림과 Codex·Claude·Gemini 자동 Ping 및 모델 선택">
 
 </details>
 
@@ -179,7 +186,7 @@ Claude와 Gemini의 로컬 집계에는 웹과 다른 기기의 기록이 없습
 
 - 설정 — `~/Library/Application Support/CodexQuotaMonitor/config.json`
 - 사용량과 한도 캐시 — `~/Library/Application Support/CodexQuotaMonitor/app.sqlite`
-- 모델 목록 — `~/Library/Caches/CodexQuotaMonitor/`에 서비스별로 저장
+- Codex·Gemini 모델 목록 — `~/Library/Caches/CodexQuotaMonitor/`에 서비스별로 저장
 - 목록 갱신 — 저장 후 15분이 지나면 다음에 **할당량** 탭을 열 때 다시 조회
 
 Gemini는 현재 로그인과 저장된 계정이 일치할 때만 한도를 복원합니다.

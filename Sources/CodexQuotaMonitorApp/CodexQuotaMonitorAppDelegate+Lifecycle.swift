@@ -120,6 +120,10 @@ extension CodexQuotaMonitorAppDelegate {
         accountSetupModel?.close()
         quotaSnapshotCleanupTask?.cancel()
         quotaSnapshotCleanupTask = nil
+        if let sleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver)
+            self.sleepObserver = nil
+        }
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
             self.wakeObserver = nil
@@ -150,6 +154,11 @@ extension CodexQuotaMonitorAppDelegate {
 
     private func installWakeObserver() {
         guard wakeObserver == nil else { return }
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.resetTime.prepareForSleep() }
+        }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,

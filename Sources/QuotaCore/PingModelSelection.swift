@@ -38,6 +38,7 @@ extension ProviderID {
     public func acceptsPingModel(_ slug: String) -> Bool {
         guard let descriptor, descriptor.capabilities.windowAnchorPing,
               slug != PingModelSelection.automatic.identifier, PingModelSelection.isValid(slug) else { return false }
-        return descriptor.acceptsModel(slug)
+        let aliases = descriptor.capabilities.pingModelAliases
+        return aliases.isEmpty ? descriptor.acceptsModel(slug) : aliases.contains(slug)
     }
 }

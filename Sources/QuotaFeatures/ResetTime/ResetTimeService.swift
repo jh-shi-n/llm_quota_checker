@@ -23,10 +23,13 @@ public final class ResetTimeService {
 
     public func start() { if !stopped { schedule.start() } }
 
-    public func reconcile(states: [AccountSnapshot], reminderMinutes: Int, pingProviders: Set<ProviderID>) {
+    public func prepareForSleep() { if !stopped { automatic.prepareForSleep() } }
+
+    public func reconcile(states: [AccountSnapshot], reminderMinutes: Int, pingProviders: Set<ProviderID>,
+                          online: Bool = true, starting: Bool = false) {
         guard !stopped else { return }
-        schedule.reconcile(states: states, reminderMinutes: reminderMinutes)
-        automatic.reconcile(states: states, pingProviders: pingProviders)
+        schedule.reconcile(states: online ? states : [], reminderMinutes: reminderMinutes)
+        automatic.reconcile(states: states, pingProviders: pingProviders, suspended: !online || starting)
     }
 
     public func tick() async { if !stopped { await schedule.tick() } }

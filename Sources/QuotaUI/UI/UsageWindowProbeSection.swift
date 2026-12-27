@@ -45,6 +45,9 @@ public struct UsageWindowProbeSection: View {
     private var automaticModel: Bool { account.provider.capabilities.pingPolicy == .automaticModel }
 
     private var automaticHelp: String {
+        if !account.provider.capabilities.pingModelAliases.isEmpty {
+            return "연결한 모든 \(account.provider.displayName) 계정에 적용합니다.\n5시간 한도가 있으면 첫 요청부터 시간이 흐릅니다.\n주간 초기화 시각은 서비스가 정합니다.\n주간 잔량이 10% 이하이면 보내지 않습니다.\n필요한 잔량을 확인할 수 없어도 보내지 않습니다."
+        }
         if automaticModel {
             return "\(account.provider.displayName) 한도가 초기화되면 요청을 한 번 보냅니다.\n설정에서 선택한 모델을 사용합니다.\n주간 잔량이 10% 이하이면 보내지 않습니다.\n잔량을 확인할 수 없어도 보내지 않습니다."
         }
@@ -110,7 +113,9 @@ public struct UsageWindowProbeSection: View {
             }
 
             if automaticModel {
-                Text("현재 로그인한 \(account.provider.displayName) 계정의 토큰을 사용합니다.\nCLI에 요청 기록이 남습니다.")
+                Text(account.provider.capabilities.usesCurrentLogin
+                    ? "현재 로그인한 \(account.provider.displayName) 계정의 토큰을 사용합니다.\nCLI에 요청 기록이 남습니다."
+                    : "연결한 \(account.provider.displayName) 계정의 한도를 사용합니다.\n주간 초기화 시각은 서비스가 정합니다.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let result = probe?.result, result.isSuccess {
@@ -162,8 +167,7 @@ public struct UsageWindowProbeSection: View {
 
     /// 설정 계정의 유휴 상태 실행 허용 여부
     public var canRun: Bool {
-        isConfigured && (!automaticModel || (account.status == .normal && account.email != nil
-            && (account.primaryRemainingPercent ?? 0) > 0 && (account.secondaryRemainingPercent ?? 0) > 0))
+        isConfigured && (!automaticModel || (account.email?.isEmpty == false && account.hasPingBalance))
         && AccountDashboardActionState.canRunProbe(
             account: account,
             isRunning: isRunning

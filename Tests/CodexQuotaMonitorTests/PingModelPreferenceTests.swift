@@ -7,6 +7,42 @@ import XCTest
 
 @MainActor
 final class PingModelPreferenceTests: XCTestCase {
+
+    func testClaudeOptInAliasesAndSaveFailureAreIsolated() async throws {
+        let suite = "Claude.Settings." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let file = AppConfigurationFile(fileURL: root.appendingPathComponent("config.json"))
+        func load() -> PreferencesStore { PreferencesStore(userDefaults: defaults, configurationFile: file) }
+        let preferences = load()
+        preferences.updateAutomaticResetPing(true, for: .codex)
+        preferences.updateAutomaticResetPing(true, for: .antigravity)
+        XCTAssertFalse(preferences.automaticPingEnabled(for: .claude))
+        XCTAssertEqual(ProviderID.claude.capabilities.pingModelAliases, ["haiku", "sonnet", "opus"])
+        for bad in ["gpt-example", "gemini-sample", "--foo", "opus\n", "auto-luna"] {
+            XCTAssertFalse(preferences.updatePingModel(.fixed(slug: bad), for: .claude))
+        }
+        XCTAssertTrue(preferences.updatePingModel(.fixed(slug: "sonnet"), for: .claude))
+        XCTAssertFalse(load().automaticPingEnabled(for: .claude))
+        preferences.updateAutomaticResetPing(true, for: .claude)
+        let again = load()
+        XCTAssertTrue(again.automaticPingEnabled(for: .claude))
+        XCTAssertEqual(again.pingModel(for: .claude), .fixed(slug: "sonnet"))
+        XCTAssertEqual(try file.read()?.settings?.automaticPingProviders, ["antigravity"])
+        XCTAssertTrue(again.updatePingModel(.automatic, for: .claude))
+        XCTAssertEqual(try file.read()?.settings?.automaticPingProviders, ["antigravity", "claude"])
+        try Data("invalid".utf8).write(to: file.fileURL)
+        again.updateAutomaticResetPing(false, for: .claude)
+        XCTAssertNotNil(again.persistenceError)
+        XCTAssertTrue(again.automaticPingEnabled(for: .claude))
+        XCTAssertTrue(again.automaticPingEnabled(for: .codex))
+        XCTAssertTrue(again.automaticPingEnabled(for: .antigravity))
+    }
+
     func testProtectedModelRoundTripAndRollback() async throws {
         let suite = "ModelTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

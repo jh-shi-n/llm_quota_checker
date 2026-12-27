@@ -22,6 +22,7 @@ public struct ClaudeQuotaSnapshot: Codable, Equatable, Sendable {
         let observedAt: Date
     }
     var undatedWindows: [String: UndatedWindow] = [:]
+    var ambiguousQuota = false
     private enum CodingKeys: String, CodingKey { case identity, windows }
 
     /// 수집 파일을 선택 폴더 내부의 앱 전용 위치로 제한
@@ -139,15 +140,21 @@ public struct ClaudeQuotaService: Sendable {
             }
             let primary = active["five_hour"]
             let secondary = active["seven_day"]
-            let primaryReset = windows["five_hour"].map { $0.resetsAt <= now } == true
-            state.primaryUsedPercent = primaryReset ? 0 : primary?.usedPercentage ?? undated["five_hour"]?.usedPercentage
+            state.verifiedLoginID = live?.identity
+            // Authentication can finish just after a window expires.
+            state.ambiguousPingQuota = live?.ambiguousQuota == true
+                || (live?.windows["five_hour"] != nil && primary == nil)
+                || (live?.windows["seven_day"] != nil && secondary == nil)
+            state.primaryUsedPercent = primary?.usedPercentage ?? undated["five_hour"]?.usedPercentage
             state.primaryResetAt = primary?.resetsAt
+            state.primaryWindowMinutes = primary != nil || undated["five_hour"] != nil ? 300 : nil
             state.secondaryUsedPercent = secondary?.usedPercentage ?? undated["seven_day"]?.usedPercentage
             state.secondaryResetAt = secondary?.resetsAt
+            state.secondaryWindowMinutes = state.secondaryUsedPercent == nil ? nil : 10080
             state.lastUpdated = (active.values.map(\.observedAt) + undated.values.map(\.observedAt)).min()
             if live?.windows.isEmpty == true && undated.isEmpty {
                 state.errorMessage = "Claude · 한도 정보 없음"
-            } else if active.isEmpty && undated.isEmpty && !primaryReset {
+            } else if active.isEmpty && undated.isEmpty {
                 state.errorMessage = "Claude - Usage not refreshed after reset"
             }
             state.primaryResetObservation = primary == nil ? .checking : .stableObserved

@@ -14,17 +14,35 @@ enum UsageReport {
               let payload = command["data"] as? Object, let groups = payload["groups"] as? [Any] else {
             throw AntigravityCLI.Failure.invalid
         }
-        let buckets = groups.compactMap { ($0 as? Object)?["buckets"] as? [Any] }
-            .flatMap { $0 }.compactMap { $0 as? Object }
+        var ambiguousQuota = false
+        var buckets: [Object] = []
+        for group in groups {
+            guard let rows = (group as? Object)?["buckets"] as? [Any] else {
+                ambiguousQuota = true
+                continue
+            }
+            for row in rows {
+                guard let bucket = row as? Object, let id = bucket["id"] as? String, !id.isEmpty,
+                      id == id.trimmingCharacters(in: .whitespacesAndNewlines) else {
+                    ambiguousQuota = true
+                    continue
+                }
+                buckets.append(bucket)
+            }
+        }
         func window(_ prefix: String, weekly: Bool) -> QuotaWindow? {
             let period = weekly ? "weekly" : "5h"
             let id = prefix + "-" + period
             let matches = buckets.filter { $0["id"] as? String == id }
+            guard !matches.isEmpty else { return nil }
             guard matches.count == 1, let bucket = matches.first,
                   bucket["window"] as? String == period,
                   let fraction = bucket["remaining_fraction"] as? NSNumber,
                   CFGetTypeID(fraction) != CFBooleanGetTypeID(),
-                  (0...1).contains(fraction.doubleValue) else { return nil }
+                  (0...1).contains(fraction.doubleValue) else {
+                if prefix == "gemini" { ambiguousQuota = true }
+                return nil
+            }
             let reset = (bucket["reset_time"] as? String).flatMap { text -> Date? in
                 guard text.range(of: #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$"#,
                                  options: .regularExpression) != nil else { return nil }
@@ -34,6 +52,9 @@ enum UsageReport {
             }
             // agy may quote a moving full-duration estimate until the first request starts the window.
             let minutes: Double = weekly ? 10080 : 300
+            if prefix == "gemini", let raw = bucket["reset_time"], !(raw is NSNull), reset == nil {
+                ambiguousQuota = true
+            }
             // Only suppress a projected start during this quota read, allowing one second for
             // timestamp rounding. A ping just before the read can still leave the display at 100%.
             let start = min(requestedAt ?? now, now).addingTimeInterval(-1)
@@ -51,8 +72,9 @@ enum UsageReport {
         var state = AccountSnapshot(id: accountID, email: email, planType: plan,
             primaryRemainingPercent: short?.remaining, secondaryRemainingPercent: weekly?.remaining,
             primaryResetAt: short?.resetAt, secondaryResetAt: weekly?.resetAt,
-            primaryWindowMinutes: 300, secondaryWindowMinutes: 10080,
+            primaryWindowMinutes: short?.minutes, secondaryWindowMinutes: weekly?.minutes,
             lastUpdated: now, status: .normal, provider: .antigravity)
+        state.ambiguousPingQuota = ambiguousQuota
         state.detailWindows = details
         return state
     }

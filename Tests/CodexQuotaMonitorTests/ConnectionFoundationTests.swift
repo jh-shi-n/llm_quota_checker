@@ -10,6 +10,101 @@ import XCTest
 
 @MainActor
 final class ConnectionFoundationTests: XCTestCase {
+
+    func testVerifiedWeeklyOnlyReplacesFiveHourValuesAndEvidencePerConnection() async throws {
+        try await fixture { root, defaults, file in
+            let providers = [ProviderID.codex, .claude, .antigravity]
+            let slots = providers.enumerated().map { index, provider in
+                Slot(index: index + 1, connection: Connection(
+                    folderPath: root.appendingPathComponent(provider.rawValue).path, provider: provider))
+            } + [Slot(index: 4)]
+            let settings = AppPreferencesPayload(accountPaths: slots.map(\.path), enabledAccountIDs: ["C1", "C2", "C3"],
+                accountDisplayOrder: AccountConfig.stableAccountIDs, refreshIntervalMinutes: 5,
+                resetReminderMinutes: 5, activityNotificationDurationSeconds: 3,
+                showAccountLabels: false, launchAtLogin: false)
+            try file.saveV3(settings: settings, history: InstallationHistory(hasRegisteredAccount: true),
+                            removed: false, slots: slots)
+            let url = root.appendingPathComponent("app.sqlite")
+            let database = SQLiteQuotaSnapshotStore(database: AppDatabase(url: url))
+            let prefs = PreferencesStore(userDefaults: defaults, configurationFile: file, quotaStore: database)
+            let short = Date().addingTimeInterval(3600)
+            let week = Date().addingTimeInterval(86_400)
+            actor Samples {
+                var counts = [String: Int]()
+                func next(_ id: String) -> Int {
+                    counts[id, default: 0] += 1
+                    return counts[id]!
+                }
+            }
+            let samples = Samples()
+            let store = AccountSnapshotStore(configs: prefs.accountConfigs, preferencesStore: prefs) { config in
+                let index = await samples.next(config.id)
+                let dual = index <= 2
+                var state = AccountSnapshot(id: config.id, email: "test@example.invalid",
+                    planType: config.provider == .antigravity ? nil : "server-plan",
+                    primaryUsedPercent: dual ? 12 : index == 6 ? 0 : nil, secondaryUsedPercent: dual ? 17 : 19,
+                    primaryResetAt: dual ? short : nil, secondaryResetAt: week,
+                    primaryWindowMinutes: dual || index == 6 ? 300 : nil, secondaryWindowMinutes: 10080,
+                    lastUpdated: Date(), status: index == 3 ? .timeout : .normal, provider: config.provider)
+                state.ambiguousPingQuota = index == 4
+                return state
+            }
+            await store.waitForInitialCache()
+            let ids = ["C1", "C2", "C3"]
+            for id in ids {
+                for _ in 0..<2 { await store.refresh(accountID: id, forceFresh: true) }
+            }
+            await prefs.waitForCacheIO()
+            let initial = try database.load()
+            XCTAssertEqual(initial.count, 3)
+            for (index, id) in ids.enumerated() {
+                let key = try XCTUnwrap(prefs.connectionIDs[id])
+                let dual = try XCTUnwrap(initial[key])
+                XCTAssertEqual(dual.provider, providers[index])
+                XCTAssertEqual(dual.primaryWindowMinutes, 300)
+                XCTAssertEqual(dual.secondaryWindowMinutes, 10080)
+                XCTAssertEqual(dual.primaryResetAt, short)
+                XCTAssertEqual(dual.secondaryResetAt, week)
+                XCTAssertEqual(dual.primaryUsedPercent, 12)
+                XCTAssertNotNil(dual.primaryResetEvidence)
+                await store.refresh(accountID: id, forceFresh: true)
+                await prefs.waitForCacheIO()
+                XCTAssertEqual(try database.load()[key], dual, "A timeout is not a weekly-only response")
+                await store.refresh(accountID: id, forceFresh: true)
+                await prefs.waitForCacheIO()
+                XCTAssertFalse(try XCTUnwrap(store.state(for: id)).hasPingBalance)
+                XCTAssertEqual(try database.load()[key], dual, "An invalid 5h row cannot clear valid history")
+                let before = try database.load()
+                await store.refresh(accountID: id, forceFresh: true)
+                await prefs.waitForCacheIO()
+                let reopened = AppDatabase(url: url)
+                reopened.configure(slots: slots)
+                let rows = try SQLiteQuotaSnapshotStore(database: reopened).load()
+                XCTAssertEqual(before.filter { $0.key != key }, rows.filter { $0.key != key })
+                let weekly = try XCTUnwrap(rows[key])
+                XCTAssertNil(weekly.primaryUsedPercent)
+                XCTAssertNil(weekly.primaryRemainingPercent)
+                XCTAssertNil(weekly.primaryWindowMinutes)
+                XCTAssertNil(weekly.primaryResetAt)
+                XCTAssertNil(weekly.primaryResetEvidence)
+                XCTAssertEqual(weekly.secondaryResetAt, week)
+                XCTAssertEqual(weekly.secondaryWindowMinutes, 10080)
+                XCTAssertEqual(weekly.secondaryUsedPercent, 19)
+                XCTAssertEqual(weekly.planType, providers[index] == .antigravity ? nil : "server-plan")
+                await store.refresh(accountID: id, forceFresh: true)
+                await prefs.waitForCacheIO()
+                let undated = try XCTUnwrap(database.load()[key])
+                XCTAssertEqual(undated.primaryWindowMinutes, 300)
+                XCTAssertEqual(undated.primaryRemainingPercent, 100)
+                XCTAssertNil(undated.primaryResetAt)
+                XCTAssertNil(undated.primaryResetEvidence)
+                XCTAssertEqual(undated.secondaryResetAt, week)
+            }
+            XCTAssertNil(prefs.cacheError)
+            await store.shutdown()
+        }
+    }
+
     private func fixture(_ body: @MainActor (URL, UserDefaults, AppConfigurationFile) async throws -> Void) async throws {
         let suite = "ConnectionTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

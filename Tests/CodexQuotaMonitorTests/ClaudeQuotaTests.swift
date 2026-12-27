@@ -129,7 +129,7 @@ final class ClaudeQuotaTests: XCTestCase {
         XCTAssertNil(ClaudeQuotaService(cli: cli).stateSync(for: config).primaryUsedPercent)
         try ClaudeQuotaSnapshot.capture(input: input(now: now, five: 8, session: "22222222-2222-2222-2222-222222222222"), home: home, cli: cli, now: now)
         XCTAssertEqual(ClaudeQuotaService(cli: cli).stateSync(for: config).primaryUsedPercent, 8)
-        XCTAssertEqual(ClaudeQuotaService(cli: cli).stateSync(for: config, now: now.addingTimeInterval(1001)).primaryUsedPercent, 0)
+        XCTAssertNil(ClaudeQuotaService(cli: cli).stateSync(for: config, now: now.addingTimeInterval(1001)).primaryUsedPercent)
         XCTAssertEqual(ClaudeQuotaService(cli: cli).stateSync(for: config, now: now.addingTimeInterval(1001)).secondaryUsedPercent, 3)
     }
 
@@ -152,8 +152,9 @@ final class ClaudeQuotaTests: XCTestCase {
             XCTAssertEqual(try ClaudeQuotaSnapshot.read(home: home)?.windows["five_hour"], original)
             let state = service.stateSync(for: config, now: date)
             let expired = date >= original.resetsAt
-            XCTAssertEqual(state.primaryUsedPercent, expired ? 0 : 80)
-            XCTAssertEqual(state.primaryRemainingPercent, expired ? 100 : 20)
+            XCTAssertEqual(state.primaryUsedPercent, expired ? nil : 80)
+            XCTAssertEqual(state.primaryRemainingPercent, expired ? nil : 20)
+            XCTAssertEqual(state.primaryWindowMinutes, expired ? nil : 300)
             XCTAssertEqual(state.primaryResetAt, expired ? nil : original.resetsAt)
             XCTAssertEqual(state.primaryResetObservation, expired ? .checking : .stableObserved)
             XCTAssertEqual(state.lastUpdated, expired ? date : now)
@@ -184,11 +185,17 @@ final class ClaudeQuotaTests: XCTestCase {
         let stale = service.stateSync(for: config, now: now.addingTimeInterval(1000))
         XCTAssertEqual(stale.lastUpdated, now)
         XCTAssertNil(stale.errorMessage)
+        let justExpired = service.stateSync(for: config, now: now.addingTimeInterval(1000),
+                                           live: try XCTUnwrap(ClaudeQuotaSnapshot.read(home: home)))
+        XCTAssertNil(justExpired.primaryResetAt)
+        XCTAssertEqual(justExpired.secondaryUsedPercent, 3)
+        XCTAssertTrue(justExpired.ambiguousPingQuota)
+        XCTAssertFalse(justExpired.hasOnlyWeeklyPingWindow)
         let expired = service.stateSync(for: config, now: now.addingTimeInterval(100000))
-        XCTAssertEqual(expired.primaryRemainingPercent, 100)
+        XCTAssertNil(expired.primaryRemainingPercent)
         XCTAssertNil(expired.secondaryUsedPercent)
         XCTAssertNil(expired.lastUpdated)
-        XCTAssertNil(expired.errorMessage)
+        XCTAssertNotNil(expired.errorMessage)
         let future = service.stateSync(for: config, now: now.addingTimeInterval(-31))
         XCTAssertNil(future.primaryUsedPercent)
         XCTAssertNil(future.secondaryUsedPercent)
@@ -267,10 +274,16 @@ final class ClaudeQuotaTests: XCTestCase {
     /// 기본 Claude 폴더의 키체인 식별자와 커스텀 폴더 환경 격리 검증
     func testDefaultHomeKeepsKeychainIdentity() {
         let user = URL(fileURLWithPath: "/test/user")
-        let inherited = ["CLAUDE_CONFIG_DIR": "/wrong", "ANTHROPIC_API_KEY": "fixture"]
+        let inherited = ["CLAUDE_CONFIG_DIR": "/wrong", "ANTHROPIC_API_KEY": "fixture",
+                         "CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_BASE_URL": "https://example.invalid",
+                         "CLAUDE_CODE_OAUTH_TOKEN": "fixture", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"]
         let normal = ClaudeCLI.environment(home: user.appendingPathComponent(".claude"), inherited: inherited, userHome: user)
         XCTAssertNil(normal["CLAUDE_CONFIG_DIR"])
         XCTAssertNil(normal["ANTHROPIC_API_KEY"])
+        XCTAssertNil(normal["ANTHROPIC_BASE_URL"])
+        XCTAssertNil(normal["CLAUDE_CODE_USE_BEDROCK"])
+        XCTAssertNil(normal["CLAUDE_CODE_OAUTH_TOKEN"])
+        XCTAssertEqual(normal["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1")
         XCTAssertEqual(ClaudeCLI.environment(home: user.appendingPathComponent("other"), inherited: inherited, userHome: user)["CLAUDE_CONFIG_DIR"], "/test/user/other")
     }
 
