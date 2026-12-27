@@ -66,15 +66,35 @@ final class AppStartupValidatorTests: XCTestCase {
                 self.assertEqual(build.run_tests(["ExampleTests/testRequired"], ci=True), expected)
 
     def test_gui_skip_requires_the_named_ci_environment_failure(self):
-        test = build.GUI_TEST
         required = "Test Case '-[CodexQuotaMonitorTests.SampleTests testOther]' passed (0.01 seconds).\n"
-        skipped = f"Test Case '-[CodexQuotaMonitorTests.{test.replace('/', ' ')}]' skipped (0.01 seconds).\n"
-        reason = build.GUI_SKIP + "\n"
-        for lines, expected in ((reason + skipped, 0), (skipped, 1), (reason, 1),
-                                (reason + skipped * 2, 1), (reason + skipped.replace("skipped", "failed"), 1)):
-            with self.subTest(lines=lines), patch.object(build.sys, "stdin", StringIO(required + lines)), \
-                 redirect_stdout(StringIO()), redirect_stderr(StringIO()):
-                self.assertEqual(build.run_tests(["SampleTests/testOther", test], ci=True), expected)
+        for test, message in build.GUI_REASONS.items():
+            name = f"-[CodexQuotaMonitorTests.{test.replace('/', ' ')}]"
+            skipped = f"Test Case '{name}' skipped (0.01 seconds).\n"
+            reason = f"Fixture.swift:10: {name} : Test skipped - {message}\n"
+            for lines, expected in (
+                (reason + skipped, 0), (skipped, 1), (reason, 1), (reason + skipped * 2, 1),
+                (reason + skipped.replace("skipped", "failed"), 1),
+                (reason.replace(name, name + "Other") + skipped, 1),
+                (reason.replace(message, message + " changed") + skipped, 1),
+            ):
+                with self.subTest(lines=lines), patch.object(build.sys, "stdin", StringIO(required + lines)), \
+                     redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                    self.assertEqual(build.run_tests(["SampleTests/testOther", test], ci=True), expected)
+
+    def test_headless_toggle_deferral_cannot_replace_all_passes_or_a_local_click(self):
+        toggles = [name for name in build.GUI_REASONS if name.startswith("AutomaticResetPingCheckboxTests/")]
+        self.assertEqual(len(toggles), 4)
+        lines = ""
+        for test in toggles:
+            name = f"-[CodexQuotaMonitorTests.{test.replace('/', ' ')}]"
+            lines += f"{name} : Test skipped - {build.TOGGLE_SKIP}\nTest Case '{name}' skipped (0.01 seconds).\n"
+        with patch.object(build.sys, "stdin", StringIO(lines)), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            self.assertEqual(build.run_tests(toggles, ci=True), 1)
+        with patch.object(build.subprocess, "Popen") as popen, redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            process = popen.return_value.__enter__.return_value
+            process.stdout = StringIO(lines)
+            process.wait.return_value = 0
+            self.assertEqual(build.run_tests(toggles), 1)
 
     def test_exact_passes_are_required_even_if_swift_exits_successfully(self):
         tests = ["SampleTests/testFirst", "SampleTests/testSecond"]

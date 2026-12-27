@@ -196,17 +196,27 @@ def validate_release(source):
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], check=True)
 
 
-# A headless CI worker can lack SwiftUI accessibility. Local packaging always requires the click.
-GUI_TEST = "TokenUsageInformationButtonTests/testInformationButtonPresentsAndDismissesHelpWithoutRefreshingAccount"
-GUI_SKIP = "-[CodexQuotaMonitorTests." + GUI_TEST.replace("/", " ") + "] : Test skipped - 기본 SwiftUI Button 접근성 press 미제공 환경"
+# Only the baseline SwiftUI accessibility checks may defer a click to local packaging.
+TOGGLE_SKIP = "기본 SwiftUI Toggle의 접근성 트리 미제공 환경; 실제 클릭 검사는 GUI 환경에서 실행"
+GUI_REASONS = {
+    "TokenUsageInformationButtonTests/testInformationButtonPresentsAndDismissesHelpWithoutRefreshingAccount":
+        "기본 SwiftUI Button 접근성 press 미제공 환경; GUI 환경에서 실제 클릭 검사",
+    "AutomaticResetPingCheckboxTests/testClaudeSettingsAndDetailShareOnePersistedIndependentSwitch": TOGGLE_SKIP,
+    "AutomaticResetPingCheckboxTests/testClicksUpdateBothViewsAndPersistAcrossReopening": TOGGLE_SKIP,
+    "AutomaticResetPingCheckboxTests/testFailedSaveRestoresCheckboxAndDoesNotEnableAutomaticPing": TOGGLE_SKIP,
+    "AutomaticResetPingCheckboxTests/testGeminiAutomaticResetIsIndependentOfCodexInBothViews": TOGGLE_SKIP,
+}
+GUI_SKIP = re.compile(r"-\[CodexQuotaMonitorTests\.(\w+) (\w+)\] : Test skipped - (.+)$")
 
 
 def collect_results(lines, *, unavailable=None):
     results = Counter()
     for line in lines:
         print(line, end="", flush=True)
-        if unavailable is not None and GUI_SKIP in line:
-            unavailable.add(GUI_TEST)
+        if unavailable is not None and (skip := GUI_SKIP.search(line.rstrip("\r\n"))):
+            test = f"{skip[1]}/{skip[2]}"
+            if GUI_REASONS.get(test) == skip[3]:
+                unavailable.add(test)
         match = RESULT.match(line)
         if match:
             suite, method, status = match.groups()
