@@ -12,6 +12,7 @@ public struct AntigravityAdapter: ProviderAdapter {
     let run: Run
     let runPing: RunPing
     let local: AntigravityLocalData
+    package var history: LocalUsageHistory?
 
     public init(config: AccountConfig, local: AntigravityLocalData = AntigravityLocalData()) {
         self.init(config: config, run: AntigravityCLI.run, local: local, runPing: AntigravityCLI.run(_:onLaunch:))
@@ -41,7 +42,13 @@ public struct AntigravityAdapter: ProviderAdapter {
     /// Report the first identity while usage is pending. Only the second check authorizes a result.
     package func fetchQuota(onLogin: @escaping @Sendable (String) async -> Void) async -> AccountSnapshot {
         let worker = Task.detached(priority: .utility) { await read(onLogin: onLogin) }
-        return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+        let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+        if let email = result.email, result.status == .normal, local.scope?.email == email, !Task.isCancelled {
+            _ = try? await history?.observe(config, identity: email)
+        } else {
+            await history?.interrupt(config)
+        }
+        return result
     }
 
     private func read(onLogin: @Sendable (String) async -> Void) async -> AccountSnapshot {
@@ -133,7 +140,9 @@ public struct AntigravityAdapter: ProviderAdapter {
         let reader = local.tokens
         let worker = Task.detached(priority: .utility) { () throws -> AccountTokenUsage in
             guard try login() == expectedEmail else { throw AntigravityCLI.Failure.login }
-            let usage = try await reader.snapshot(home: config.home, email: expectedEmail, since: scope.since)
+            let attribution = try await history?.observe(config, identity: expectedEmail)
+            let usage = try await reader.snapshot(home: config.home, email: expectedEmail,
+                since: attribution == nil ? scope.since : .distantPast, attribution: attribution)
             try Task.checkCancellation()
             guard try login() == expectedEmail else { throw AntigravityCLI.Failure.login }
             guard local.scope == scope, local.tokens === reader else { throw CancellationError() }
@@ -143,10 +152,14 @@ public struct AntigravityAdapter: ProviderAdapter {
             let value = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
             return .success(value)
         } catch AntigravityCLI.Failure.login {
+            await history?.interrupt(config)
             local.signedOut(matching: expectedEmail)
             return .failure(.cancelled)
-        } catch is CancellationError { return .failure(.cancelled) }
-        catch { return .failure(.protocolError("Gemini 로컬 토큰 기록을 확인하지 못했습니다.")) }
+        } catch {
+            await history?.interrupt(config)
+            if error is CancellationError { return .failure(.cancelled) }
+            return .failure(.protocolError("Gemini 로컬 토큰 기록을 확인하지 못했습니다."))
+        }
     }
 }
 

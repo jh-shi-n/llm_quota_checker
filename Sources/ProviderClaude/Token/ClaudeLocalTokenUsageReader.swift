@@ -56,6 +56,10 @@ public actor ClaudeLocalTokenUsageReader {
 
     /// 과거 캐시 우선·누락 날짜와 오늘 로그 보완; 실패 시 부분 합계 반환 제외
     public func snapshot(home: URL, email: String?) throws -> AccountTokenUsage {
+        try snapshot(home: home, email: email, scope: nil)
+    }
+
+    package func snapshot(home: URL, email: String?, scope: LocalUsageScope?) throws -> AccountTokenUsage {
         try Task.checkCancellation()
         guard home.isFileURL else { throw ClaudeQuotaError.invalidData }
         let root = home.standardizedFileURL.resolvingSymlinksInPath()
@@ -92,12 +96,31 @@ public actor ClaudeLocalTokenUsageReader {
                 } else { responses[key] = value }
             }
         }
-        var days = cached
-        var local: [String: Int64] = [:]
-        for value in responses.values where days[value.day] == nil {
-            local[value.day] = try adding(local[value.day] ?? 0, value.tokens)
+        var days = [String: Int64]()
+        var resolved = Set<String>()
+        var unknown: Int64 = 0
+        // A single UTC daily bucket cannot identify users who shared that day.
+        for (day, tokens) in cached {
+            guard let start = AccountUsageCalendar.date(day) else { continue }
+            switch scope?.attribution(at: start, through: start.addingTimeInterval(86400)) ?? .current {
+            case .current: days[day] = tokens
+            case .other: break
+            case .unknown: continue
+            }
+            resolved.insert(day)
         }
-        days.merge(local) { cached, _ in cached }
+        var all = [String: Int64]()
+        for value in responses.values where !resolved.contains(value.day) {
+            all[value.day] = try adding(all[value.day] ?? 0, value.tokens)
+            switch scope?.attribution(at: value.timestamp) ?? .current {
+            case .current: days[value.day] = try adding(days[value.day] ?? 0, value.tokens)
+            case .other: break
+            case .unknown: unknown = try adding(unknown, value.tokens)
+            }
+        }
+        for (day, tokens) in cached where !resolved.contains(day) {
+            unknown = try adding(unknown, max(0, tokens - (all[day] ?? 0)))
+        }
         try Task.checkCancellation()
         var total: Int64 = 0
         for value in days.values { total = try adding(total, value) }
@@ -110,6 +133,7 @@ public actor ClaudeLocalTokenUsageReader {
                 .object(["startDate": .string($0.key), "tokens": .number(Double($0.value))])
             })
         ]), fetchedAt: reference, accountEmail: email, source: .claudeLocal)
+        if scope != nil { result.unclassifiedTokens = unknown }
         if homes[root] == nil, homes.count >= 4, let oldest = homes.min(by: { $0.value.accessed < $1.value.accessed })?.key {
             homes.removeValue(forKey: oldest)
         }

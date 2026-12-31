@@ -58,13 +58,20 @@ final class AppContainer {
         )
         let codex = CodexQuotaService()
         let probes = UsageWindowProbeService(processRunner: probeRunner)
-        let tokenReader = ClaudeTokenUsageProvider()
+        let history = LocalUsageHistory(database: database)
+        var reader = ClaudeTokenUsageProvider()
+        reader.history = history
+        let tokenReader = reader
         let codexSessions = SQLiteSessionActivityProvider()
         let claudeSessions = ClaudeSessionActivityProvider()
         let antigravity = AntigravityLocalData()
         disconnect = [.antigravity: { antigravity.signedOut() }]
         let sources = SessionSources(factories: [
-            .antigravity: { AntigravityAdapter(config: $0, local: antigravity) },
+            .antigravity: {
+                var adapter = AntigravityAdapter(config: $0, local: antigravity)
+                adapter.history = history
+                return adapter
+            },
             .codex: { CodexAdapter(config: $0, quota: codex, probes: probes, sessions: codexSessions) },
             .claude: { [claude] in ClaudeAdapter(config: $0, quota: claude, tokens: tokenReader, sessions: claudeSessions) }
         ])

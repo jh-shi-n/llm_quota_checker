@@ -10,6 +10,8 @@ public struct AccountTokenUsage: Equatable, Sendable {
     public let source: Source
     /// Local records excluded because of read errors or scan limits.
     public let isPartial: Bool
+    package var localOwner: String?
+    package var unclassifiedTokens: Int64?
     package var scanOffsets: [String: Int64] = [:]
     /// 서버 일별 버킷과 로컬 보완 집계에 공통 적용하는 UTC 날짜 기준
     public static var reportingCalendar: Calendar {

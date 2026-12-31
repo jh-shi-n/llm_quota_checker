@@ -284,7 +284,11 @@ final class OfflineDisplayTests: XCTestCase {
             let tokens = AccountTokenUsageStore(databaseURL: tokenDatabase)
             tokens.restore(accounts: store.states, homes: ["C1": fixture.home])
             await tokens.waitForPersistence()
-            XCTAssertEqual(tokens.snapshot(for: offline), usage)
+            if provider.capabilities.tokenSource == .claudeLocal {
+                XCTAssertNil(tokens.snapshot(for: offline), "재인증 전에 조직별 사용량 복원 금지")
+            } else {
+                XCTAssertEqual(tokens.snapshot(for: offline), usage)
+            }
             XCTAssertNil(tokens.refresh(for: offline, force: true))
             XCTAssertFalse(tokens.hasFailed(for: offline))
         }
@@ -469,6 +473,7 @@ final class OfflineDisplayTests: XCTestCase {
         tokens.restore(accounts: [account], homes: [:])
         XCTAssertNil(tokens.refresh(for: account))
         account.status = .normal
+        account.verifiedLoginID = "fixture-owner"
         tokens.restore(accounts: [account], homes: [:])
         await waitUntil { !tokens.isLoading(for: account) }
         XCTAssertEqual(tokens.snapshot(for: account), usage)
@@ -529,8 +534,10 @@ private final class Fixture {
         try? FileManager.default.removeItem(at: root)
     }
     func usage(total: Double) throws -> AccountTokenUsage {
-        try AccountTokenUsage(result: .object(["summary": .object(["lifetimeTokens": .number(total)])]),
-                              accountEmail: "first", source: XCTUnwrap(provider.capabilities.tokenSource))
+        var usage = try AccountTokenUsage(result: .object(["summary": .object(["lifetimeTokens": .number(total)])]),
+                                          accountEmail: "first", source: XCTUnwrap(provider.capabilities.tokenSource))
+        if provider.capabilities.tokenSource == .claudeLocal { usage.localOwner = "fixture-owner" }
+        return usage
     }
     func store(network: AccountSnapshotStore.NetworkState = .online) -> AccountSnapshotStore {
         AccountSnapshotStore(configs: configs, preferencesStore: preferences, networkState: network) { _ in
@@ -548,6 +555,7 @@ private final class Fixture {
             primaryUsedPercent: used, secondaryUsedPercent: 21, primaryResetAt: reset,
             secondaryResetAt: reset, resetCredits: .init(availableCount: 1, credits: [.init(id: "credit")]),
             lastUpdated: Date(), status: .normal, provider: provider)
+        if provider.capabilities.tokenSource == .claudeLocal { result.verifiedLoginID = "fixture-owner" }
         result.additionalWindows = [.init(id: "model:test", kind: .model, remaining: 42, resetAt: reset, minutes: 10080)]
         return result
     }

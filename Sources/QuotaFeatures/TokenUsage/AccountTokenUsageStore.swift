@@ -23,9 +23,11 @@ public final class AccountTokenUsageStore: ObservableObject {
         let connectionID: UUID?
         let generation: Int
         let email: String?
+        let localOwner: String?
         /// 계정 전환 전후 결과의 표시 범위 분리
         init(_ account: AccountSnapshot) {
             provider = account.provider
+            localOwner = account.provider.capabilities.tokenSource == .claudeLocal ? account.verifiedLoginID : nil
             connectionID = account.connectionID
             id = account.id; generation = account.configurationGeneration; email = account.email
         }
@@ -67,6 +69,14 @@ public final class AccountTokenUsageStore: ObservableObject {
         operations.removeAll()
     }
 
+    private static func matches(_ snapshot: AccountTokenUsage, account: AccountSnapshot) -> Bool {
+        guard snapshot.source == account.provider.capabilities.tokenSource,
+              snapshot.accountEmail == account.email else { return false }
+        guard snapshot.source == .claudeLocal else { return true }
+        if account.email == nil { return snapshot.localOwner == nil }
+        return snapshot.localOwner != nil && snapshot.localOwner == account.verifiedLoginID
+    }
+
     /// 등록 경로의 마지막 정상값 복원; 서버 조회 없이 현재 계정 세대에 연결
     public func restore(accounts: [AccountSnapshot], homes configuredHomes: [String: URL], connectionIDs: [String: String]? = nil, now: Date = Date()) {
         currentAccounts = accounts
@@ -75,11 +85,21 @@ public final class AccountTokenUsageStore: ObservableObject {
         let nextHomes = (connectionIDs ?? configuredHomes.mapValues { $0.resolvingSymlinksInPath().standardizedFileURL.path })
             .filter { !transient.contains($0.key) }
         let active = Set(accounts.filter { $0.status != .notConfigured }.map(Key.init))
+        // A cold offline dashboard can queue a read before the CLI identifies the owner.
+        // Carry the request across verification, never the stored counters.
+        for key in active where key.provider.capabilities.tokenUsage == .localFolder && key.email != nil {
+            if pendingRefresh.contains(where: {
+                $0.id == key.id && $0.connectionID == key.connectionID && $0.generation == key.generation
+                    && $0.provider == key.provider && $0.localOwner == nil && ($0.email == nil || $0.email == key.email)
+            }) {
+                pendingRefresh.insert(key)
+            }
+        }
         awaitingQuota.formUnion(accounts.filter { $0.status == .offline }.map(Key.init))
         awaitingQuota.formIntersection(active)
         pendingRefresh.formIntersection(active)
         for key in Set(attemptedAt.keys).union(snapshots.keys).union(operations.keys)
-            where key.provider.capabilities.usesCurrentLogin && !active.contains(key) {
+            where key.provider.capabilities.tokenUsage == .localFolder && !active.contains(key) {
             operations.removeValue(forKey: key)?.task.cancel()
             snapshots[key] = nil
             failures.remove(key)
@@ -95,14 +115,18 @@ public final class AccountTokenUsageStore: ObservableObject {
         let missing = Set(accounts.filter { $0.status != .notConfigured }.compactMap { homes[$0.id] }).subtracting(loadedHomes).subtracting(loadingHomes.keys)
         for account in accounts {
             let key = Key(account)
-            if account.status == .normal && canRefresh() {
+            // A folder-only connection has no successful account lookup to wait for.
+            let folderOnly = account.provider.capabilities.tokenUsage == .localFolder
+                && !account.provider.capabilities.usesCurrentLogin && account.email == nil
+                && [.loginRequired, .codexNotFound, .error, .timeout].contains(account.status)
+            if (account.status == .normal || folderOnly) && canRefresh() {
                 awaitingQuota.remove(key)
                 if pendingRefresh.remove(key) != nil { refresh(for: account, force: true) }
             }
             guard let home = homes[account.id], snapshots[Key(account)] == nil,
                   let snapshot = persistedSnapshots[home],
                   snapshot.fetchedAt.addingTimeInterval(CachePolicy.lifetime) > now,
-                  account.email == snapshot.accountEmail else { continue }
+                  Self.matches(snapshot, account: account) else { continue }
             snapshots[Key(account)] = snapshot
         }
         if awaitingQuota.isEmpty && canRefresh() { offlineSince = nil }
@@ -130,7 +154,7 @@ public final class AccountTokenUsageStore: ObservableObject {
                 for account in self.currentAccounts {
                     guard let home = self.homes[account.id], self.snapshots[Key(account)] == nil,
                           let snapshot = self.persistedSnapshots[home],
-                          account.email == snapshot.accountEmail else { continue }
+                          Self.matches(snapshot, account: account) else { continue }
                     self.snapshots[Key(account)] = snapshot
                 }
                 for home in completed { self.loadingHomes[home] = nil }
@@ -202,6 +226,7 @@ public final class AccountTokenUsageStore: ObservableObject {
             var allowFolderSummary = false
             switch result {
             case let .success(snapshot) where snapshot.source == account.provider.capabilities.tokenSource
+                && (snapshot.source != .claudeLocal || Self.matches(snapshot, account: account))
                 && (!account.provider.capabilities.usesCurrentLogin || snapshot.accountEmail == account.email):
                 allowFolderSummary = true
                 snapshots[key] = snapshot
@@ -213,7 +238,7 @@ public final class AccountTokenUsageStore: ObservableObject {
                     }
                 }
             case .success, .failure(.cancelled), .failure(.notConfigured):
-                if account.provider.capabilities.usesCurrentLogin { snapshots[key] = nil }
+                if account.provider.capabilities.tokenUsage == .localFolder { snapshots[key] = nil }
                 failures.insert(key)
             case .failure(.timeout), .failure(.transport), .failure(.processCrashed):
                 allowFolderSummary = true

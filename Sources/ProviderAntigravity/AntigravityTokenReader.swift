@@ -1,5 +1,6 @@
 import Foundation
 import QuotaCore
+import QuotaInfrastructure
 
 /// Decode only metadata. The full and short transcripts normally mirror the same model steps.
 enum AntigravityTranscript {
@@ -20,14 +21,15 @@ enum AntigravityTranscript {
         }
     }
 
-    static func file(home: URL, session: String) -> URL? {
+    static func file(home: URL, session: String, preferNonempty: Bool = false) -> URL? {
         guard UUID(uuidString: session) != nil else { return nil }
         let root = home.resolvingSymlinksInPath().standardizedFileURL
         let directory = root.appendingPathComponent("brain/\(session)/.system_generated/logs")
         // Both files carry the same counters. Prefer the smaller file without full tool output.
         for name in ["transcript.jsonl", "transcript_full.jsonl"] {
             let url = directory.appendingPathComponent(name)
-            guard let metadata = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+            guard let metadata = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  !preferNonempty || metadata.fileSize != 0,
                   metadata.isRegularFile == true, metadata.isSymbolicLink != true,
                   url.resolvingSymlinksInPath().path == url.path else { continue }
             return url
@@ -63,7 +65,7 @@ actor AntigravityTokenReader {
         let result: Scan
     }
     private struct Scan {
-        var days = [String: Int64]()
+        var events = [(Date, Int64)]()
         var partial = false
         var nextTimestamp: Date?
     }
@@ -87,7 +89,8 @@ actor AntigravityTokenReader {
         self.maximumLine = maximumLine
     }
 
-    func snapshot(home: URL, email: String, since: Date, now: Date = Date()) throws -> AccountTokenUsage {
+    func snapshot(home: URL, email: String, since: Date, now: Date = Date(),
+                  attribution: LocalUsageScope? = nil) throws -> AccountTokenUsage {
         try Task.checkCancellation()
         let scope = AntigravityLocalData.Scope(email: email, since: since)
         if owner != scope { files.removeAll(); owner = scope }
@@ -96,8 +99,8 @@ actor AntigravityTokenReader {
         let brain = root.appendingPathComponent("brain")
         let calendar = AccountTokenUsage.reportingCalendar
         let cutoff = TokenUsageOptions().cutoff(at: now, calendar: calendar)
-        let start = AccountUsageCalendar.label(cutoff)
         var daily = [String: Int64]()
+        var unknown: Int64 = 0
         var current = [URL: Entry]()
         var budget = maximumBytes
         var partial = false
@@ -107,7 +110,7 @@ actor AntigravityTokenReader {
                                                                        options: [.skipsHiddenFiles])
             let candidates = try folders.compactMap { folder -> (URL, Date, Int, UInt64)? in
                 try Task.checkCancellation()
-                guard let url = AntigravityTranscript.file(home: root, session: folder.lastPathComponent)
+                guard let url = AntigravityTranscript.file(home: root, session: folder.lastPathComponent, preferNonempty: true)
                 else { return nil }
                 guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
                       let size = (attrs[.size] as? NSNumber)?.intValue,
@@ -134,25 +137,31 @@ actor AntigravityTokenReader {
                 }
                 current[url] = entry
                 partial = partial || entry.result.partial
-                for (day, count) in entry.result.days where day >= start {
-                    daily[day] = try sum(daily[day] ?? 0, count)
+                for (stamp, count) in entry.result.events where stamp >= cutoff {
+                    let day = AccountUsageCalendar.label(stamp)
+                    switch attribution?.attribution(at: stamp) ?? .current {
+                    case .current: daily[day] = try sum(daily[day] ?? 0, count)
+                    case .other: break
+                    case .unknown: unknown = try sum(unknown, count)
+                    }
                 }
             }
         }
         try Task.checkCancellation()
         // A genuine zero is valid. Never present an incomplete all-zero scan as an empty account.
-        guard !partial || daily.values.contains(where: { $0 > 0 }) else { throw Self.invalid }
+        guard !partial || unknown > 0 || daily.values.contains(where: { $0 > 0 }) else { throw Self.invalid }
         var summary = [String: CodexJSONValue]()
         if let peak = daily.values.max() {
             summary["lifetimeTokens"] = .number(Double(try daily.values.reduce(0, sum)))
             summary["peakDailyTokens"] = .number(Double(peak))
         }
-        let snapshot = try AccountTokenUsage(result: .object([
+        var snapshot = try AccountTokenUsage(result: .object([
             "summary": .object(summary),
             "dailyUsageBuckets": .array(daily.map { day, count in
                 .object(["startDate": .string(day), "tokens": .number(Double(count))])
             })
         ]), fetchedAt: now, accountEmail: email, source: .antigravityLocal, isPartial: partial)
+        if attribution != nil { snapshot.unclassifiedTokens = unknown }
         files = current
         return snapshot
     }
@@ -160,7 +169,7 @@ actor AntigravityTokenReader {
     private func read(_ url: URL, size: Int, from: Date, now: Date) throws -> Scan {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        var steps: [Int: (String, Int64)] = [:]
+        var steps: [Int: (Date, Int64)] = [:]
         var remaining = size
         var line = Data()
         var result = Scan()
@@ -206,11 +215,11 @@ actor AntigravityTokenReader {
                     count = try? sum(step.input_tokens ?? 0, step.output_tokens ?? 0)
                 }
                 guard let count else { result.partial = true; continue }
-                steps[index] = (AccountUsageCalendar.label(date), count)
+                steps[index] = (date, count)
             }
         }
         // Ignore an incomplete final line until a later refresh observes its terminating newline.
-        for (day, value) in steps.values { result.days[day] = try sum(result.days[day] ?? 0, value) }
+        result.events = Array(steps.values)
         return result
     }
 

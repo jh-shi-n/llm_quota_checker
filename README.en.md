@@ -99,8 +99,13 @@ The app groups tokens by UTC date. Click the info button beside **Account token 
 | Claude | Cached statistics and session records in the connected folder. |
 | Gemini | Gemini model activity recorded by Antigravity CLI on this Mac. |
 
+The app prioritizes daily account token counts when available. It never converts quota percentages into tokens.<br>
+For Claude, save a folder without signing in. Completed days from the statistics cache take priority. Session records fill missing days.<br>
+For Gemini, the app uses the full transcript only if the compact file is missing or empty. It never sums both copies.<br>
 Local totals for Claude and Gemini exclude web activity and usage on other devices.<br>
-If you switch accounts in the same folder, these totals can include records from the previous account.
+For signed-in Claude and Gemini, the app estimates usage between checks that confirm the same login within 15 minutes.
+It reports unclassified tokens separately, including records before the first check or between launches. Changes away from and back to a login between checks can go undetected.
+For a UTC day spanning multiple logins, Claude uses session records and leaves any unexplained excess in the daily cache unclassified. Folder-only totals include all local users.
 
 </details>
 

@@ -55,6 +55,32 @@ final class ClaudeLocalTokenUsageTests: XCTestCase, @unchecked Sendable {
     }
 
     /// 큰 사용자·요청 기록 이후 정상 토큰 응답의 누락 없는 집계 검증
+    func testSplitDayDoesNotAssignPreviousOrganizationOrCacheRemainder() async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let midnight = try XCTUnwrap(AccountUsageCalendar.date("2026-10-26"))
+        let first = Data([1]), second = Data([2])
+        let scope = LocalUsageScope(owner: first, intervals: [
+            .init(owner: first, start: midnight, end: midnight.addingTimeInterval(120)),
+            .init(owner: second, start: midnight.addingTimeInterval(180), end: midnight.addingTimeInterval(300))
+        ])
+        let formatter = ISO8601DateFormatter()
+        let rows = [60, 150, 210].map { row(id: "m\($0)", at: formatter.string(from: midnight.addingTimeInterval(Double($0)))) }
+        try write(rows, home: home)
+        try cache(home: home, days: [("2026-10-26", 100)])
+        let reader = ClaudeLocalTokenUsageReader(now: { self.reference })
+        let scoped = try await reader.snapshot(home: home, email: "a", scope: scope)
+        XCTAssertEqual(scoped.lifetimeTokens, 19)
+        XCTAssertEqual(scoped.unclassifiedTokens, 62)
+        let full = LocalUsageScope(owner: first, intervals: [
+            .init(owner: first, start: midnight, end: midnight.addingTimeInterval(86400))
+        ])
+        try cache(home: home, days: [("2026-10-26", 0)])
+        let zero = try await reader.snapshot(home: home, email: "a", scope: full)
+        XCTAssertEqual(zero.lifetimeTokens, 0)
+        XCTAssertEqual(zero.unclassifiedTokens, 0)
+    }
+
     func testLargeNonUsageRowsDoNotPreventTokenRefresh() async throws {
         let home = try home()
         defer { try? FileManager.default.removeItem(at: home) }
@@ -221,6 +247,47 @@ final class ClaudeLocalTokenUsageTests: XCTestCase, @unchecked Sendable {
         } catch { }
     }
 
+    @MainActor
+    func testFolderOnlyReadWithoutCLIUsesCacheThenSessions() async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try cache(home: home, days: [("2026-10-26", 0)])
+        try write([row(at: "2026-10-26T12:00:00Z"), row(id: "today")], home: home)
+        let config = AccountConfig(id: "C1", home: home, position: .left, provider: .claude)
+        let provider = ClaudeTokenUsageProvider(cli: ClaudeCLI(executable: nil),
+                                               reader: ClaudeLocalTokenUsageReader(now: { self.reference }))
+        let account = AccountSnapshot(id: "C1", status: .loginRequired, provider: .claude)
+        let store = AccountTokenUsageStore(now: { self.reference })
+        store.loader = { await provider.fetch(for: config, expectedEmail: $0.email) }
+        for force in [false, true] {
+            let task = try XCTUnwrap(store.refresh(for: account, force: force))
+            await task.value
+            let result = try XCTUnwrap(store.snapshot(for: account))
+            XCTAssertNil(result.accountEmail)
+            XCTAssertEqual(result.source, .claudeLocal)
+            XCTAssertEqual(result.days?.map(\.tokens), [0, 19])
+            XCTAssertEqual(result.lifetimeTokens, 19)
+        }
+    }
+
+    @MainActor
+    func testFolderOnlyReadRecoversWithoutAnAuthenticatedQuota() async throws {
+        let store = AccountTokenUsageStore()
+        var account = AccountSnapshot(id: "C1", status: .offline, provider: .claude)
+        var reads = 0
+        store.loader = { _ in reads += 1; return .failure(.timeout) }
+        store.restore(accounts: [account], homes: [:])
+        XCTAssertNil(store.refresh(for: account))
+        account.status = .loading
+        store.restore(accounts: [account], homes: [:])
+        XCTAssertFalse(store.isLoading(for: account))
+        account.status = .loginRequired
+        store.restore(accounts: [account], homes: [:])
+        XCTAssertTrue(store.isLoading(for: account))
+        for _ in 0..<100 where store.isLoading(for: account) { await Task.yield() }
+        XCTAssertEqual(reads, 1)
+    }
+
     /// 조회 중 계정 변경의 결과 차단과 불일치 계정의 사전 거절 검증
     func testProviderChecksIdentityBeforeAndAfterRead() async throws {
         let home = try home()
@@ -238,7 +305,7 @@ final class ClaudeLocalTokenUsageTests: XCTestCase, @unchecked Sendable {
         """
         try Data(script.utf8).write(to: executable)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-        let config = AccountConfig(id: "C1", home: home, position: .left)
+        let config = AccountConfig(id: "C1", home: home, position: .left, provider: .claude)
         let provider = ClaudeTokenUsageProvider(cli: ClaudeCLI(executable: executable), reader: ClaudeLocalTokenUsageReader(now: { self.reference }))
         let result = await provider.fetch(for: config, expectedEmail: "a@example.test")
         guard case .failure(.cancelled) = result else { return XCTFail("계정 변경 결과 차단 필요") }
@@ -258,14 +325,29 @@ final class ClaudeLocalTokenUsageTests: XCTestCase, @unchecked Sendable {
         let restored = try XCTUnwrap(database.load(home: home.path, now: reference))
         XCTAssertEqual(restored.source, .claudeLocal)
         let store = AccountTokenUsageStore()
-        let account = AccountState(id: "C1", email: "a", status: .normal, provider: .claude)
+        var account = AccountState(id: "C1", email: "a", status: .normal, provider: .claude)
+        account.verifiedLoginID = "org-A"
         let legacy = try AccountTokenUsage(result: .object(["summary": .object(["lifetimeTokens": .number(999)])]), accountEmail: "a")
         store.loader = { _ in .success(legacy) }
         await store.refresh(for: account, force: true)?.value
         XCTAssertNil(store.snapshot(for: account))
         store.loader = { _ in .success(local) }
         await store.refresh(for: account, force: true)?.value
+        XCTAssertNil(store.snapshot(for: account), "이메일만 저장된 이전 통계")
+        var scoped = local
+        scoped.localOwner = "org-A"
+        scoped.unclassifiedTokens = 5
+        try database.save(scoped, home: home.path)
+        let verified = try XCTUnwrap(database.load(home: home.path, now: reference))
+        XCTAssertEqual(verified.localOwner, "org-A")
+        XCTAssertEqual(verified.unclassifiedTokens, 5)
+        store.loader = { _ in .success(verified) }
+        await store.refresh(for: account, force: true)?.value
         XCTAssertEqual(store.snapshot(for: account)?.lifetimeTokens, 19)
+        account.verifiedLoginID = "org-B"
+        XCTAssertNil(store.snapshot(for: account))
+        await store.refresh(for: account, force: true)?.value
+        XCTAssertNil(store.snapshot(for: account))
     }
 
     /// 명시한 실제 폴더의 읽기 전용 집계와 동일 갱신의 안정성 검증

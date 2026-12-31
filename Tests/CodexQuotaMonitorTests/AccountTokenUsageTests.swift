@@ -1,6 +1,7 @@
 @testable import QuotaCore
 @testable import QuotaInfrastructure
 @testable import QuotaFeatures
+@testable import QuotaUI
 // 목적: 서버 사용량 검증·미제공 구분·계정 격리와 실패 보존 검증
 // 이용처: 서버 통계의 로컬 집계 오염 방지 회귀 테스트
 // 사용방법: swift test --filter AccountTokenUsageTests
@@ -10,6 +11,12 @@ import XCTest
 
 @MainActor
 final class AccountTokenUsageTests: XCTestCase {
+    func testOnlyUnclassifiedTokensAreDistinctFromAnEmptyFolder() {
+        XCTAssertEqual(AccountTokenUsageView.emptyLocalMessage(unclassified: 10), "로그인 확인 구간 밖의 기록만 있습니다.")
+        XCTAssertEqual(AccountTokenUsageView.emptyLocalMessage(unclassified: 0), "이 로그인으로 확인한 토큰 기록이 없습니다.")
+        XCTAssertEqual(AccountTokenUsageView.emptyLocalMessage(unclassified: nil), "로컬 토큰 기록 없음")
+    }
+
     /// null·미제공·실제 0·빈 날짜 목록의 구분 검증
     func testNullableFieldsAndZero() async throws {
         let absent = try AccountTokenUsage(result: .object(["summary": .object([:])]))
@@ -140,8 +147,11 @@ final class AccountTokenUsageTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let database = directory.appendingPathComponent("usage.sqlite")
         let homes = ["C1": directory.appendingPathComponent(".claude")]
-        let account = AccountState(id: "C1", email: "claude@example.test", status: .normal, provider: .claude)
-        let original = try AccountTokenUsage(result: payload(date: "2026-10-23"), accountEmail: account.email, source: .claudeLocal)
+        var account = AccountState(id: "C1", email: "claude@example.test", status: .normal, provider: .claude)
+        account.verifiedLoginID = "same-login"
+        var verified = try AccountTokenUsage(result: payload(date: "2026-10-23"), accountEmail: account.email, source: .claudeLocal)
+        verified.localOwner = account.verifiedLoginID
+        let original = verified
         let first = AccountTokenUsageStore(databaseURL: database)
         first.restore(accounts: [account], homes: homes)
         await first.waitForPersistence()
@@ -152,6 +162,12 @@ final class AccountTokenUsageTests: XCTestCase {
         second.restore(accounts: [account], homes: homes)
         await second.waitForPersistence()
         XCTAssertEqual(second.snapshot(for: account), original)
+        var changed = account
+        changed.verifiedLoginID = "other-organization"
+        let other = AccountTokenUsageStore(databaseURL: database)
+        other.restore(accounts: [changed], homes: homes)
+        await other.waitForPersistence()
+        XCTAssertNil(other.snapshot(for: changed))
         var calls = 0
         second.loader = { _ in calls += 1; return .failure(.timeout) }
         await second.refresh(for: account)?.value
