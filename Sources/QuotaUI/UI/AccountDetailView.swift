@@ -8,6 +8,7 @@ public struct AccountDetailView: View {
     public static let minimumHeight: CGFloat = TransientPopoverSizingPolicy.contentHeight
     public static let popoverContentSize = TransientPopoverSizingPolicy.preferredContentSize
 
+    @State private var showingIssue = false
     public let account: AccountSnapshot
     public let onRefresh: () -> Void
     public let onSettings: () -> Void
@@ -70,7 +71,6 @@ public struct AccountDetailView: View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 12) {
                 header
-                if account.status == .error { quotaMessage }
 
                 AccountQuotaSection(account: displayedAccount)
 
@@ -90,7 +90,6 @@ public struct AccountDetailView: View {
                         }
                 }
 
-                if account.status != .error { quotaMessage }
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -108,14 +107,23 @@ public struct AccountDetailView: View {
 
     }
 
-    @ViewBuilder private var quotaMessage: some View {
-        if let message = account.errorMessage, !message.isEmpty {
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .truncationMode(.tail)
-                .help(message)
+    static func issueText(for account: AccountSnapshot) -> String? {
+        let reason = account.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let detail = reason.flatMap { $0.isEmpty ? nil : $0 }
+        switch account.status {
+        case .offline:
+            let offline = account.notchRemaining == (nil, nil)
+                ? "오프라인 · 저장된 한도가 없습니다."
+                : "오프라인 · 마지막으로 확인한 한도입니다."
+            return [offline, detail].compactMap { $0 }.joined(separator: "\n")
+        case .error, .timeout, .loginRequired, .codexNotFound:
+            let title = statusText(for: account)
+            guard let detail, detail != title else { return title }
+            return title + "\n" + detail
+        case .normal:
+            return detail
+        case .notConfigured, .loading:
+            return nil
         }
     }
 
@@ -218,6 +226,27 @@ public struct AccountDetailView: View {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .accessibilityElement(children: .combine)
+
+                if let issue = Self.issueText(for: account) {
+                    Button { showingIssue.toggle() } label: {
+                        Image(systemName: account.status == .offline ? "wifi.slash" : "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                    }
+                    .buttonStyle(.appIcon)
+                    .help(issue)
+                    .accessibilityLabel("계정 조회 상태")
+                    .accessibilityValue(issue)
+                    .popover(isPresented: $showingIssue, arrowEdge: .bottom) {
+                        ScrollView {
+                            Text(issue).font(.callout).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(12)
+                        }
+                        .frame(width: 276)
+                        .frame(maxHeight: 160)
+                    }
+                }
 
                 Button(action: onRefresh) {
                     if account.isRefreshing || accountTokenUsageStore.isLoading(for: account) {
