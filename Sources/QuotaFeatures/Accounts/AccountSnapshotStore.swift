@@ -136,7 +136,8 @@ public final class AccountSnapshotStore: ObservableObject {
                       restored.status == .normal, restored.lastUpdated != nil,
                       let index = self.states.firstIndex(where: { $0.id == config.id && $0.isWaitingForRefresh }) else { continue }
                 self.saveVerifiedSnapshot(restored)
-                var initial = Self.initialState(for: config, preferencesStore: preferencesStore, network: self.networkState)
+                var initial = Self.initialState(for: config, preferencesStore: preferencesStore, network: self.networkState,
+                                                quotaOwnerID: restored.quotaOwnerID)
                 initial.configurationGeneration = self.states[index].configurationGeneration
                 self.states[index] = initial
             }
@@ -305,7 +306,19 @@ public final class AccountSnapshotStore: ObservableObject {
             primaryResetEvidence: state.primaryResetEvidence, secondaryResetEvidence: state.secondaryResetEvidence,
             modelResetEvidence: modelEvidence(state), additionalWindows: state.additionalWindows,
             detailWindows: state.detailWindows.isEmpty ? nil : state.detailWindows, hasNoFixedLimit: state.hasNoFixedLimit,
-            provider: state.provider))
+            provider: state.provider, quotaOwnerID: state.quotaOwnerID))
+    }
+
+    /// Only compare this private startup baseline after a live read confirms the same owner.
+    func pendingQuotaBaseline(for id: String) -> AccountSnapshot? {
+        guard let state = state(for: id), state.status == .loading, state.isWaitingForRefresh,
+              state.provider.capabilities.requiresQuotaOwner, state.lastUpdated == nil,
+              let config = configs.first(where: { $0.id == id }), config.isConfigured,
+              let owner = preferencesStore.quotaSnapshot(for: config.home)?.quotaOwnerID, !owner.isEmpty else { return nil }
+        var cached = Self.initialState(for: config, preferencesStore: preferencesStore, network: networkState,
+                                       quotaOwnerID: owner)
+        cached.configurationGeneration = state.configurationGeneration
+        return cached
     }
 
     /// Stable left-side C1/C2 snapshots for the notch layout.
@@ -679,6 +692,9 @@ public final class AccountSnapshotStore: ObservableObject {
         _ returned: AccountSnapshot,
         previous: AccountSnapshot?
     ) -> AccountSnapshot {
+        if returned.provider.capabilities.requiresQuotaOwner {
+            guard let owner = returned.quotaOwnerID, !owner.isEmpty, previous?.quotaOwnerID == owner else { return returned }
+        }
         guard let previous, let email = returned.email, !email.isEmpty, previous.email == email,
               previous.provider == returned.provider,
               returned.planType == nil || returned.planType == previous.planType else { return returned }
@@ -714,6 +730,15 @@ public final class AccountSnapshotStore: ObservableObject {
         // The login callback may have restored a verified snapshot after the fetch began.
         if state.provider.capabilities.usesCurrentLogin, Self.shouldPreservePreviousSnapshot(for: state.status) {
             state = Self.mergedNonNormalState(state, previous: states[index])
+        }
+        if state.provider.capabilities.requiresQuotaOwner {
+            if state.quotaOwnerID != states[index].quotaOwnerID { observations.invalidate(state.id) }
+            if Self.shouldPreservePreviousSnapshot(for: state.status), let owner = state.quotaOwnerID,
+               state.lastUpdated == nil {
+                let cached = Self.initialState(for: result.config, preferencesStore: preferencesStore,
+                                               network: networkState, quotaOwnerID: owner)
+                state = Self.mergedNonNormalState(state, previous: cached)
+            }
         }
         state.connectionID = result.config.connectionID
         state.configurationGeneration = states[index].configurationGeneration
@@ -780,13 +805,15 @@ public final class AccountSnapshotStore: ObservableObject {
         for config: AccountConfig,
         preferencesStore: PreferencesStore,
         network: NetworkState,
-        currentLogin: String? = nil
+        currentLogin: String? = nil, quotaOwnerID: String? = nil
     ) -> AccountSnapshot {
         guard config.isConfigured else {
             return AccountSnapshot.notConfigured(id: config.id)
         }
         guard let snapshot = preferencesStore.quotaSnapshot(for: config.home),
               (snapshot.provider ?? .codex) == config.provider,
+              !config.provider.capabilities.requiresQuotaOwner ||
+                (quotaOwnerID?.isEmpty == false && quotaOwnerID == snapshot.quotaOwnerID),
               !config.provider.capabilities.usesCurrentLogin ||
                 (currentLogin != nil && snapshot.email == currentLogin && snapshot.lastUpdated != nil) else {
             var state = AccountSnapshot.loading(id: config.id)
@@ -813,6 +840,7 @@ public final class AccountSnapshotStore: ObservableObject {
             provider: config.provider
         )
         state.connectionID = config.connectionID
+        state.quotaOwnerID = snapshot.quotaOwnerID
         // Observed clocks keep the previous reading during startup verification. The loading
         // state is never a live quota. Fixed clocks can discard expired values immediately.
         let now = Date()

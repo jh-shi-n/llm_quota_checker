@@ -23,6 +23,16 @@ final class OfflineDisplayTests: XCTestCase {
             let online = try XCTUnwrap(f.store().state(for: "C1"))
             XCTAssertEqual(online.status, .loading)
             XCTAssertTrue(online.isWaitingForRefresh)
+            if provider.capabilities.requiresQuotaOwner {
+                for network in [AccountSnapshotStore.NetworkState.online, .pending, .offline] {
+                    let state = try XCTUnwrap(f.store(network: network).state(for: "C1"))
+                    XCTAssertNil(state.primaryUsedPercent)
+                    XCTAssertNil(state.secondaryUsedPercent)
+                    XCTAssertTrue(state.additionalWindows.isEmpty)
+                    XCTAssertTrue(state.detailWindows.isEmpty)
+                }
+                continue
+            }
             let fixed = provider.capabilities.resetClock == .fixed
             XCTAssertEqual(online.primaryResetAt, fixed ? nil : stale)
             XCTAssertEqual(online.primaryWindowMinutes, fixed ? nil : 300)
@@ -207,6 +217,13 @@ final class OfflineDisplayTests: XCTestCase {
             await store.waitForInitialCache()
             let offline = try XCTUnwrap(store.state(for: "C1"))
             XCTAssertEqual(offline.status, .offline)
+            if provider.capabilities.requiresQuotaOwner {
+                XCTAssertNil(offline.primaryRemainingPercent)
+                XCTAssertNil(offline.primaryResetAt)
+                XCTAssertNil(offline.lastUpdated)
+                XCTAssertNil(offline.email)
+                continue
+            }
             XCTAssertEqual(offline.primaryRemainingPercent, 27)
             XCTAssertEqual(offline.primaryResetAt, expired)
             XCTAssertEqual(offline.lastUpdated, updated)
@@ -416,8 +433,10 @@ private struct LegacySource: LegacySnapshotSource {
     func hasSnapshot(home: URL) -> Bool { true }
     func readSnapshot(for config: AccountConfig) -> AccountSnapshot {
         reads.withLock { $0 += 1 }
-        return .init(id: config.id, email: "first", primaryUsedPercent: 33, lastUpdated: Date(),
-                     status: .normal, provider: config.provider)
+        var state = AccountSnapshot(id: config.id, email: "first", primaryUsedPercent: 33, lastUpdated: Date(),
+                                    status: .normal, provider: config.provider)
+        state.quotaOwnerID = "org-a"
+        return state
     }
 }
 

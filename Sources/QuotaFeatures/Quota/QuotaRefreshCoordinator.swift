@@ -120,9 +120,11 @@ public final class QuotaRefreshCoordinator {
         }
         await store.waitForInitialCache()
         guard store.acceptsNetworkRevision(network), store.state(for: accountID)?.configurationGeneration == generation else { return }
-        let previous = store.state(for: accountID)
+        var previous = store.state(for: accountID)
+        let pending = store.pendingQuotaBaseline(for: accountID)
         _ = await observe(accountID: accountID)
         guard store.acceptsNetworkRevision(network), var first = store.state(for: accountID), first.configurationGeneration == generation else { return }
+        if let pending, first.status == .normal, pending.acceptsIdentity(of: first) { previous = pending }
         // The current-login CLI supplies absolute deadlines in its verified usage response.
         if first.provider.capabilities.usesCurrentLogin, first.provider.capabilities.resetClock == .fixed { return }
         if first.provider.capabilities.resetClock == .fixed, let previous, previous.acceptsIdentity(of: first),

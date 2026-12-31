@@ -66,6 +66,7 @@ public struct ProviderCapabilities: Sendable {
     public let pingPolicy: PingPolicy
     /// Stable CLI aliases for providers without a list command. The first is the automatic choice.
     public let pingModelAliases: [String]
+    public let requiresQuotaOwner: Bool
     public let loginExpiry: Bool
     public let sessionActivity: SessionMode?
     public let tokenSource: AccountTokenUsage.Source?
@@ -84,7 +85,8 @@ public struct ProviderCapabilities: Sendable {
                 legacyCleanup: Bool = false, usesCurrentLogin: Bool = false, resetClock: ResetClock = .observed,
                 badgeTint: BadgeTint = .white, serviceName: String = "", groupsStatusByProduct: Bool = false,
                 usageRestrictions: Bool = false, pingPolicy: PingPolicy = .selectableModel,
-                pingModelAliases: [String] = []) {
+                pingModelAliases: [String] = [], requiresQuotaOwner: Bool = false) {
+        self.requiresQuotaOwner = requiresQuotaOwner
         self.usesCurrentLogin = usesCurrentLogin
         self.usageRestrictions = usageRestrictions
         self.resetClock = resetClock

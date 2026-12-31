@@ -9,6 +9,9 @@ public enum AccountIdentityGuard {
         if allowInitialIdentity && expected.status == .loading && expected.email == nil && expected.planType == nil {
             return true
         }
+        if expected.provider.capabilities.requiresQuotaOwner, expected.quotaOwnerID != result.quotaOwnerID {
+            return false
+        }
         // Loading and timeout placeholders have no live organization identity.
         // Two successful reads must agree, including whether verification was present.
         if expected.status == .normal && result.status == .normal,

@@ -71,6 +71,8 @@ public struct AccountSnapshot: Identifiable, Codable, Equatable, Sendable {
     package var restrictionOwner: String?
     /// Live verification only, never persisted or restored from the cache.
     package var verifiedLoginID: String?
+    /// Cache ownership never grants permission to Ping.
+    package var quotaOwnerID: String?
     package var ambiguousPingQuota = false
     /// 고정 5시간·주간 알림을 적용할 수 있는 구간 여부
     public var supportsStandardQuotaWindows: Bool {
