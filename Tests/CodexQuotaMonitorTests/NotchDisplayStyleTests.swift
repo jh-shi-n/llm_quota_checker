@@ -127,7 +127,7 @@ final class NotchDisplayStyleTests: XCTestCase {
             XCTAssertNil(value.numberPercent)
         }
         XCTAssertEqual(NotchQuotaPresentation(account: .loading(id: "C1")).text(nil), "…")
-        XCTAssertEqual(NotchQuotaPresentation(account: AccountState(id: "C1", status: .loginRequired)).text(nil), "!")
+        XCTAssertEqual(NotchQuotaPresentation(account: AccountState(id: "C1", status: .loginRequired)).text(nil), "—")
     }
 
     /// 네 가지 선택의 재시작 복원과 이전 설정 필드 누락·미지원 문자열의 링 복원 검증

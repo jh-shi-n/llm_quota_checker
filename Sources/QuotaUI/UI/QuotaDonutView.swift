@@ -43,8 +43,8 @@ public enum QuotaDonutState: Equatable, Sendable {
         case .timeout:
             if let remainingPercent = account.notchRemaining.weekly {
                 self = .timedOut(QuotaColors.clampedPercent(remainingPercent))
-            } else if account.notchRemaining.short != nil {
-                self = .timedOut(0)
+            } else if let remaining = account.notchRemaining.short {
+                self = .fiveHourOnly(QuotaColors.clampedPercent(remaining))
             } else {
                 self = .error
             }
@@ -53,8 +53,8 @@ public enum QuotaDonutState: Equatable, Sendable {
         case .error:
             if let remainingPercent = account.notchRemaining.weekly {
                 self = .transientError(QuotaColors.clampedPercent(remainingPercent))
-            } else if account.notchRemaining.short != nil {
-                self = .transientError(0)
+            } else if let remaining = account.notchRemaining.short {
+                self = .fiveHourOnly(QuotaColors.clampedPercent(remaining))
             } else {
                 self = .error
             }
@@ -65,10 +65,8 @@ public enum QuotaDonutState: Equatable, Sendable {
         switch self {
         case .value, .fiveHourOnly, .timedOut, .transientError, .notConfigured, .loading:
             return nil
-        case .loginRequired:
-            return "!"
-        case .error:
-            return "×"
+        case .loginRequired, .error:
+            return "—"
         }
     }
 
@@ -82,26 +80,11 @@ public enum QuotaDonutState: Equatable, Sendable {
     }
 
     public var ringColor: QuotaRGB? {
-        switch self {
-        case let .value(value):
-            return QuotaColors.color(for: value)
-        case .fiveHourOnly:
-            return nil
-        case .timedOut, .transientError, .error:
-            return QuotaColors.critical
-        case .notConfigured, .loading, .loginRequired:
-            return nil
-        }
+        percent.map { QuotaColors.color(for: $0) }
     }
 
-    public var showsErrorRing: Bool {
-        switch self {
-        case .timedOut, .transientError, .error:
-            return true
-        case .value, .fiveHourOnly, .notConfigured, .loading, .loginRequired:
-            return false
-        }
-    }
+    /// Errors are explained in the account detail, independently of quota levels.
+    public var showsErrorRing: Bool { false }
 
     public var isLoading: Bool {
         if case .loading = self { return true }
@@ -129,11 +112,7 @@ public struct QuotaDonutPresentation: Equatable, Sendable {
             ringPercent = nil
         }
 
-        if account.status == .timeout || account.status == .error {
-            ringColor = QuotaColors.critical
-        } else {
-            ringColor = ringPercent.map { QuotaColors.color(for: $0) }
-        }
+        ringColor = ringPercent.map { QuotaColors.color(for: $0) }
     }
 
     public func trackColor(for appearance: QuotaAppearance) -> QuotaRGB {

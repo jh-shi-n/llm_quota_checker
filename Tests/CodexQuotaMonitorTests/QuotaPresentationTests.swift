@@ -225,6 +225,24 @@ final class QuotaPresentationTests: XCTestCase {
         XCTAssertEqual(image.height, Int(size.height))
     }
 
+    func testLongFailureUsesAccountIssuePopoverWithoutExpandingSmallDashboard() throws {
+        let reason = String(repeating: "연결을 확인해 주세요. ", count: 90)
+        let size = TransientPopoverSizingPolicy.clampedContentSize(
+            visibleFrame: CGRect(x: 0, y: 0, width: 500, height: 620))
+        for status in [AccountStatus.loginRequired, .offline, .error] {
+            let account = AccountState(id: "C1", status: status, errorMessage: reason)
+            let issue = try XCTUnwrap(AccountDetailView.issueText(for: account))
+            XCTAssertTrue(issue.hasPrefix(AccountDetailView.statusText(for: status)))
+            XCTAssertTrue(issue.contains(reason.trimmingCharacters(in: .whitespaces)))
+            let renderer = ImageRenderer(content: AccountDetailView(services: DashboardServices(), account: account))
+            renderer.proposedSize = ProposedViewSize(width: size.width, height: size.height)
+            renderer.scale = 1
+            let image = try XCTUnwrap(renderer.cgImage)
+            XCTAssertEqual(image.width, Int(size.width))
+            XCTAssertEqual(image.height, Int(size.height))
+        }
+    }
+
     func testSessionIDFormattingShortensDisplayButPreservesFullCopyValue() {
         let snapshot = SessionActivitySnapshot(
             accountID: "C1",
@@ -1167,10 +1185,45 @@ final class QuotaPresentationTests: XCTestCase {
         XCTAssertEqual(QuotaDonutMetrics.ringWidth, 3.5)
     }
 
+    func testMissingCLIAndShortWindowOnlyInRingAndNotch() {
+        let missing = AccountState(id: "C1", status: .codexNotFound)
+        XCTAssertEqual(QuotaDonutState(account: missing).centerSymbol, "—")
+        XCTAssertNil(QuotaDonutPresentation(account: missing).centerPercent)
+        for status in [AccountStatus.offline, .error, .timeout] {
+            let short = AccountState(id: "C1", primaryRemainingPercent: 27, status: status)
+            let state = QuotaDonutState(account: short)
+            XCTAssertEqual(state, .fiveHourOnly(27))
+            XCTAssertNil(state.percent)
+            XCTAssertNil(state.centerSymbol)
+            XCTAssertFalse(state.showsErrorRing)
+            XCTAssertEqual(QuotaDonutPresentation(account: short).centerPercent, 27)
+            XCTAssertNil(QuotaDonutPresentation(account: short).ringColor)
+            XCTAssertEqual(NotchQuotaPresentation(account: short).numberPercent, 27)
+        }
+    }
+
+    func testIssuesStayInAccountDetailsAndLeaveMissingQuotaNeutral() {
+        for status in [AccountStatus.error, .timeout, .loginRequired, .codexNotFound, .offline] {
+            let account = AccountState(id: "C1", status: status, errorMessage: "테스트 원인")
+            let notch = NotchQuotaPresentation(account: account)
+            XCTAssertEqual(notch.text(notch.numberPercent), "—")
+            XCTAssertFalse(QuotaDonutState(account: account).showsErrorRing)
+            XCTAssertNil(QuotaDonutPresentation(account: account).ringColor)
+            XCTAssertTrue(AccountDetailView.issueText(for: account)?.contains("테스트 원인") == true)
+        }
+        for status in [AccountStatus.error, .timeout, .offline] {
+            let retained = AccountState(id: "C1", primaryUsedPercent: 0, secondaryUsedPercent: 30, status: status)
+            XCTAssertEqual(NotchQuotaPresentation(account: retained).fiveHour, 100)
+            XCTAssertEqual(QuotaDonutPresentation(account: retained).ringColor, QuotaColors.color(for: 70))
+            XCTAssertNotNil(AccountDetailView.issueText(for: retained))
+        }
+        XCTAssertNil(AccountDetailView.issueText(for: .init(id: "C1", status: .normal)))
+    }
+
     func testAccountStatusSymbolsAreStableForNonNormalStates() {
         XCTAssertEqual(QuotaDonutState.loading.centerSymbol, nil)
-        XCTAssertEqual(QuotaDonutState.loginRequired.centerSymbol, "!")
-        XCTAssertEqual(QuotaDonutState.error.centerSymbol, "×")
+        XCTAssertEqual(QuotaDonutState.loginRequired.centerSymbol, "—")
+        XCTAssertEqual(QuotaDonutState.error.centerSymbol, "—")
     }
 
     func testUnconfiguredAccountHasExplicitNotConfiguredPresentationWithoutQuota() {
@@ -1183,7 +1236,7 @@ final class QuotaPresentationTests: XCTestCase {
         XCTAssertEqual(AccountDetailView.statusText(for: .notConfigured), "연결할 계정이 설정되지 않았습니다.")
     }
 
-    func testTimeoutKeepsRemainingValueAndUsesOnlyCriticalRingPresentation() {
+    func testTimeoutKeepsRemainingValueAndQuotaColor() {
         let account = AccountState(
             id: "C1",
             remainingPercent: 84,
@@ -1196,11 +1249,11 @@ final class QuotaPresentationTests: XCTestCase {
         XCTAssertEqual(state, .timedOut(84))
         XCTAssertEqual(state.percent, 84)
         XCTAssertNil(state.centerSymbol)
-        XCTAssertEqual(state.ringColor, QuotaColors.critical)
-        XCTAssertTrue(state.showsErrorRing)
+        XCTAssertEqual(state.ringColor, QuotaColors.color(for: 84))
+        XCTAssertFalse(state.showsErrorRing)
     }
 
-    func testRecoverableErrorKeepsRemainingValueAndTurnsOnlyTheRingRed() {
+    func testRecoverableErrorKeepsRemainingValueAndQuotaColor() {
         let account = AccountState(
             id: "C1",
             remainingPercent: 84,
@@ -1213,8 +1266,8 @@ final class QuotaPresentationTests: XCTestCase {
         XCTAssertEqual(state, .transientError(84))
         XCTAssertEqual(state.percent, 84)
         XCTAssertNil(state.centerSymbol)
-        XCTAssertEqual(state.ringColor, QuotaColors.critical)
-        XCTAssertTrue(state.showsErrorRing)
+        XCTAssertEqual(state.ringColor, QuotaColors.color(for: 84))
+        XCTAssertFalse(state.showsErrorRing)
     }
 
     func testDefinitiveAccountStatesDoNotReuseQuotaValuesInTheDonut() {

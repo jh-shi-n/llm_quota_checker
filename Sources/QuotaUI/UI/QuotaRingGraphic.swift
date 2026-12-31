@@ -67,18 +67,10 @@ struct QuotaRingGraphic: View {
                         style: StrokeStyle(lineWidth: ringWidth, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
-            } else if state.showsErrorRing {
-                Circle()
-                    .trim(from: 0, to: 0.25)
-                    .stroke(
-                        QuotaColors.swiftUIColor(for: 0),
-                        style: StrokeStyle(lineWidth: ringWidth, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(-90))
             }
 
             VStack(spacing: showAccountLabel ? -1 : 0) {
-                if let symbol = state.centerSymbol {
+                if let symbol = state.centerSymbol ?? (account.status == .offline && presentation.centerPercent == nil ? "—" : nil) {
                     Text(symbol)
                         .font(.system(size: max(9, diameter * (showAccountLabel ? 0.68 : 0.74)), weight: .bold, design: .rounded))
                         .minimumScaleFactor(0.65)
