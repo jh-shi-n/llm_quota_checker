@@ -14,7 +14,15 @@ public struct ClaudeAdapter: ProviderAdapter {
         self.sessions = sessions
     }
 
-    public func fetchQuota() async -> AccountSnapshot { await quota.state(for: config) }
+    public func fetchQuota() async -> AccountSnapshot {
+        let result = await quota.state(for: config)
+        if let identity = result.verifiedLoginID, result.status == .normal, !Task.isCancelled {
+            _ = try? await tokens.history?.observe(config, identity: identity)
+        } else {
+            await tokens.history?.interrupt(config)
+        }
+        return result
+    }
 
     public func sessionActivity() async -> SessionActivitySnapshot {
         await sessions.snapshot(accountID: config.id, home: config.home)

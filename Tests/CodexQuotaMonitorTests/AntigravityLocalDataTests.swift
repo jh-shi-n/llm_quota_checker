@@ -4,6 +4,7 @@ import XCTest
 @testable import ProviderAntigravity
 @testable import QuotaCore
 @testable import QuotaFeatures
+@testable import QuotaInfrastructure
 
 @MainActor
 final class AntigravityLocalDataTests: XCTestCase {
@@ -32,6 +33,27 @@ final class AntigravityLocalDataTests: XCTestCase {
         {"step_index":\(index),"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"\(timestamp)","model":"\(model)","input_tokens":\(input),"cache_read_tokens":42,"output_tokens":9,"thinking_tokens":5,"content":"private"}
 
         """
+    }
+
+    func testReattributeCachedStepsWithoutMixingSharedTranscript() async throws {
+        let home = try root()
+        let reader = AntigravityTokenReader()
+        let a = Data([1]), b = Data([2])
+        try write(row(1) + row(1, input: 101) + row(2, timestamp: "2026-01-10T00:00:30Z")
+            + row(3, input: 7, timestamp: "2026-01-10T00:00:50Z")
+            + row(4, model: "claude-opus-5-5-high"), home: home)
+        let intervals: [LocalUsageScope.Interval] = [
+            .init(owner: a, start: now.addingTimeInterval(-61), end: now.addingTimeInterval(-40)),
+            .init(owner: b, start: now.addingTimeInterval(-20), end: now)
+        ]
+        let first = try await reader.snapshot(home: home, email: email, since: .distantPast, now: now,
+            attribution: .init(owner: a, intervals: intervals))
+        XCTAssertEqual(first.lifetimeTokens, 110)
+        XCTAssertEqual(first.unclassifiedTokens, 109)
+        let second = try await reader.snapshot(home: home, email: email, since: .distantPast, now: now,
+            attribution: .init(owner: b, intervals: intervals))
+        XCTAssertEqual(second.lifetimeTokens, 16)
+        XCTAssertEqual(second.unclassifiedTokens, 109)
     }
 
     func testUsageCountsEachStepOnceByUTCDayWithoutChargingCacheThinkingOrThirdPartyTwice() async throws {

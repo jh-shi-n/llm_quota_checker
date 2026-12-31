@@ -8,11 +8,15 @@ package final class AppDatabase: @unchecked Sendable {
     private let lock = NSLock()
     private var connections: [Connection]?
     private var ready = false
+    private var registered = Set<UUID>()
+
+    package func contains(_ id: UUID) -> Bool { lock.withLock { registered.contains(id) } }
 
     package init(url: URL) { self.url = url }
 
     package func configure(slots: [Slot]) {
         lock.withLock {
+            registered = Set(slots.compactMap { $0.connection?.id })
             if !ready && connections == nil { connections = slots.compactMap(\.connection) }
         }
     }
@@ -60,6 +64,7 @@ package final class AppDatabase: @unchecked Sendable {
         _ = try run("CREATE TABLE IF NOT EXISTS token_usage(connection_id TEXT PRIMARY KEY, snapshot BLOB NOT NULL, observed_at REAL NOT NULL)")
         _ = try run("CREATE TABLE IF NOT EXISTS ping_history(connection_id TEXT PRIMARY KEY, snapshot BLOB NOT NULL, executed_at REAL NOT NULL)")
         _ = try run("CREATE TABLE IF NOT EXISTS reset_evidence(connection_id TEXT NOT NULL, window_id TEXT NOT NULL, reset_at REAL NOT NULL, observed_at REAL NOT NULL, PRIMARY KEY(connection_id, window_id))")
+        _ = try run("CREATE TABLE IF NOT EXISTS usage_intervals(connection_id TEXT PRIMARY KEY, intervals BLOB NOT NULL)")
         _ = try run("CREATE TABLE IF NOT EXISTS scan_cursors(connection_id TEXT NOT NULL, file TEXT NOT NULL, offset INTEGER NOT NULL, PRIMARY KEY(connection_id, file))")
         _ = try run("CREATE TRIGGER IF NOT EXISTS drop_evidence AFTER DELETE ON quota_snapshots BEGIN DELETE FROM reset_evidence WHERE connection_id=OLD.connection_id; END")
         _ = try run("CREATE TRIGGER IF NOT EXISTS drop_cursors AFTER DELETE ON token_usage BEGIN DELETE FROM scan_cursors WHERE connection_id=OLD.connection_id; END")

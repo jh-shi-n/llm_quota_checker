@@ -20,7 +20,7 @@ package final class SQLiteAccountTokenUsageStore: TokenUsageRepository {
     }
 
     /// 연결과 스키마 생성 후 SQL 작업의 오류 전달
-    private func withDatabase<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+    func withDatabase<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
         try bootstrap?.prepare()
         try PrivateSQLiteFiles.prepare(databaseURL)
         var pointer: OpaquePointer?
@@ -38,7 +38,7 @@ package final class SQLiteAccountTokenUsageStore: TokenUsageRepository {
     }
 
     /// 바인딩 수명과 SQL 실행 결과를 보장하는 단일 구문 처리
-    private func statement<T>(_ db: OpaquePointer, _ sql: String, home: String, _ body: (OpaquePointer) throws -> T) throws -> T {
+    func statement<T>(_ db: OpaquePointer, _ sql: String, home: String, _ body: (OpaquePointer) throws -> T) throws -> T {
         var pointer: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &pointer, nil) == SQLITE_OK, let pointer else { throw CocoaError(.fileReadUnknown) }
         defer { sqlite3_finalize(pointer) }
@@ -88,7 +88,11 @@ package final class SQLiteAccountTokenUsageStore: TokenUsageRepository {
                 let payload = try JSONDecoder().decode(Payload.self, from: data)
                 guard payload.version == 1, payload.fetchedAt <= now,
                       payload.fetchedAt.addingTimeInterval(Self.lifetime) > now else { return nil }
-                return try AccountTokenUsage(result: payload.result, fetchedAt: payload.fetchedAt, accountEmail: payload.email, source: payload.source ?? .server)
+                var result = try AccountTokenUsage(result: payload.result, fetchedAt: payload.fetchedAt,
+                                                   accountEmail: payload.email, source: payload.source ?? .server)
+                result.localOwner = payload.localOwner
+                result.unclassifiedTokens = payload.unclassifiedTokens
+                return result
             }
         }
     }
@@ -138,11 +142,15 @@ package final class SQLiteAccountTokenUsageStore: TokenUsageRepository {
         let email: String?
         let result: CodexJSONValue
         let source: AccountTokenUsage.Source?
+        let localOwner: String?
+        let unclassifiedTokens: Int64?
 
         /// 미제공·빈 배열·실제 0을 유지하는 서버 응답 재구성
         init(_ snapshot: AccountTokenUsage) {
             version = 1
             source = snapshot.source
+            localOwner = snapshot.localOwner
+            unclassifiedTokens = snapshot.unclassifiedTokens
             fetchedAt = snapshot.fetchedAt
             email = snapshot.accountEmail
             var summary: [String: CodexJSONValue] = [:]

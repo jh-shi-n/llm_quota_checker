@@ -32,14 +32,21 @@ struct AccountTokenUsageView: View {
     }
     private var week: [AccountUsageCalendar.Day] { model.week(offset: weekOffset) }
 
+    static func emptyLocalMessage(unclassified: Int64?) -> String {
+        if let unclassified {
+            return unclassified > 0 ? "로그인 확인 구간 밖의 기록만 있습니다." : "이 로그인으로 확인한 토큰 기록이 없습니다."
+        }
+        return "로컬 토큰 기록 없음"
+    }
+
     /// 집계 기준과 하단에서 분리한 조회 상태·오류 안내 구성
     private var usageHelp: String {
         if account.provider.capabilities.usesCurrentLogin {
-            return "이 Mac의 Antigravity CLI 기록을 사용합니다.\n\(account.provider.displayName) 사용량을 UTC 날짜별로 합산합니다.\n캐시와 추론 토큰은 한 번만 계산합니다.\n웹과 다른 기기의 기록은 제외합니다.\nClaude와 GPT 사용량도 제외합니다.\nCLI 기록에는 계정 정보가 없습니다.\n같은 폴더를 쓴 이전 계정의 기록이 포함될 수 있습니다."
+            return "이 Mac의 Antigravity CLI 기록을 사용합니다.\n\(account.provider.displayName) 사용량을 UTC 날짜별로 합산합니다.\n캐시와 추론 토큰은 한 번만 계산합니다.\n웹과 다른 기기의 기록은 제외합니다.\nClaude와 GPT 사용량도 제외합니다.\nCLI 기록에는 계정 정보가 없습니다.\n로그인이 같은 두 확인 시점 사이의 기록만 추정합니다.\n첫 확인 전, 재시작 또는 15분 초과 공백은 미분류입니다."
                 + (store.hasFailed(for: account) ? "\n로컬 집계에 실패했습니다.\n로그인 상태와 기록을 확인하세요." : "")
         }
         if account.provider.capabilities.tokenUsage == .localFolder {
-            return "연결한 Claude 폴더의 로컬 기록을 사용합니다.\n웹과 다른 기기의 사용량은 제외합니다.\n계정 전체의 서버 통계도 제외합니다.\n같은 폴더를 쓴 이전 계정의 기록이 포함될 수 있습니다."
+            return "연결한 Claude 폴더의 로컬 기록을 사용합니다.\n웹과 다른 기기의 사용량은 제외합니다.\n계정 전체의 서버 통계도 제외합니다.\n로그인하면 같은 계정의 확인 구간만 추정합니다. 확인 전·재시작·15분 초과 공백은 미분류입니다.\n일별 통계는 UTC 날짜로 해석하므로 기기 시간대와 다를 수 있습니다.\n계정 미연결 시 폴더 전체에 이전 로그인 기록이 포함될 수 있습니다."
                 + (store.hasFailed(for: account) ? "\n로컬 집계에 실패했습니다.\n마지막 정상 결과가 있으면 유지합니다." : "")
         }
         var lines = [
@@ -108,12 +115,19 @@ struct AccountTokenUsageView: View {
                     metric(account.provider.capabilities.tokenUsage == .localFolder ? "기록 합계 토큰" : "누적 토큰", snapshot?.lifetimeTokens)
                     metric(account.provider.capabilities.tokenUsage == .localFolder ? "기록 일 최대 토큰" : "일 최대 토큰", snapshot?.peakDailyTokens)
                 }
+                if let unclassified = snapshot?.unclassifiedTokens {
+                    Text("로그인 확인 구간 기준 추정 · 미분류 \(unclassified.formatted()) 토큰은 합계에서 제외")
+                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if snapshot?.source == .claudeLocal, account.email == nil {
+                    Text("계정 미연결 · 폴더 전체 기록").font(.caption2).foregroundStyle(.secondary)
+                }
                 if snapshot?.isPartial == true {
                     Text("일부 기록을 읽지 못해 확인된 토큰만 합산했습니다.")
                         .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
                 if account.provider.capabilities.tokenUsage == .localFolder && snapshot?.days?.isEmpty != false {
-                    Text("로컬 토큰 기록 없음").font(.caption2).foregroundStyle(.secondary)
+                    Text(Self.emptyLocalMessage(unclassified: snapshot?.unclassifiedTokens))
+                        .font(.caption2).foregroundStyle(.secondary)
                 } else if account.provider.capabilities.tokenUsage == .localFolder, let snapshot {
                     Text("로컬 집계 \(AccountDashboardFormatting.dateText(snapshot.fetchedAt, dateStyle: .short, timeStyle: .short))")
                     .font(.caption2).foregroundStyle(.secondary)

@@ -70,6 +70,10 @@ package struct SQLitePingHistoryStore: PingHistoryRepository {
         try withDatabase { db in
             let parameters = Array(repeating: "?", count: connections.count).joined(separator: ",")
             let condition = connections.isEmpty ? "" : " WHERE connection_id NOT IN (\(parameters))"
+            // The committed connection list also owns the local token observation intervals.
+            try statement(db, "DELETE FROM usage_intervals" + condition, ids: Array(connections)) { query in
+                guard sqlite3_step(query) == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
+            }
             try statement(db, "DELETE FROM ping_history" + condition, ids: Array(connections)) { query in
                 guard sqlite3_step(query) == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
             }
