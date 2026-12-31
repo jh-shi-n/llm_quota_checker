@@ -378,7 +378,7 @@ final class CodexQuotaMonitorAppDelegate: NSObject, NSApplicationDelegate {
                   let current = self.accountStore.state(for: account.id),
                   AccountIdentityGuard.accept(current, for: account) else { return .failure(.cancelled) }
             if case let .success(snapshot) = result, let email = account.email, snapshot.accountEmail != email {
-                return .failure(.protocolError("Account identity changed"))
+                return .failure(.accountChanged)
             }
             return result
         }

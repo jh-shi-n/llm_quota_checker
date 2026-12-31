@@ -167,8 +167,8 @@ public final class AccountTokenUsageStore: ObservableObject {
         if account.status == .offline, let offlineSince { return offlineSince }
         return now()
     }
-    /// 서버 캐시에 합치지 않는 현재 계정의 당일 로컬 보완값
-    public func localTodaySnapshot(for account: AccountSnapshot) -> TokenUsageSnapshot? {
+    /// 폴더 합계는 계정 사용량과 분리한다. 같은 홈에 여러 로그인 기록이 남을 수 있다.
+    public func folderTodaySnapshot(for account: AccountSnapshot) -> TokenUsageSnapshot? {
         guard localIdentities[Key(account)] == (localTodayIdentity(account) ?? ""),
               let snapshot = localSnapshots[Key(account)],
               AccountTokenUsage.reportingCalendar.isDate(snapshot.generatedAt, inSameDayAs: displayDate(for: account)) else { return nil }
@@ -199,9 +199,11 @@ public final class AccountTokenUsageStore: ObservableObject {
             guard !Task.isCancelled, canRefresh(), operations[key]?.id == id else { return }
             let result = await loader(account)
             guard !Task.isCancelled, canRefresh(), operations[key]?.id == id else { return }
+            var allowFolderSummary = false
             switch result {
             case let .success(snapshot) where snapshot.source == account.provider.capabilities.tokenSource
                 && (!account.provider.capabilities.usesCurrentLogin || snapshot.accountEmail == account.email):
+                allowFolderSummary = true
                 snapshots[key] = snapshot
                 failures.remove(key)
                 if !account.provider.capabilities.usesCurrentLogin, let home = homes[account.id] {
@@ -213,17 +215,22 @@ public final class AccountTokenUsageStore: ObservableObject {
             case .success, .failure(.cancelled), .failure(.notConfigured):
                 if account.provider.capabilities.usesCurrentLogin { snapshots[key] = nil }
                 failures.insert(key)
+            case .failure(.timeout), .failure(.transport), .failure(.processCrashed):
+                allowFolderSummary = true
+                failures.insert(key)
             case .failure: failures.insert(key)
             }
             let today = AccountUsageCalendar.label(now())
-            if account.provider.capabilities.tokenUsage != .serverAccount
+            if !allowFolderSummary || account.provider.capabilities.tokenUsage != .serverAccount
                 || snapshots[key]?.days?.contains(where: { $0.date == today }) == true {
                 localSnapshots[key] = nil
+                localIdentities[key] = nil
             } else {
                 let identity = localTodayIdentity(account) ?? ""
                 let local = await localTodayLoader(account)
                 guard !Task.isCancelled, canRefresh(), operations[key]?.id == id else { return }
-                if identity != (localTodayIdentity(account) ?? "") { localSnapshots[key] = nil }
+                localSnapshots[key] = nil
+                localIdentities[key] = nil
                 if let local, identity == (localTodayIdentity(account) ?? ""), local.availability == .available,
                    AccountTokenUsage.reportingCalendar.isDate(local.generatedAt, inSameDayAs: now()) {
                     localIdentities[key] = identity

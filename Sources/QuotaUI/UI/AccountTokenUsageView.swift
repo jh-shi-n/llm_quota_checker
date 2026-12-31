@@ -25,9 +25,9 @@ struct AccountTokenUsageView: View {
     @State private var isUsageHelpPresented = false
 
     private var snapshot: AccountTokenUsage? { store.snapshot(for: account) }
-    private var localToday: TokenUsageSnapshot? { store.localTodaySnapshot(for: account) }
+    private var localToday: TokenUsageSnapshot? { store.folderTodaySnapshot(for: account) }
     private var model: AccountUsageCalendar {
-        AccountUsageCalendar(snapshot: snapshot, localToday: localToday,
+        AccountUsageCalendar(snapshot: snapshot,
                              now: store.displayDate(for: account), months: options.retentionMonths)
     }
     private var week: [AccountUsageCalendar.Day] { model.week(offset: weekOffset) }
@@ -43,11 +43,11 @@ struct AccountTokenUsageView: View {
                 + (store.hasFailed(for: account) ? "\n로컬 집계에 실패했습니다.\n마지막 정상 결과가 있으면 유지합니다." : "")
         }
         var lines = [
-            "서버가 사용량을 0으로 보고하면 0을 표시합니다.\n오늘 값이 없을 때만 로컬 기록을 사용합니다.",
-            "연결한 계정의 기록만 사용합니다.",
+            "서버가 사용량을 0으로 보고하면 0을 표시합니다.\n오늘 값이 없으면 폴더 합계를 따로 표시합니다.",
+            "폴더 합계에는 이전 계정의 기록이 포함될 수 있어 계정 차트와 합계에서 제외합니다.",
             "날짜 기준은 UTC입니다.\n기록이 없는 날은 0과 구분합니다."
         ]
-        if model.day(at: nil).isLocal, let localToday {
+        if let localToday {
             lines.append("로컬 조회 \(AccountDashboardFormatting.dateText(localToday.generatedAt, dateStyle: .short, timeStyle: .short))")
         } else if model.day(at: nil).tokens == nil {
             lines.append(store.isLoading(for: account) ? "오늘의 로컬 사용량을 불러오는 중입니다." : "오늘의 로컬 사용량을 확인하지 못했습니다.")
@@ -101,6 +101,10 @@ struct AccountTokenUsageView: View {
                 if account.status == .offline, let date = snapshot?.fetchedAt ?? localToday?.generatedAt {
                     Text("마지막 조회 \(AccountDashboardFormatting.dateText(date, dateStyle: .short, timeStyle: .short))")
                         .font(.caption2).foregroundStyle(.secondary)
+                }
+                if let localToday {
+                    Text("오늘 폴더 합계 \(AccountDashboardFormatting.tokenCountText(localToday.today.totalTokens)) 토큰 · 계정 구분 불가")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if options.weeklyChartEnabled { weeklyChart } else { heatmap }
                 HStack(spacing: 18) {
@@ -310,7 +314,7 @@ struct AccountTokenUsageView: View {
             Text(value(day)).font(.callout.monospacedDigit())
             Text(account.provider.capabilities.tokenUsage == .localFolder
                  ? (day.tokens == nil ? "저장된 기록 없음." : "사용량 (로컬 기록)")
-                 : (day.isLocal ? "사용량 (로컬 기록)" : (day.tokens == nil ? "저장된 기록 없음" : "사용량 (서버 제공)")))
+                 : (day.tokens == nil ? "저장된 기록 없음" : "사용량 (서버 제공)"))
                 .font(.caption2).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(10)
@@ -320,7 +324,7 @@ struct AccountTokenUsageView: View {
 
     /// 미제공·미래 날짜와 실제 0 토큰의 표시 구분
     private func value(_ day: AccountUsageCalendar.Day) -> String {
-        day.tokens.map { "\(AccountDashboardFormatting.tokenCountText($0)) 토큰\(day.isLocal ? " · 로컬" : "")" } ?? (day.isFuture ? "예정 날짜" : "미제공")
+        day.tokens.map { "\(AccountDashboardFormatting.tokenCountText($0)) 토큰" } ?? (day.isFuture ? "예정 날짜" : "미제공")
     }
 
     /// 서버 요약의 선택적 토큰 수치 표시

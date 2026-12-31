@@ -116,12 +116,12 @@ final class OfflineDisplayTests: XCTestCase {
         tokens.suspendForNetworkLoss()
         account.status = .offline
         clock.withLock { $0 = yesterday.addingTimeInterval(86400) }
-        let chart = AccountUsageCalendar(snapshot: nil, localToday: tokens.localTodaySnapshot(for: account),
-                                         now: tokens.displayDate(for: account))
-        XCTAssertEqual(chart.day(at: yesterday).tokens, 123)
+        let chart = AccountUsageCalendar(snapshot: nil, now: tokens.displayDate(for: account))
+        XCTAssertEqual(tokens.folderTodaySnapshot(for: account)?.today.totalTokens, 123)
+        XCTAssertNil(chart.day(at: yesterday).tokens)
         XCTAssertNil(chart.day(at: yesterday.addingTimeInterval(86400)).tokens)
         account.status = .normal
-        XCTAssertNil(tokens.localTodaySnapshot(for: account))
+        XCTAssertNil(tokens.folderTodaySnapshot(for: account))
     }
 
     func testOfflineDropsScheduledReminderAndBoundary() async {

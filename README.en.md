@@ -95,7 +95,7 @@ The app groups tokens by UTC date. Click the info button beside **Account token 
 
 | Service | Source |
 |---|---|
-| Codex | The app uses server totals, including zero. It uses local records for the same account only if today’s total is missing. |
+| Codex | Server totals include zero. When today's value is missing, a separate folder total may include previous logins. It is excluded from account charts and totals. |
 | Claude | Cached statistics and session records in the connected folder. |
 | Gemini | Gemini model activity recorded by Antigravity CLI on this Mac. |
 
