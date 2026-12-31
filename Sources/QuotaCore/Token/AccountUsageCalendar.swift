@@ -10,7 +10,6 @@ package struct AccountUsageCalendar {
         package let tokens: Int64?
         package let isFuture: Bool
         package let segment: Int
-        package var isLocal = false
         package var id: Date { date }
     }
     package static var calendar: Calendar {
@@ -19,20 +18,15 @@ package struct AccountUsageCalendar {
     package let today: Date
     package let cutoff: Date
     private let values: [Date: Int64]
-    private let localTokens: Int64?
 
     /// 서버 날짜의 시간대 이동 없이 표시 범위와 제공 수치 구성
-    package init(snapshot: AccountTokenUsage?, localToday: TokenUsageSnapshot? = nil, now: Date = Date(), months: Int = 12) {
+    package init(snapshot: AccountTokenUsage?, now: Date = Date(), months: Int = 12) {
         let calendar = Self.calendar
         today = calendar.startOfDay(for: now)
         cutoff = TokenUsageOptions(retentionMonths: months).cutoff(at: now, calendar: calendar)
         values = Dictionary((snapshot?.days ?? []).compactMap { day in
             Self.date(day.date).map { ($0, day.tokens) }
         }, uniquingKeysWith: { _, last in last })
-        if let localToday, localToday.availability == .available,
-           calendar.isDate(localToday.generatedAt, inSameDayAs: now) {
-            localTokens = localToday.today.totalTokens
-        } else { localTokens = nil }
     }
 
     /// 최근 24주 고정 셀 구성; 누락 날짜의 0 채움 제외
@@ -63,10 +57,9 @@ package struct AccountUsageCalendar {
         var segment = 0
         return (0..<count).map { index in
             let date = Self.calendar.date(byAdding: .day, value: index, to: start)!
-            let isLocal = date == today && values[date] == nil && localTokens != nil
-            let tokens = date >= cutoff && date <= today ? (isLocal ? localTokens : values[date]) : nil
+            let tokens = date >= cutoff && date <= today ? values[date] : nil
             if tokens == nil { segment += 1 }
-            return Day(date: date, tokens: tokens, isFuture: date > today, segment: segment, isLocal: isLocal)
+            return Day(date: date, tokens: tokens, isFuture: date > today, segment: segment)
         }
     }
 

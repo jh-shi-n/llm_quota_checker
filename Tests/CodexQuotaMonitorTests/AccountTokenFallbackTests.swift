@@ -25,14 +25,14 @@ final class AccountTokenFallbackTests: XCTestCase {
         await store.refresh(for: account)?.value
         XCTAssertEqual(calls, ["server-C2", "local-C2"])
         XCTAssertEqual(store.snapshot(for: account), server)
-        let model = AccountUsageCalendar(snapshot: store.snapshot(for: account), localToday: store.localTodaySnapshot(for: account), now: now)
-        XCTAssertEqual(model.day(at: nil).tokens, 250)
-        XCTAssertTrue(model.day(at: nil).isLocal)
+        let model = AccountUsageCalendar(snapshot: store.snapshot(for: account), now: now)
+        XCTAssertNil(model.day(at: nil).tokens)
+        XCTAssertEqual(store.folderTodaySnapshot(for: account)?.today.totalTokens, 250)
         XCTAssertEqual(model.day(at: AccountUsageCalendar.date("2026-10-25")).tokens, 100)
         XCTAssertNil(model.day(at: AccountUsageCalendar.date("2026-10-24")).tokens)
     }
 
-    /// 서버의 당일 0은 로컬로 보완하고 양수로 갱신되면 서버 우선 복원 검증
+    /// 서버 0과 양수 모두 폴더 합계 표시를 중지한다.
     func testServerZeroTakesPriorityOverLocalUsage() async throws {
         let reference = now
         let store = AccountTokenUsageStore(now: { reference })
@@ -44,25 +44,23 @@ final class AccountTokenFallbackTests: XCTestCase {
         store.loader = { _ in .success(missing) }
         store.localTodayLoader = { _ in calls += 1; return local }
         await store.refresh(for: account)?.value
-        XCTAssertNotNil(store.localTodaySnapshot(for: account))
+        XCTAssertNotNil(store.folderTodaySnapshot(for: account))
         store.loader = { _ in .success(zero) }
         await store.refresh(for: account, force: true)?.value
         XCTAssertEqual(calls, 1)
         XCTAssertEqual(store.snapshot(for: account), zero)
-        XCTAssertNil(store.localTodaySnapshot(for: account))
-        let model = AccountUsageCalendar(snapshot: zero, localToday: local, now: now)
+        XCTAssertNil(store.folderTodaySnapshot(for: account))
+        let model = AccountUsageCalendar(snapshot: zero, now: now)
         XCTAssertEqual(model.day(at: nil).tokens, 0)
-        XCTAssertFalse(model.day(at: nil).isLocal)
         XCTAssertEqual(AccountUsageCalendar(snapshot: zero, now: now).day(at: nil).tokens, 0)
 
         let positive = try usage([("2026-10-26", 100)])
         store.loader = { _ in .success(positive) }
         await store.refresh(for: account, force: true)?.value
         XCTAssertEqual(calls, 1)
-        XCTAssertNil(store.localTodaySnapshot(for: account))
-        let updated = AccountUsageCalendar(snapshot: positive, localToday: local, now: now)
+        XCTAssertNil(store.folderTodaySnapshot(for: account))
+        let updated = AccountUsageCalendar(snapshot: positive, now: now)
         XCTAssertEqual(updated.day(at: nil).tokens, 100)
-        XCTAssertFalse(updated.day(at: nil).isLocal)
     }
 
     /// 서버 실패·일별 필드 미제공도 당일만 보완하고 로컬 실패를 0으로 표시하지 않는지 검증
@@ -75,15 +73,15 @@ final class AccountTokenFallbackTests: XCTestCase {
         store.localTodayLoader = { _ in local }
         await store.refresh(for: account)?.value
         XCTAssertTrue(store.hasFailed(for: account))
-        XCTAssertEqual(store.localTodaySnapshot(for: account)?.today.totalTokens, 10)
+        XCTAssertEqual(store.folderTodaySnapshot(for: account)?.today.totalTokens, 10)
         store.invalidate(accountID: account.id)
         let unavailable = TokenUsageSnapshot(generatedAt: now, dailyPoints: [], availability: .unavailable)
         store.localTodayLoader = { _ in unavailable }
         await store.refresh(for: account, force: true)?.value
-        XCTAssertNil(store.localTodaySnapshot(for: account))
-        XCTAssertNil(AccountUsageCalendar(snapshot: nil, localToday: unavailable, now: now).day(at: nil).tokens)
+        XCTAssertNil(store.folderTodaySnapshot(for: account))
+        XCTAssertNil(AccountUsageCalendar(snapshot: nil, now: now).day(at: nil).tokens)
         let absent = try AccountTokenUsage(result: .object(["summary": .object([:])]))
-        XCTAssertEqual(AccountUsageCalendar(snapshot: absent, localToday: local, now: now).day(at: nil).tokens, 10)
+        XCTAssertNil(AccountUsageCalendar(snapshot: absent, now: now).day(at: nil).tokens)
     }
 
     /// 이전 날짜·다른 슬롯·변경된 로그인·설정 세대의 로컬값 노출 차단 검증
@@ -92,32 +90,34 @@ final class AccountTokenFallbackTests: XCTestCase {
         let store = AccountTokenUsageStore(now: { reference })
         let one = AccountState(id: "C1", email: "one@example.test", status: .normal)
         let two = AccountState(id: "C2", email: "two@example.test", status: .normal)
+        store.loader = { _ in .failure(.timeout) }
         let local = localUsage(123)
         store.localTodayLoader = { _ in local }
         await store.refresh(for: one)?.value
-        XCTAssertNil(store.localTodaySnapshot(for: two))
+        XCTAssertNil(store.folderTodaySnapshot(for: two))
         var changed = one
         changed.email = two.email
-        XCTAssertNil(store.localTodaySnapshot(for: changed))
+        XCTAssertNil(store.folderTodaySnapshot(for: changed))
         changed = one
         changed.configurationGeneration += 1
-        XCTAssertNil(store.localTodaySnapshot(for: changed))
+        XCTAssertNil(store.folderTodaySnapshot(for: changed))
         store.invalidate(accountID: one.id)
-        XCTAssertNil(store.localTodaySnapshot(for: one))
+        XCTAssertNil(store.folderTodaySnapshot(for: one))
         let yesterday = localUsage(999, at: now.addingTimeInterval(-86_400))
         store.localTodayLoader = { _ in yesterday }
         await store.refresh(for: one)?.value
-        XCTAssertNil(store.localTodaySnapshot(for: one))
-        XCTAssertNil(AccountUsageCalendar(snapshot: nil, localToday: yesterday, now: now).day(at: nil).tokens)
+        XCTAssertNil(store.folderTodaySnapshot(for: one))
+        XCTAssertNil(AccountUsageCalendar(snapshot: nil, now: now).day(at: nil).tokens)
     }
 
     /// 한국 자정 이후에도 서버·로컬 모두 동일 UTC 버킷에만 보완되는지 검증
     func testFallbackUsesSameUTCDateAsServer() throws {
         let instant = ISO8601DateFormatter().date(from: "2026-10-26T16:00:00Z")!
         let local = localUsage(77, at: instant)
-        let model = AccountUsageCalendar(snapshot: nil, localToday: local, now: instant)
+        let model = AccountUsageCalendar(snapshot: nil, now: instant)
         XCTAssertEqual(AccountUsageCalendar.label(model.today), "2026-10-26")
-        XCTAssertEqual(model.day(at: nil).tokens, 77)
+        XCTAssertEqual(AccountUsageCalendar.label(local.generatedAt), AccountUsageCalendar.label(model.today))
+        XCTAssertNil(model.day(at: nil).tokens)
         XCTAssertNil(model.day(at: AccountUsageCalendar.date("2026-10-27")).tokens)
     }
 
@@ -127,6 +127,7 @@ final class AccountTokenFallbackTests: XCTestCase {
         let store = AccountTokenUsageStore(now: { reference })
         let account = AccountState(id: "C1", status: .normal)
         let gate = LocalFallbackGate()
+        store.loader = { _ in .failure(.timeout) }
         let local = localUsage(500)
         store.localTodayLoader = { _ in await gate.wait(); return local }
         let task = try XCTUnwrap(store.refresh(for: account))
@@ -134,7 +135,7 @@ final class AccountTokenFallbackTests: XCTestCase {
         store.invalidate(accountID: account.id)
         await gate.release()
         await task.value
-        XCTAssertNil(store.localTodaySnapshot(for: account))
+        XCTAssertNil(store.folderTodaySnapshot(for: account))
         XCTAssertFalse(store.isLoading(for: account))
     }
 
@@ -152,15 +153,53 @@ final class AccountTokenFallbackTests: XCTestCase {
         let reference = now
         let store = AccountTokenUsageStore(now: { reference })
         let account = AccountState(id: "C2", status: .normal)
+        store.loader = { _ in .failure(.timeout) }
         store.localTodayLoader = { _ in
             await LocalTokenUsageProvider(calendar: AccountTokenUsage.reportingCalendar,
                 now: { reference }, historyDayCount: 1).snapshot(home: directory)
         }
         await store.refresh(for: account)?.value
-        let snapshot = try XCTUnwrap(store.localTodaySnapshot(for: account))
+        let snapshot = try XCTUnwrap(store.folderTodaySnapshot(for: account))
         XCTAssertEqual(snapshot.today.totalTokens, 60)
         XCTAssertEqual(snapshot.dailyPoints.count, 1)
-        XCTAssertNil(store.localTodaySnapshot(for: AccountState(id: "C3", status: .normal)))
+        XCTAssertNil(store.folderTodaySnapshot(for: AccountState(id: "C3", status: .normal)))
+    }
+
+    func testAccountChangeClearsFolderSummaryAndStopsLocalRead() async throws {
+        let instant = now
+        let store = AccountTokenUsageStore(now: { instant })
+        let account = AccountSnapshot(id: "C1", email: "first@example.test", status: .normal)
+        let local = localUsage(250)
+        var reads = 0
+        store.localTodayLoader = { _ in reads += 1; return local }
+        store.loader = { _ in .failure(.timeout) }
+        await store.refresh(for: account)?.value
+        XCTAssertEqual(store.folderTodaySnapshot(for: account)?.today.totalTokens, 250)
+        for error in [CodexQuotaServiceError.accountChanged, .loginRequired, .notConfigured, .cancelled, .protocolError("identity")] {
+            store.loader = { _ in .failure(error) }
+            await store.refresh(for: account, force: true)?.value
+            XCTAssertNil(store.folderTodaySnapshot(for: account))
+        }
+        XCTAssertEqual(reads, 1)
+    }
+
+    func testSharedHomeCannotContributeToSecondAccountChart() async throws {
+        let instant = now
+        let store = AccountTokenUsageStore(now: { instant })
+        let folder = localUsage(180)
+        store.localTodayIdentity = { _ in "same-folder" }
+        store.localTodayLoader = { _ in folder }
+        for email in ["first@example.test", "second@example.test"] {
+            let account = AccountSnapshot(id: "C1", email: email, status: .normal)
+            let server = try AccountTokenUsage(result: .object(["summary": .object([:])]), accountEmail: email)
+            store.loader = { _ in .success(server) }
+            await store.refresh(for: account, force: true)?.value
+            let snapshot = try XCTUnwrap(store.snapshot(for: account))
+            XCTAssertEqual(snapshot.accountEmail, email)
+            XCTAssertNil(snapshot.lifetimeTokens)
+            XCTAssertNil(AccountUsageCalendar(snapshot: snapshot, now: instant).day(at: nil).tokens)
+            XCTAssertEqual(store.folderTodaySnapshot(for: account)?.today.totalTokens, 180)
+        }
     }
 
     /// 날짜별 토큰만 포함한 서버 응답 대역 구성
