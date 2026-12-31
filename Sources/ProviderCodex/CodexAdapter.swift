@@ -24,7 +24,12 @@ public struct CodexAdapter: ProviderAdapter, ResetCreditCapability, WindowAnchor
     }
 
     public func tokenUsage(expectedEmail: String?) async -> Result<AccountTokenUsage, CodexQuotaServiceError> {
-        await quota.fetchTokenUsage(for: config)
+        guard let expectedEmail, !expectedEmail.isEmpty else { return .failure(.loginRequired) }
+        let result = await quota.fetchTokenUsage(for: config)
+        if case let .success(usage) = result, usage.accountEmail != expectedEmail {
+            return .failure(.accountChanged)
+        }
+        return result
     }
 
     public func consume(creditID: String, key: String, expected: AccountSnapshot) async -> Result<ResetCreditOutcome, CodexQuotaServiceError> {

@@ -20,14 +20,15 @@ enum AntigravityTranscript {
         }
     }
 
-    static func file(home: URL, session: String) -> URL? {
+    static func file(home: URL, session: String, preferNonempty: Bool = false) -> URL? {
         guard UUID(uuidString: session) != nil else { return nil }
         let root = home.resolvingSymlinksInPath().standardizedFileURL
         let directory = root.appendingPathComponent("brain/\(session)/.system_generated/logs")
         // Both files carry the same counters. Prefer the smaller file without full tool output.
         for name in ["transcript.jsonl", "transcript_full.jsonl"] {
             let url = directory.appendingPathComponent(name)
-            guard let metadata = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+            guard let metadata = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  !preferNonempty || metadata.fileSize != 0,
                   metadata.isRegularFile == true, metadata.isSymbolicLink != true,
                   url.resolvingSymlinksInPath().path == url.path else { continue }
             return url
@@ -107,7 +108,7 @@ actor AntigravityTokenReader {
                                                                        options: [.skipsHiddenFiles])
             let candidates = try folders.compactMap { folder -> (URL, Date, Int, UInt64)? in
                 try Task.checkCancellation()
-                guard let url = AntigravityTranscript.file(home: root, session: folder.lastPathComponent)
+                guard let url = AntigravityTranscript.file(home: root, session: folder.lastPathComponent, preferNonempty: true)
                 else { return nil }
                 guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
                       let size = (attrs[.size] as? NSNumber)?.intValue,

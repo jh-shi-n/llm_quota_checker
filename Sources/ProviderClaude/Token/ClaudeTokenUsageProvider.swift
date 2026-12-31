@@ -17,9 +17,16 @@ public struct ClaudeTokenUsageProvider: Sendable {
         self.reader = reader
     }
 
-    /// 조회 전후 로그인 일치 확인 및 연결 폴더의 기록 반환
+    /// 폴더만 등록한 경우 계정에 귀속하지 않고 읽는다. 연결된 계정은 조회 전후 인증을 확인한다.
     public func fetch(for config: AccountConfig, expectedEmail: String?) async -> Result<AccountTokenUsage, CodexQuotaServiceError> {
+        guard config.isConfigured, config.provider == .claude else { return .failure(.notConfigured) }
         do {
+            try Task.checkCancellation()
+            if expectedEmail == nil {
+                let local = try await reader.snapshot(home: config.home, email: nil)
+                try Task.checkCancellation()
+                return .success(local)
+            }
             let authentication = try await Task.detached { try cli.authentication(home: config.home) }.value
             guard authentication.email == expectedEmail else { return .failure(.cancelled) }
             let result = try await reader.snapshot(home: config.home, email: authentication.email)

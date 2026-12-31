@@ -67,7 +67,8 @@ struct AccountTokenUsageView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text("계정 토큰 사용량").font(.headline.weight(.semibold))
+                Text(account.provider.capabilities.tokenUsage == .localFolder ? "로컬 토큰 사용량" : "계정 토큰 사용량")
+                    .font(.headline.weight(.semibold))
                 Button { isUsageHelpPresented.toggle() } label: {
                     Image(systemName: "info.circle")
                         .foregroundStyle(.secondary)

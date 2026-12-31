@@ -142,6 +142,36 @@ final class CodexQuotaServiceTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(AccountState.self, from: JSONEncoder().encode(state)).codexUsageAccess, blocked)
     }
 
+    @MainActor
+    func testAdapterOnlyAcceptsMatchingServerOwnerAndPreservesZero() async throws {
+        let home = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try Data("{}".utf8).write(to: home.appendingPathComponent("auth.json"))
+        for owner in ["test@example.test", "other@example.test", nil] {
+            let transport = RecordingTransport(responses: [
+                0: CodexMessage(id: 0, result: .object([:])),
+                1: CodexMessage(id: 1, result: .object(["account": .object(["email": .string("test@example.test")])])),
+                4: CodexMessage(id: 4, result: .object(["summary": .object([:]), "dailyUsageBuckets": .array([
+                    .object(["startDate": .string("2026-12-31"), "tokens": .number(0)])
+                ])]))
+            ])
+            let service = CodexQuotaService(locator: FixedCodexLocator(url: home.appendingPathComponent("codex")),
+                                            processFactory: { transport })
+            let adapter = CodexAdapter(config: AccountConfig(id: "C1", home: home, position: .left, provider: .codex),
+                                       quota: service, probes: UsageWindowProbeService(), sessions: SQLiteSessionActivityProvider())
+            let result = await adapter.tokenUsage(expectedEmail: owner)
+            if owner == nil {
+                XCTAssertEqual(result, .failure(.loginRequired))
+                XCTAssertTrue(transport.sentRequests.isEmpty)
+            } else if owner == "test@example.test" {
+                XCTAssertEqual(try result.get().days?.first?.tokens, 0)
+                XCTAssertEqual(try result.get().source, .server)
+            } else {
+                XCTAssertEqual(result, .failure(.accountChanged))
+            }
+        }
+    }
+
     /// 서버 토큰 조회의 초기화·무인자 요청 및 기존 할당량 요청과의 분리 검증
     func testAccountTokenUsageRequestAndUnsupportedRPC() throws {
         let directory = try makeTemporaryDirectory()

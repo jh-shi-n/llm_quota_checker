@@ -95,7 +95,11 @@ public final class AccountTokenUsageStore: ObservableObject {
         let missing = Set(accounts.filter { $0.status != .notConfigured }.compactMap { homes[$0.id] }).subtracting(loadedHomes).subtracting(loadingHomes.keys)
         for account in accounts {
             let key = Key(account)
-            if account.status == .normal && canRefresh() {
+            // A folder-only connection has no successful account lookup to wait for.
+            let folderOnly = account.provider.capabilities.tokenUsage == .localFolder
+                && !account.provider.capabilities.usesCurrentLogin && account.email == nil
+                && [.loginRequired, .codexNotFound, .error, .timeout].contains(account.status)
+            if (account.status == .normal || folderOnly) && canRefresh() {
                 awaitingQuota.remove(key)
                 if pendingRefresh.remove(key) != nil { refresh(for: account, force: true) }
             }

@@ -74,6 +74,20 @@ final class AntigravityLocalDataTests: XCTestCase {
         XCTAssertNil(empty.lifetimeTokens)
     }
 
+    func testEmptyCompactUsesFullOnceThenPrefersARealZero() async throws {
+        let home = try root(), id = UUID().uuidString
+        let reader = AntigravityTokenReader()
+        try write(row(1), home: home, session: id)
+        try write("", home: home, session: id, full: false)
+        let fallback = try await reader.snapshot(home: home, email: email, since: .distantPast, now: now)
+        XCTAssertEqual(fallback.lifetimeTokens, 109)
+        let zero = row(1, input: 0).replacingOccurrences(of: "\"output_tokens\":9", with: "\"output_tokens\":0")
+        try write(zero, home: home, session: id, full: false)
+        let compact = try await reader.snapshot(home: home, email: email, since: .distantPast, now: now)
+        XCTAssertEqual(compact.lifetimeTokens, 0)
+        XCTAssertFalse(compact.isPartial)
+    }
+
     func testInvalidCountersBoundsAndLinksFailClosed() async throws {
         for bad in [row(1, input: -1), row(1, input: Int.max), row(1).replacingOccurrences(of: ":100,", with: ":true,")] {
             let home = try root()
