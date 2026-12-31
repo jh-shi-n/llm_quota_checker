@@ -205,7 +205,7 @@ public struct AccountDetailView: View {
 
             HStack(alignment: .center, spacing: 4) {
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text("마지막 조회 \(AccountDashboardFormatting.dateText(displayedAccount.lastUpdated, dateStyle: .none, timeStyle: .medium))")
+                    Text("마지막 조회 \(AccountDashboardFormatting.dateText(displayedAccount.lastUpdated, dateStyle: account.status == .offline ? .short : .none, timeStyle: .medium))")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -315,7 +315,8 @@ public struct AccountDetailView: View {
 
     /// 현재 계정과 Ping 갱신 스냅샷 중 더 최신 한도 우선 표시
     private var displayedAccount: AccountSnapshot {
-        AccountDashboardPresentation.accountForDisplay(
+        if account.status == .offline { return account.quotaForDisplay }
+        return AccountDashboardPresentation.accountForDisplay(
             current: account,
             probe: currentProbePresentation
         )

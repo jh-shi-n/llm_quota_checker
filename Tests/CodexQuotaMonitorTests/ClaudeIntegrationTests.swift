@@ -138,7 +138,8 @@ final class ClaudeIntegrationTests: XCTestCase {
         })
         XCTAssertNil(restarted.state(for: "C1")?.primaryUsedPercent)
         XCTAssertNil(restarted.state(for: "C1")?.email)
-        for owner in ["org-a", "org-b", nil] {
+        let baseline = try XCTUnwrap(reloaded.quotaSnapshot(for: home))
+        for owner in ["org-a", nil, "org-b"] {
             let failed = AccountStore(configs: [config], preferencesStore: reloaded, stateLoader: { _ in
                 var failure = AccountState(id: "C1", email: original.email, planType: "pro", status: .timeout, provider: .claude)
                 failure.quotaOwnerID = owner
@@ -148,6 +149,10 @@ final class ClaudeIntegrationTests: XCTestCase {
             XCTAssertEqual(failed.state(for: "C1")?.primaryUsedPercent, owner == "org-a" ? 42 : nil)
             XCTAssertNil(failed.state(for: "C1")?.verifiedLoginID)
         }
+        XCTAssertNil(reloaded.quotaSnapshot(for: home), "조직 변경 후 이전 수치 제거")
+        // Restore the original fixture for the independent same-login startup check.
+        reloaded.updateQuotaSnapshot(for: home, snapshot: baseline)
+        await reloaded.waitForCacheIO()
         XCTAssertEqual(restarted.state(for: "C1")?.provider, .claude)
         let checks = QuotaRefreshCoordinator(store: restarted, sleep: { _ in XCTFail("유효 캐시의 불필요한 재조회") })
         await checks.refresh(accountID: "C1", startup: true)

@@ -8,6 +8,59 @@ import XCTest
 
 @MainActor
 final class OfflineDisplayTests: XCTestCase {
+    func testRegisteredOfflinePreviewDoesNotAuthorizeAccountOrPing() async throws {
+        for provider in [ProviderID.claude, .antigravity] {
+            let f = Fixture(provider)
+            defer { f.cleanup() }
+            let file = AppConfigurationFile(fileURL: f.root.appendingPathComponent("config.json"))
+            let db = SQLiteQuotaSnapshotStore(database: AppDatabase(url: f.root.appendingPathComponent("app.sqlite")))
+            let connection = Connection(folderPath: f.home.path, provider: provider)
+            let slots = [Slot(index: 1, connection: connection), Slot(index: 2), Slot(index: 3), Slot(index: 4)]
+            let settings = AppPreferencesPayload(accountPaths: slots.map(\.path), enabledAccountIDs: ["C1"],
+                accountDisplayOrder: AccountConfig.stableAccountIDs, refreshIntervalMinutes: 5,
+                resetReminderMinutes: 5, activityNotificationDurationSeconds: 3,
+                showAccountLabels: false, launchAtLogin: false)
+            try file.saveV3(settings: settings, history: InstallationHistory(hasRegisteredAccount: true),
+                            removed: false, slots: slots)
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: f.suite))
+            func preferences() -> PreferencesStore {
+                PreferencesStore(userDefaults: defaults, configurationFile: file, quotaStore: db)
+            }
+            let seed = preferences()
+            let date = Date().addingTimeInterval(-600)
+            let old = StoredQuota(usedPercent: 32, resetAt: date.addingTimeInterval(60),
+                secondaryUsedPercent: 100, primaryWindowMinutes: 300, secondaryWindowMinutes: 10080,
+                lastUpdated: date, email: "last@example.invalid", provider: provider)
+            seed.updateQuotaSnapshot(for: f.home, snapshot: old)
+            await seed.waitForCacheIO()
+            XCTAssertNil(seed.cacheError)
+            for first in [true, false] {
+                let prefs = preferences()
+                let store = AccountSnapshotStore(configs: prefs.accountConfigs, preferencesStore: prefs,
+                    networkState: .pending) { _ in XCTFail("offline login"); return .loading(id: "C1") }
+                if first { await store.waitForInitialCache() }
+                XCTAssertNil(store.state(for: "C1")?.notchRemaining.short)
+                store.setNetworkAvailable(false)
+                await store.waitForInitialCache()
+                let state = try XCTUnwrap(store.state(for: "C1"))
+                XCTAssertNil(state.email)
+                XCTAssertNil(state.verifiedLoginID)
+                XCTAssertNil(state.primaryUsedPercent)
+                XCTAssertNil(state.resetCredits)
+                XCTAssertFalse(state.hasPingBalance)
+                XCTAssertEqual(NotchQuotaPresentation(account: state).fiveHour, 68)
+                XCTAssertEqual(QuotaDonutPresentation(account: state).ringPercent, 0)
+                XCTAssertEqual(QuotaDonutState(account: state).percent, 0)
+                XCTAssertEqual(state.quotaForDisplay.primaryRemainingPercent, 68)
+                XCTAssertEqual(state.quotaForDisplay.lastUpdated, date)
+                XCTAssertNil(try JSONDecoder().decode(AccountSnapshot.self, from: JSONEncoder().encode(state)).offlineReading)
+                store.setNetworkAvailable(true)
+                XCTAssertNil(store.state(for: "C1")?.offlineReading)
+            }
+            XCTAssertNil(AccountSnapshot.OfflineReading(old, now: date.addingTimeInterval(CachePolicy.lifetime)))
+        }
+    }
+
     func testOnlineRestoreFiltersExpiredFixedWindowsAndKeepsOfflineEvidence() async throws {
         for provider in [ProviderID.codex, .claude] {
             let f = Fixture(provider)

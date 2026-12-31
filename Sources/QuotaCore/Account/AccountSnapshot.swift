@@ -73,6 +73,26 @@ public struct AccountSnapshot: Identifiable, Codable, Equatable, Sendable {
     package var verifiedLoginID: String?
     /// Cache ownership never grants permission to Ping.
     package var quotaOwnerID: String?
+    /// Unverified offline readings are deliberately absent from CodingKeys and live observations.
+    package struct OfflineReading: Equatable, Sendable {
+        let date: Date
+        let short: QuotaWindow
+        let weekly: QuotaWindow
+
+        package init?(_ snapshot: StoredQuota, now: Date = Date()) {
+            guard let updated = snapshot.lastUpdated, updated <= now,
+                  updated.addingTimeInterval(CachePolicy.lifetime) > now else { return nil }
+            date = updated
+            let first = snapshot.remainingPercent ?? snapshot.usedPercent.map { 100 - $0 }
+            let second = snapshot.secondaryRemainingPercent ?? snapshot.secondaryUsedPercent.map { 100 - $0 }
+            guard first != nil || second != nil else { return nil }
+            short = .init(id: "primary", kind: .primary, remaining: first,
+                          resetAt: snapshot.resetAt, minutes: snapshot.primaryWindowMinutes)
+            weekly = .init(id: "secondary", kind: .secondary, remaining: second,
+                           resetAt: snapshot.secondaryResetAt, minutes: snapshot.secondaryWindowMinutes)
+        }
+    }
+    package var offlineReading: OfflineReading?
     package var ambiguousPingQuota = false
     /// 고정 5시간·주간 알림을 적용할 수 있는 구간 여부
     public var supportsStandardQuotaWindows: Bool {

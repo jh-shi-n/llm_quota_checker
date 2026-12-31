@@ -13,6 +13,26 @@ import XCTest
 /// CLI 응답과 로컬 기록을 제어한 새로고침 통합 검증
 @MainActor
 final class ClaudeManualRefreshTests: XCTestCase {
+    func testLiveUsageWithoutOrganizationIsDifferentFromSignedOut() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.home) }
+        let service = ClaudeQuotaService(cli: f.cli)
+        try writeUsage(home: f.home, used: 42)
+        let path = f.home.appendingPathComponent("auth-fixture.json")
+        var auth = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any])
+        auth.removeValue(forKey: "orgId")
+        try JSONSerialization.data(withJSONObject: auth).write(to: path)
+        let live = await service.state(for: f.config)
+        XCTAssertEqual(live.status, .normal)
+        XCTAssertNil(live.quotaOwnerID)
+        XCTAssertEqual(live.primaryUsedPercent, 42)
+        auth["loggedIn"] = false
+        try JSONSerialization.data(withJSONObject: auth).write(to: path)
+        let signedOut = await service.state(for: f.config)
+        XCTAssertEqual(signedOut.status, .loginRequired)
+        XCTAssertNil(signedOut.primaryUsedPercent)
+    }
+
     func testFailedUsageAfterOrganizationSwitchDoesNotInheritQuota() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.home) }
@@ -43,6 +63,7 @@ final class ClaudeManualRefreshTests: XCTestCase {
         let after = try XCTUnwrap(store.state(for: "C1"))
         XCTAssertEqual(after.status, .error)
         XCTAssertEqual(before.email, after.email)
+        XCTAssertNil(prefs.quotaSnapshot(for: f.home))
         XCTAssertNil(after.primaryUsedPercent, "org A quota carried to B after failed usage")
         XCTAssertNil(AccountQuotaSection.standardCards(for: after).first { $0.kind == .primary }?.remaining)
         XCTAssertNil(after.secondaryUsedPercent)
