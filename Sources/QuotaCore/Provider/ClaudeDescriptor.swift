@@ -6,7 +6,7 @@ extension ProviderDescriptor {
                             sessionActivity: .liveProcess, tokenSource: .claudeLocal,
                             serviceStatusURL: URL(string: "https://status.claude.com/"), legacyCleanup: true,
                             resetClock: .fixed, badgeTint: .orange, serviceName: "Claude",
-                            pingPolicy: .automaticModel, pingModelAliases: ["haiku", "sonnet", "opus"]),
+                            pingPolicy: .automaticModel, pingModelAliases: ["haiku", "sonnet", "opus"], requiresQuotaOwner: true),
         plan: ClaudePlanCatalog.lookup) { home in
         home.contains(".credentials.json") || (home.contains("settings.json") && home.contains("projects", directory: true))
             || home.matchesFolder(".claude")

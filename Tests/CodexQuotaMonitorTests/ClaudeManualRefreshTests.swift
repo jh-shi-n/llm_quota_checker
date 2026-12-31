@@ -1,6 +1,7 @@
 @testable import QuotaCore
 @testable import QuotaInfrastructure
 @testable import ProviderClaude
+@testable import QuotaUI
 @testable import QuotaFeatures
 // 목적: 별도 수집 연결 없는 Claude 수동 조회와 이전 설정 복원 검증
 // 이용처: 우상단 새로고침의 계정 서비스·토큰 조회 경로 회귀 테스트
@@ -12,6 +13,67 @@ import XCTest
 /// CLI 응답과 로컬 기록을 제어한 새로고침 통합 검증
 @MainActor
 final class ClaudeManualRefreshTests: XCTestCase {
+    func testLiveUsageWithoutOrganizationIsDifferentFromSignedOut() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.home) }
+        let service = ClaudeQuotaService(cli: f.cli)
+        try writeUsage(home: f.home, used: 42)
+        let path = f.home.appendingPathComponent("auth-fixture.json")
+        var auth = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any])
+        auth.removeValue(forKey: "orgId")
+        try JSONSerialization.data(withJSONObject: auth).write(to: path)
+        let live = await service.state(for: f.config)
+        XCTAssertEqual(live.status, .normal)
+        XCTAssertNil(live.quotaOwnerID)
+        XCTAssertEqual(live.primaryUsedPercent, 42)
+        auth["loggedIn"] = false
+        try JSONSerialization.data(withJSONObject: auth).write(to: path)
+        let signedOut = await service.state(for: f.config)
+        XCTAssertEqual(signedOut.status, .loginRequired)
+        XCTAssertNil(signedOut.primaryUsedPercent)
+    }
+
+    func testFailedUsageAfterOrganizationSwitchDoesNotInheritQuota() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.home) }
+        let name = "review-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let prefs = PreferencesStore(userDefaults: defaults, defaultPaths: [f.home.path, "", "", ""],
+                                     quotaDatabaseURL: f.home.appendingPathComponent("test.sqlite"))
+        let service = ClaudeQuotaService(cli: f.cli)
+        let store = AccountSnapshotStore(configs: [f.config], preferencesStore: prefs, stateLoader: { await service.state(for: $0) })
+        try writeUsage(home: f.home, used: 42)
+        await store.refresh(accountID: "C1")
+        let before = try XCTUnwrap(store.state(for: "C1"))
+        XCTAssertEqual(before.status, .normal)
+        XCTAssertEqual(before.primaryUsedPercent, 42)
+        let orgA = try XCTUnwrap(before.verifiedLoginID)
+        try writeEnvelope(home: f.home, text: "unexpected format")
+        await store.refresh(accountID: "C1", forceFresh: true)
+        XCTAssertEqual(store.state(for: "C1")?.primaryUsedPercent, 42)
+        XCTAssertNil(store.state(for: "C1")?.verifiedLoginID)
+        let path = f.home.appendingPathComponent("auth-fixture.json")
+        var auth = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String:Any])
+        auth["orgId"] = "second"
+        try JSONSerialization.data(withJSONObject: auth).write(to: path)
+        XCTAssertNotEqual(try f.cli.authentication(home: f.home).identity, orgA)
+        try writeEnvelope(home: f.home, text: "unexpected format")
+        await store.refresh(accountID: "C1", forceFresh: true)
+        let after = try XCTUnwrap(store.state(for: "C1"))
+        XCTAssertEqual(after.status, .error)
+        XCTAssertEqual(before.email, after.email)
+        XCTAssertNil(prefs.quotaSnapshot(for: f.home))
+        XCTAssertNil(after.primaryUsedPercent, "org A quota carried to B after failed usage")
+        XCTAssertNil(AccountQuotaSection.standardCards(for: after).first { $0.kind == .primary }?.remaining)
+        XCTAssertNil(after.secondaryUsedPercent)
+        XCTAssertTrue(after.resetChanges.isEmpty)
+        try writeUsage(home: f.home, used: 9)
+        await store.refresh(accountID: "C1", forceFresh: true)
+        XCTAssertEqual(store.state(for: "C1")?.primaryUsedPercent, 9)
+        await prefs.waitForCacheIO()
+    }
+
     func testUndatedSessionKeepsReportedValueAndClearsPreviousReset() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.home) }

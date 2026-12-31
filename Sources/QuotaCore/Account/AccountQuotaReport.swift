@@ -18,8 +18,23 @@ extension AccountSnapshot {
 }
 
 extension AccountSnapshot {
+    /// Only the UI consumes this projection. Never supply it to refresh or Ping.
+    package var quotaForDisplay: AccountSnapshot {
+        guard status == .offline, let reading = offlineReading,
+              primaryRemainingPercent == nil, secondaryRemainingPercent == nil else { return self }
+        return AccountSnapshot(id: id, primaryRemainingPercent: reading.short.remaining,
+                               secondaryRemainingPercent: reading.weekly.remaining,
+                               primaryResetAt: reading.short.resetAt, secondaryResetAt: reading.weekly.resetAt,
+                               primaryWindowMinutes: reading.short.minutes, secondaryWindowMinutes: reading.weekly.minutes,
+                               lastUpdated: reading.date, status: .offline, provider: provider)
+    }
+
     /// The detail panel shows all windows, but the notch has room for two tracks.
     public var notchRemaining: (short: Double?, weekly: Double?) {
+        if status == .offline, let reading = offlineReading,
+           primaryRemainingPercent == nil, secondaryRemainingPercent == nil {
+            return (reading.short.remaining, reading.weekly.remaining)
+        }
         let models = additionalWindows.filter { $0.kind == .model }.compactMap(\.remaining)
         if primaryRemainingPercent == nil, let weekly = secondaryRemainingPercent, let model = models.min() {
             return (weekly, model)

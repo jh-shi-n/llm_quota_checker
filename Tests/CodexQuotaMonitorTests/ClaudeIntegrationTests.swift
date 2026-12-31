@@ -100,7 +100,7 @@ final class ClaudeIntegrationTests: XCTestCase {
         XCTAssertEqual(state.primaryResetObservation, .checking)
         XCTAssertEqual(preferences.quotaSnapshot(for: home)?.provider, .claude)
         let restarted = AccountStore(configs: store.configs, preferencesStore: preferences, stateLoader: loader)
-        XCTAssertEqual(restarted.state(for: "C1")?.primaryUsedPercent, 18)
+        XCTAssertNil(restarted.state(for: "C1")?.primaryUsedPercent)
         XCTAssertEqual(restarted.state(for: "C1")?.provider, .claude)
         XCTAssertEqual(restarted.state(for: "C1")?.status, .loading)
         XCTAssertEqual(restarted.state(for: "C1")?.isWaitingForRefresh, true)
@@ -118,11 +118,13 @@ final class ClaudeIntegrationTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let database = home.appendingPathComponent("cache.sqlite")
         let config = AccountConfig(id: "C1", home: home, position: .left)
-        let original = AccountState(id: "C1", email: "first@example.test", planType: "pro",
+        var initial = AccountState(id: "C1", email: "first@example.test", planType: "pro",
             primaryUsedPercent: 42, secondaryUsedPercent: 13,
             primaryResetAt: Date().addingTimeInterval(1000), secondaryResetAt: Date().addingTimeInterval(10000),
             lastUpdated: Date(), status: .normal, provider: .claude)
         let preferences = PreferencesStore(userDefaults: defaults, defaultPaths: [home.path, "", "", ""], quotaDatabaseURL: database)
+        initial.quotaOwnerID = "org-a"
+        let original = initial
         let first = AccountStore(configs: [config], preferencesStore: preferences, stateLoader: { _ in original })
         await first.refresh(accountID: "C1")
         await preferences.waitForCacheIO()
@@ -134,8 +136,23 @@ final class ClaudeIntegrationTests: XCTestCase {
             updated.primaryUsedPercent = 43
             return updated
         })
-        XCTAssertEqual(restarted.state(for: "C1")?.primaryUsedPercent, 42)
-        XCTAssertEqual(restarted.state(for: "C1")?.email, original.email)
+        XCTAssertNil(restarted.state(for: "C1")?.primaryUsedPercent)
+        XCTAssertNil(restarted.state(for: "C1")?.email)
+        let baseline = try XCTUnwrap(reloaded.quotaSnapshot(for: home))
+        for owner in ["org-a", nil, "org-b"] {
+            let failed = AccountStore(configs: [config], preferencesStore: reloaded, stateLoader: { _ in
+                var failure = AccountState(id: "C1", email: original.email, planType: "pro", status: .timeout, provider: .claude)
+                failure.quotaOwnerID = owner
+                return failure
+            })
+            await failed.refresh(accountID: "C1")
+            XCTAssertEqual(failed.state(for: "C1")?.primaryUsedPercent, owner == "org-a" ? 42 : nil)
+            XCTAssertNil(failed.state(for: "C1")?.verifiedLoginID)
+        }
+        XCTAssertNil(reloaded.quotaSnapshot(for: home), "조직 변경 후 이전 수치 제거")
+        // Restore the original fixture for the independent same-login startup check.
+        reloaded.updateQuotaSnapshot(for: home, snapshot: baseline)
+        await reloaded.waitForCacheIO()
         XCTAssertEqual(restarted.state(for: "C1")?.provider, .claude)
         let checks = QuotaRefreshCoordinator(store: restarted, sleep: { _ in XCTFail("유효 캐시의 불필요한 재조회") })
         await checks.refresh(accountID: "C1", startup: true)
@@ -173,7 +190,8 @@ final class ClaudeIntegrationTests: XCTestCase {
             AccountState(id: "C1", email: "first@example.test", status: .timeout, provider: .claude)
         })
         await same.refresh(accountID: "C1")
-        XCTAssertEqual(same.state(for: "C1")?.primaryUsedPercent, 42)
+        // A legacy row without organization proof cannot establish ownership.
+        XCTAssertNil(same.state(for: "C1")?.primaryUsedPercent)
         XCTAssertEqual(same.state(for: "C1")?.status, .timeout)
         let different = AccountStore(configs: [config], preferencesStore: preferences, stateLoader: { _ in
             AccountState(id: "C1", email: "second@example.test", status: .error, provider: .claude)
@@ -207,7 +225,7 @@ final class ClaudeIntegrationTests: XCTestCase {
         let executable = home.appendingPathComponent("claude")
         try Data("#!/bin/sh\ncat \"$CLAUDE_CONFIG_DIR/auth-fixture.json\"\n".utf8).write(to: executable)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-        try JSONSerialization.data(withJSONObject: ["loggedIn": true, "email": "first@example.test", "authMethod": "claude.ai", "subscriptionType": "pro"]).write(to: home.appendingPathComponent("auth-fixture.json"))
+        try JSONSerialization.data(withJSONObject: ["loggedIn": true, "email": "first@example.test", "authMethod": "claude.ai", "orgId": "team", "subscriptionType": "pro"]).write(to: home.appendingPathComponent("auth-fixture.json"))
         let cli = ClaudeCLI(executable: executable)
         let snapshot = ClaudeQuotaSnapshot(identity: try cli.authentication(home: home).identity, windows: [
             "five_hour": ClaudeQuotaWindow(usedPercentage: 42, resetsAt: try XCTUnwrap(cached.primaryResetAt), observedAt: try XCTUnwrap(cached.lastUpdated))
@@ -215,6 +233,7 @@ final class ClaudeIntegrationTests: XCTestCase {
         try JSONEncoder().encode(snapshot).write(to: ClaudeQuotaSnapshot.file(home: home))
         let store = AccountStore(configs: [config], preferencesStore: preferences, claudeCacheService: ClaudeQuotaService(cli: cli), stateLoader: { _ in
             var updated = cached
+            updated.quotaOwnerID = snapshot.identity
             updated.primaryUsedPercent = 43
             updated.lastUpdated = Date()
             return updated

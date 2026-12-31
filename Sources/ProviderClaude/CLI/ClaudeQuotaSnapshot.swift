@@ -121,6 +121,9 @@ public struct ClaudeQuotaService: Sendable {
             state.planType = authentication.subscriptionType
             state.loginExpiresAt = authentication.loginExpiresAt
             guard authentication.supportsQuota else { throw ClaudeQuotaError.unsupportedAccount }
+            if authentication.orgId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                state.quotaOwnerID = authentication.identity
+            }
             if let live, live.identity != authentication.identity { throw ClaudeQuotaError.loginRequired }
             guard let snapshot = try live ?? (readLegacy ? ClaudeQuotaSnapshot.read(home: config.home) : nil),
                   snapshot.identity == authentication.identity else {
